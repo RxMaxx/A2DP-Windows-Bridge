@@ -643,8 +643,8 @@ fn encode_thread(
         convert_round(raw, input.sample, in_ch, out_ch, fmt, stages, &mut eq_buf, &mut pcm16, &mut pcm32);
         // Left and right swapped: the round's frames just appended
         if swap.as_ref().is_some_and(|h| h.get().swap) {
-            pcm16[from16..].chunks_exact_mut(2).for_each(|f| f.swap(0, 1));
-            pcm32[from32..].chunks_exact_mut(2).for_each(|f| f.swap(0, 1));
+            pcm16[from16..].as_chunks_mut::<2>().0.iter_mut().for_each(|f| f.swap(0, 1));
+            pcm32[from32..].as_chunks_mut::<2>().0.iter_mut().for_each(|f| f.swap(0, 1));
         }
 
         let queue_before = sink.depth() + held_packets;

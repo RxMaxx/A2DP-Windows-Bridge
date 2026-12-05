@@ -72,8 +72,6 @@ pub fn trailing() -> Div {
     div().flex_none().flex().items_center().gap(theme::S2)
 }
 
-/// A small warning under a control (`.field-warn`), with its mark or without
-
 fn switch_tipped(
     id: &'static str,
     on: bool,
@@ -94,6 +92,7 @@ fn switch_tipped(
         .into_any_element()
 }
 
+/// A small warning under a control (`.field-warn`), with its mark or without
 pub fn field_warn(text: impl Into<SharedString>, with_icon: bool, cx: &App) -> Div {
     let p = *cx.palette();
     // No width of its own, the column's at the end: a long warning wraps
