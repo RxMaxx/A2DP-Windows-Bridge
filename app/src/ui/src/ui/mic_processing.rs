@@ -41,8 +41,7 @@ pub type MicProcessingSave = Rc<dyn Fn(MicProcessing, &mut App) -> Task<bool>>;
 /// true, with it again on false (and when the dialog closes); nothing saved
 pub type MicProcessingBypass = Rc<dyn Fn(bool, &mut App)>;
 
-/// A line saying whether the processing is on, with the dialog behind it,
-/// under a hairline
+/// A line saying whether the processing is on, with the dialog behind it
 /// (`off`: the microphone is Off, the line disabled)
 pub fn mic_processing_row(
     id: impl Into<ElementId>,
@@ -51,8 +50,8 @@ pub fn mic_processing_row(
     source: MicProcessingSource,
     on_change: MicProcessingSave,
     cx: &App,
-) -> gpui_kit::Div {
-    ui::nav_rule(processing_row(id, value, off, source, on_change, None, cx), cx)
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    processing_row(id, value, off, source, on_change, None, cx)
 }
 
 /// As [`mic_processing_row`] for a call codec's own processing: no on/off

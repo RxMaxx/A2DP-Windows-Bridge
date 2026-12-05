@@ -24,6 +24,7 @@ fn audio_device(id: &str, name: &str, is_default: bool, is_virtual: bool) -> Aud
         mix_bits: None,
         capture_name: None,
         capture_rate: None,
+        capture_is_default: false,
     }
 }
 

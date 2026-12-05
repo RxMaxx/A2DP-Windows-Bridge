@@ -2,7 +2,10 @@
 //! Audio Devices beside the EQ and switched on or off in the flyout. A
 //! stream of the device takes a change at once.
 
-use gpui_kit::{AnyElement, App, IntoElement as _, Task, Window};
+use gpui_kit::{
+    AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, Task, Window,
+};
 use ipc::{Crossfeed, CrossfeedSetting, Device};
 use ui_model::i18n::t;
 use ui_model::profile::{AudioEntry, audio_entries, device_key};
@@ -46,14 +49,6 @@ fn switched(cur: CrossfeedSetting, on: bool) -> CrossfeedSetting {
     CrossfeedSetting { enabled: on, ..cur }
 }
 
-/// Audio Devices: the device's crossfeed (developer mode only)
-pub fn device_row(device: &Device, cx: &App) -> Option<AnyElement> {
-    if !developer(cx) {
-        return None;
-    }
-    field_of(device_key(&device.address, device.le_audio), cx)
-}
-
 /// What plays for the device of `key` (Off without a profile)
 pub fn in_force_of(key: &str, cx: &App) -> Crossfeed {
     app::core(cx)
@@ -63,6 +58,39 @@ pub fn in_force_of(key: &str, cx: &App) -> Crossfeed {
         .and_then(|e| e.profile)
         .and_then(|p| p.crossfeed.in_force())
         .unwrap_or(Crossfeed::Off)
+}
+
+/// The device's crossfeed in its EQ's line on Audio Devices: the name and
+/// the list, what it does as the name's tooltip (developer mode only)
+pub fn device_inline(device: &Device, cx: &App) -> Option<AnyElement> {
+    if !developer(cx) {
+        return None;
+    }
+    let key = device_key(&device.address, device.le_audio);
+    let entry = audio_entries(app::core(cx).read(cx).snap()?).into_iter().find(|e| e.key == key)?;
+    let cur = entry.profile.as_ref().map(|p| p.crossfeed).unwrap_or_default();
+    let value = cur.in_force().unwrap_or(Crossfeed::Off);
+    let id = ("crossfeed-inline", key.bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(usize::from(b))));
+    Some(
+        gpui_kit::div()
+            .id(("crossfeed-name", id.1))
+            .flex()
+            .items_center()
+            .gap(crate::theme::S2)
+            .child(ui::text(t("ui.dev.crossfeed")))
+            .child(ui::select_labelled(
+                id,
+                t("ui.dev.crossfeed"),
+                &value,
+                choices(),
+                false,
+                move |v: &Crossfeed, _, cx| {
+                    save(&entry, chosen(cur, *v), cx).detach();
+                },
+            ))
+            .tooltip(crate::ui::stream::tip(t("ui.dev.crossfeed_hint")))
+            .into_any_element(),
+    )
 }
 
 /// The device's crossfeed in a dialog (Developer > TWS's signal chain)

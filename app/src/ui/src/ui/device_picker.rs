@@ -834,6 +834,12 @@ impl DevicePicker {
         // A saved device the scan found, among the found ones: marked, its
         // actions are on its own entry
         let found_saved = d.saved && prefix == "f";
+        // Both kinds for a device with both sides, whatever the Classic / LE
+        // Audio / Both choice (it picks what a scan looks for)
+        let both_sides = !d.hearing_aid && {
+            let core = self.core.read(cx);
+            core.snap().is_some_and(|s| ui_model::profile::has_both_sides(&s.devices, &d.address))
+        };
         let tags = div()
             .flex()
             .flex_wrap()
@@ -845,7 +851,8 @@ impl DevicePicker {
             .when(found_saved, |x| {
                 x.child(tag(t("ui.devices.tag_added"), cx).border_color(p.bad_line).text_color(p.bad_text))
             })
-            .when_some(kind_tag(d), |x, k| x.child(tag(k, cx)))
+            .when(both_sides, |x| x.child(tag(t("device.tag_audio"), cx)).child(tag(t("device.tag_le_audio"), cx)))
+            .when_some(kind_tag(d).filter(|_| !both_sides), |x, k| x.child(tag(k, cx)))
             .when_some(d.rssi.filter(|_| !has_paired), |x, rssi| x.child(tag(format!("{rssi} dBm"), cx)));
         let actions = div().flex().items_center().gap(theme::S1);
         let actions = if let (Some(connect), false) = (self.props.on_connect.clone(), has_paired) {

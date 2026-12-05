@@ -93,6 +93,9 @@ pub struct PipelineConfig {
     /// Crossfeed, before the EQ, while it is on and the stream is stereo;
     /// None: none
     pub crossfeed: Option<crossfeed::CrossfeedHandle>,
+    /// Left and right swapped (the profile's "Swap L/R"), last before
+    /// encoding, while the stream is stereo; None: as they are
+    pub swap: Option<channels::ChannelsHandle>,
     /// The matrix mixer (Developer > TWS) instead of keeping the front
     /// left and right, with two outputs: the matrix first, then the
     /// crossfeed and the EQ, then its stereo width, delays and polarity;
@@ -413,10 +416,12 @@ fn encode_thread(
         mute,
         media_eq,
         crossfeed,
+        swap,
         mix,
         channel_mask,
         ..
     } = config;
+    let swap = swap.filter(|_| channels.clamp(1, 2) == 2);
     let _priority = thread_priority();
     let kind = encoder.kind();
     let fmt = encoder.pcm_format();
@@ -634,7 +639,13 @@ fn encode_thread(
             (!(out_ch == 2 && m.transparent())).then_some(m)
         });
         let stages = Stages { mixer: mixer_now, xf: xf_now, eq: eq_now };
+        let (from16, from32) = (pcm16.len(), pcm32.len());
         convert_round(raw, input.sample, in_ch, out_ch, fmt, stages, &mut eq_buf, &mut pcm16, &mut pcm32);
+        // Left and right swapped: the round's frames just appended
+        if swap.as_ref().is_some_and(|h| h.get().swap) {
+            pcm16[from16..].chunks_exact_mut(2).for_each(|f| f.swap(0, 1));
+            pcm32[from32..].chunks_exact_mut(2).for_each(|f| f.swap(0, 1));
+        }
 
         let queue_before = sink.depth() + held_packets;
         let timed = tracing::enabled!(tracing::Level::DEBUG);
@@ -1019,6 +1030,7 @@ mod tests {
             mute: None,
             media_eq: None,
             crossfeed: None,
+            swap: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1083,6 +1095,7 @@ mod tests {
             mute: None,
             media_eq: None,
             crossfeed: None,
+            swap: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1107,6 +1120,7 @@ mod tests {
             mute: None,
             media_eq: None,
             crossfeed: None,
+            swap: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1181,6 +1195,7 @@ mod tests {
             mute: None,
             media_eq: None,
             crossfeed: None,
+            swap: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1266,6 +1281,7 @@ mod tests {
             })),
             media_eq: None,
             crossfeed: None,
+            swap: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1357,6 +1373,7 @@ mod tests {
             mute: None,
             media_eq,
             crossfeed,
+            swap: None,
             mix,
             channel_mask: 0,
         };

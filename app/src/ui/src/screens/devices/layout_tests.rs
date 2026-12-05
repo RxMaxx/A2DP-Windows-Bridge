@@ -37,7 +37,8 @@ fn output_and_input_are_side_by_side_in_the_default_window(cx: &mut TestAppConte
     let (out, mic) =
         h.on(cx, w, |window, _| (window.find("capture-source").bounds(), window.find("mic-output").bounds()));
     assert!(mic.left() >= out.right(), "the input side is right of the output side: {out:?} {mic:?}");
-    assert!(mic.top() < out.bottom() && out.top() < mic.bottom(), "in one line: {out:?} {mic:?}");
+    // About level: a side's hint may wrap to a line more than the other's
+    assert!((mic.top() - out.top()).abs() <= px(60.), "about level: {out:?} {mic:?}");
 }
 
 #[gpui_kit::test]

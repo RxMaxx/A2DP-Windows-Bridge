@@ -51,6 +51,8 @@ pub struct DeviceInfo {
     pub capture_name: Option<String>,
     /// The sample rate Windows runs that recording side at
     pub capture_rate: Option<u32>,
+    /// Its recording side is Windows' default input (Console role)
+    pub capture_is_default: bool,
 }
 
 /// Active render endpoints, in Windows' order
@@ -58,6 +60,8 @@ pub fn render_devices() -> Result<Vec<DeviceInfo>, CaptureError> {
     let _com = com()?;
     let enumerator = DeviceEnumerator::new().map_err(|e| CaptureError::from_wasapi("device enumerator", e))?;
     let default_id = enumerator.get_default_device(&Direction::Render).and_then(|d| d.get_id()).ok();
+    // The default input by name, as the recording sides are known
+    let default_input = enumerator.get_default_device(&Direction::Capture).and_then(|d| d.get_friendlyname()).ok();
     let collection = enumerator
         .get_device_collection(&Direction::Render)
         .map_err(|e| CaptureError::from_wasapi("EnumAudioEndpoints", e))?;
@@ -79,6 +83,7 @@ pub fn render_devices() -> Result<Vec<DeviceInfo>, CaptureError> {
             adapter_name,
             capture_name: None,
             capture_rate: None,
+            capture_is_default: false,
         });
     }
     let ids: Vec<String> = out.iter().map(|d| d.id.clone()).collect();
@@ -88,6 +93,7 @@ pub fn render_devices() -> Result<Vec<DeviceInfo>, CaptureError> {
         // stereo mix (issue #86: a headset listed as "Microphone (...)")
         Ok(sides) => out.iter_mut().zip(sides).filter(|(d, _)| d.is_virtual).for_each(|(d, side)| {
             let side = side.unwrap_or_default();
+            d.capture_is_default = side.name.is_some() && side.name == default_input;
             d.capture_name = side.name;
             d.capture_rate = side.rate;
         }),
@@ -142,6 +148,7 @@ pub fn capture_devices() -> Result<Vec<DeviceInfo>, CaptureError> {
             name,
             capture_name: None,
             capture_rate: None,
+            capture_is_default: false,
         });
     }
     tracing::debug!("audio devices: {} active capture endpoints, default {default_id:?}", out.len());

@@ -3322,6 +3322,9 @@ pub struct AudioDevice {
     /// or no recording side)
     #[serde(default)]
     pub capture_rate: Option<u32>,
+    /// Its recording side is Windows' default input (Console role)
+    #[serde(default)]
+    pub capture_is_default: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

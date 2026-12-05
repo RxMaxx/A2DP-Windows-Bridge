@@ -2328,6 +2328,7 @@ fn audio_device(d: audio_capture::DeviceInfo) -> AudioDevice {
         is_display: d.is_display,
         capture_name: d.capture_name,
         capture_rate: d.capture_rate,
+        capture_is_default: d.capture_is_default,
     }
 }
 
@@ -6198,6 +6199,7 @@ mod tests {
             is_display: false,
             capture_name: None,
             capture_rate: None,
+            capture_is_default: false,
         };
         let list = [
             dev("spk", "Speakers (Realtek(R) Audio)", false),
@@ -7030,6 +7032,7 @@ mod tests {
             is_display: name.contains("NVIDIA"),
             capture_name: None,
             capture_rate: None,
+            capture_is_default: false,
         }
     }
 
