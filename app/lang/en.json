@@ -841,6 +841,7 @@
   "ui.dev.sink_adapter": "Adapter for receiving",
   "ui.dev.sink_adapter_same": "Same as for headphones",
   "ui.dev.sink_adapter_headphones": "Adapter for headphones",
+  "ui.dev.sink_codecs": "Allowed codecs",
   "error.sink_adapter_unavailable": "The adapter for receiving could not start. On the Adapters screen, check that it is connected and uses the WinUSB driver.",
   "error.sink_adapter_in_use": "The headphones use this adapter. Choose another adapter for receiving.",
   "ui.dev.multi": "More headphones",

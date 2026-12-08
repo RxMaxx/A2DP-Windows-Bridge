@@ -841,6 +841,7 @@
   "ui.dev.sink_adapter": "Adaptateur de réception",
   "ui.dev.sink_adapter_same": "Le même que pour le casque",
   "ui.dev.sink_adapter_headphones": "Adaptateur du casque",
+  "ui.dev.sink_codecs": "Codecs autorisés",
   "error.sink_adapter_unavailable": "L'adaptateur de réception n'a pas pu démarrer. Dans l'écran Adaptateur, vérifiez qu'il est branché et qu'il utilise le pilote WinUSB.",
   "error.sink_adapter_in_use": "Le casque utilise cet adaptateur. Choisissez un autre adaptateur pour la réception.",
   "ui.dev.multi": "Casques supplémentaires",

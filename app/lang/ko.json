@@ -841,6 +841,7 @@
   "ui.dev.sink_adapter": "수신용 어댑터",
   "ui.dev.sink_adapter_same": "헤드폰과 동일",
   "ui.dev.sink_adapter_headphones": "헤드폰용 어댑터",
+  "ui.dev.sink_codecs": "허용할 코덱",
   "error.sink_adapter_unavailable": "수신용 어댑터를 시작하지 못했습니다. 어댑터 화면에서 어댑터가 연결되어 있고 WinUSB 드라이버를 사용하는지 확인하세요.",
   "error.sink_adapter_in_use": "이 어댑터는 헤드폰에서 사용 중입니다. 수신용으로 다른 어댑터를 선택하세요.",
   "ui.dev.multi": "추가 헤드폰",

@@ -841,6 +841,7 @@
   "ui.dev.sink_adapter": "Adapter für den Empfang",
   "ui.dev.sink_adapter_same": "Derselbe wie für die Kopfhörer",
   "ui.dev.sink_adapter_headphones": "Adapter für Kopfhörer",
+  "ui.dev.sink_codecs": "Erlaubte Codecs",
   "error.sink_adapter_unavailable": "Der Adapter für den Empfang konnte nicht gestartet werden. Prüfen Sie auf der Seite „Adapter“, ob er angeschlossen ist und den WinUSB-Treiber verwendet.",
   "error.sink_adapter_in_use": "Die Kopfhörer verwenden diesen Adapter. Wählen Sie einen anderen Adapter für den Empfang.",
   "ui.dev.multi": "Weitere Kopfhörer",
