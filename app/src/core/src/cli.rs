@@ -1711,7 +1711,7 @@ fn stream_session(
             // The set is kept with the saved device; merging is the UI core's
             Ok(ServiceEvent::LeSetLearned) => {}
             // Over TCP there is no USB adapter to tell
-            Ok(ServiceEvent::Adapter(_)) => {}
+            Ok(ServiceEvent::Adapter(..)) => {}
             // Keyboards and mice have their own mode (--hid-test)
             Ok(
                 ServiceEvent::HidDevices

@@ -547,9 +547,10 @@ pub enum ServiceEvent {
     /// LE Audio: a connection learned a coordinated set
     /// (le_audio_sets.txt): saved entries of one set become one
     LeSetLearned,
-    /// The USB adapter (VID, PID) a stack started on, or None: the stack
-    /// stopped (also a stack over TCP, which has no adapter)
-    Adapter(Option<(u16, u16)>),
+    /// The USB adapter (VID, PID) a stack started on and its device
+    /// instance ID (two of one model differ in that only), or None: the
+    /// stack stopped (also a stack over TCP, which has no adapter)
+    Adapter(Option<(u16, u16)>, Option<String>),
     /// A headphone button arrived (for the IPC clients; the media key, if
     /// any, went to Windows already)
     Button(ipc::ButtonPress),
@@ -1314,6 +1315,8 @@ impl Inner {
                 tracing::warn!("the Bluetooth adapter did not answer, opening it again ({attempt}/{attempts})");
             }
             let t = Instant::now();
+            // Not while a free adapter is open to read its address (#786)
+            let _opening = self.opts.hci_tcp.is_none().then(crate::adapter::opening);
             let started = BtHost::start(self.host_config(le_on, asha_on, true), self.stats.clone());
             tracing::debug!(
                 "host start: attempt {attempt}/{attempts} {} after {} ms",
@@ -1361,7 +1364,8 @@ impl Inner {
     /// none
     fn adapter_changed(&self, running: bool) {
         let ids = if running && self.opts.hci_tcp.is_none() { hci_transport::usb::last_opened() } else { None };
-        self.send_event(ServiceEvent::Adapter(ids));
+        let instance = ids.and_then(|_| hci_transport::usb::last_opened_instance());
+        self.send_event(ServiceEvent::Adapter(ids, instance));
     }
 
     /// Remembers whether the adapter the stack opened has LE Audio's
@@ -1373,31 +1377,43 @@ impl Inner {
         if self.opts.hci_tcp.is_none()
             && let Some((vid, pid)) = hci_transport::usb::last_opened()
         {
-            crate::adapter::save_le_audio(&self.opts.config_dir, vid, pid, capable);
+            let instance = hci_transport::usb::last_opened_instance();
             // The firmware its loader read, for the Adapters page (#86)
-            crate::adapter::save_loaded_firmware(&self.opts.config_dir, vid, pid, &bt_host::loaded_firmware());
+            let firmware = bt_host::loaded_firmware();
+            // For its model now; for this very adapter once its address is
+            // read (two of one model each keep their own, issue #786)
+            crate::adapter::save_le_audio(&self.opts.config_dir, vid, pid, None, capable);
+            crate::adapter::save_loaded_firmware(&self.opts.config_dir, vid, pid, None, &firmware);
             // The address comes with the controller's answer, a moment after
             // init; a Realtek adapter's version once its download was read
             // back (issue #427: the first read is the ROM code's)
             let dir = self.opts.config_dir.clone();
             let host = host.clone();
             let _ = std::thread::Builder::new().name("adapter-address".into()).spawn(move || {
-                let mut address_saved = false;
+                let mut address: Option<String> = None;
                 for _ in 0..40 {
-                    if !address_saved && let Some(a) = host.local_address() {
-                        crate::adapter::save_address(&dir, vid, pid, &a);
-                        address_saved = true;
+                    if address.is_none()
+                        && let Some(a) = host.local_address()
+                    {
+                        if let Some(instance) = &instance {
+                            crate::adapter::save_address(&dir, vid, pid, instance, &a);
+                        }
+                        crate::adapter::save_le_audio(&dir, vid, pid, Some(&a), capable);
+                        crate::adapter::save_loaded_firmware(&dir, vid, pid, Some(&a), &firmware);
+                        address = Some(a);
                     }
-                    if address_saved && let Some(v) = host.hci_version() {
-                        crate::adapter::save_hci_version(&dir, vid, pid, v);
+                    if address.is_some()
+                        && let Some(v) = host.hci_version()
+                    {
+                        crate::adapter::save_hci_version(&dir, vid, pid, address.as_deref(), v);
                         if let Some(c) = host.controller_company() {
-                            crate::adapter::save_company(&dir, vid, pid, c);
+                            crate::adapter::save_company(&dir, vid, pid, address.as_deref(), c);
                         }
                         return;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(250));
                 }
-                tracing::debug!("adapter: address saved {address_saved}, no HCI version after 10 s, not saved");
+                tracing::debug!("adapter: address saved {}, no HCI version after 10 s, not saved", address.is_some());
             });
         }
     }
@@ -2316,6 +2332,13 @@ impl Service {
         };
         self.inner.send_event(ServiceEvent::Sink);
         r
+    }
+
+    /// The USB adapters (instance IDs) a stack has open or is about to: the
+    /// core's own, and the A2DP sink tool's
+    pub fn adapters_in_use(&self) -> Vec<String> {
+        let own = self.host().and_then(|_| hci_transport::usb::last_opened_instance());
+        own.into_iter().chain(self.inner.sink.own_adapter()).collect()
     }
 
     /// The tool's own process for the adapter `id`: the emulator's second

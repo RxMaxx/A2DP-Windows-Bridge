@@ -228,6 +228,12 @@ pub struct AdapterState {
     #[ts(optional = nullable)]
     #[serde(default)]
     pub active: Option<ActiveAdapter>,
+    /// AdapterInfo::instance_id of the adapter `active` tells about: two
+    /// adapters of one model differ in that only (issue #786). None with
+    /// `active`, and from a core that does not tell it.
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub active_instance: Option<String>,
     /// Adapter > Share with Windows (experimental): where the shared radio
     /// is; None before it first started in this session
     #[ts(optional = nullable)]
