@@ -1117,6 +1117,8 @@
   "ui.diag.afh_usable": "Ana bilgisayar sınıflandırmasına göre %d kanal kullanılabilir",
   "ui.diag.tab_radio": "Radyo",
   "ui.diag.tab_sharing": "Paylaşım",
+  "ui.diag.tab_receiving": "Ses alma",
+  "ui.diag.airtime_total": "Ses alma dahil toplam",
   "ui.diag.sh_state": "Durum",
   "ui.diag.sh_connected": "Bağlı (süre: %s)",
   "ui.diag.sh_not_connected": "Bağlı değil",

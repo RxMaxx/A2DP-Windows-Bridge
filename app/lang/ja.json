@@ -1117,6 +1117,8 @@
   "ui.diag.afh_usable": "ホスト分類で使用可 %d ch",
   "ui.diag.tab_radio": "無線",
   "ui.diag.tab_sharing": "共有",
+  "ui.diag.tab_receiving": "受信",
+  "ui.diag.airtime_total": "受信を含む合計",
   "ui.diag.sh_state": "状態",
   "ui.diag.sh_connected": "%s 接続中",
   "ui.diag.sh_not_connected": "未接続",

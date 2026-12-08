@@ -1117,6 +1117,8 @@
   "ui.diag.afh_usable": "%d usable by host classification",
   "ui.diag.tab_radio": "Radio",
   "ui.diag.tab_sharing": "Sharing",
+  "ui.diag.tab_receiving": "Receiving",
+  "ui.diag.airtime_total": "Total incl. receiving",
   "ui.diag.sh_state": "State",
   "ui.diag.sh_connected": "Connected for %s",
   "ui.diag.sh_not_connected": "Not connected",

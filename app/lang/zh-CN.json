@@ -1117,6 +1117,8 @@
   "ui.diag.afh_usable": "按主机分类可用 %d 个信道",
   "ui.diag.tab_radio": "无线",
   "ui.diag.tab_sharing": "共享",
+  "ui.diag.tab_receiving": "接收",
+  "ui.diag.airtime_total": "总计（含接收）",
   "ui.diag.sh_state": "状态",
   "ui.diag.sh_connected": "已连接 %s",
   "ui.diag.sh_not_connected": "未连接",
