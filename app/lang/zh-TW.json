@@ -840,6 +840,7 @@
   "ui.dev.sink_relaying": "接收的音訊會傳送到串流，而不是輸出裝置。",
   "ui.dev.sink_adapter": "用於接收的介面卡",
   "ui.dev.sink_adapter_same": "與耳機相同",
+  "ui.dev.sink_adapter_hint": "再連接一個使用 WinUSB 驅動程式的介面卡，即可同時以高位元速率接收音訊並傳送到耳機。",
   "ui.dev.sink_adapter_headphones": "耳機使用的介面卡",
   "ui.dev.sink_codecs": "允許的編解碼器",
   "error.sink_adapter_unavailable": "用於接收的介面卡無法啟動。請在「介面卡」頁面確認該介面卡已連接並使用 WinUSB 驅動程式。",

@@ -8,8 +8,8 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AsyncApp, Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    WeakEntity, Window, div,
+    AnyElement, App, AsyncApp, Context, Div, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, WeakEntity, Window, div,
 };
 use ipc::{AudioDevice, Method, SinkState};
 use ui_model::i18n::t;
@@ -132,7 +132,9 @@ impl Sink {
         }
     }
 
-    fn figures(s: &SinkState, cx: &App) -> AnyElement {
+    /// The stream's figures: lines of the card itself (a line takes its
+    /// room from the card's gap)
+    fn figures(s: &SinkState, cx: &App) -> Vec<Div> {
         let dash = || "\u{2013}".to_string();
         let rows: Vec<(String, String)> = vec![
             (t("quality.codec"), s.codec.clone().unwrap_or_else(dash)),
@@ -145,14 +147,9 @@ impl Sink {
             (t("ui.dev.sink_errors"), s.errors.to_string()),
             (t("ui.dev.sink_drift"), s.drift_ppm.map_or_else(dash, |p| format!("{p:+} ppm"))),
         ];
-        div()
-            .flex()
-            .flex_col()
-            .children(
-                rows.into_iter()
-                    .map(|(label, value)| ui::setting_row(cx).child(div().child(label)).child(ui::mono(value))),
-            )
-            .into_any_element()
+        rows.into_iter()
+            .map(|(label, value)| ui::setting_row(cx).child(div().child(label)).child(ui::mono(value)))
+            .collect()
     }
 }
 
@@ -191,16 +188,21 @@ impl Render for Sink {
                 headphones_adapter_name(list, chosen, active, &s.settings.adapter_labels),
             )
         });
-        let adapter = adapters.map(|options| {
+        // With one adapter the list is fixed on it, and the line says what a
+        // second adapter is for
+        let adapter = {
+            let single = adapters.is_none();
+            let hint = single.then(|| SharedString::from(t("ui.dev.sink_adapter_hint")));
+            let options = adapters.unwrap_or_else(|| vec![(String::new(), t("ui.dev.sink_adapter_same"))]);
             let value = sink_adapter_value(&options, &self.adapter);
             let this = cx.weak_entity();
             let choices = options.into_iter().map(|(v, l)| Choice::new(v, l)).collect();
-            let select = ui::select("sink-adapter", &value, choices, self.busy, move |id: &String, _, cx| {
+            let select = ui::select("sink-adapter", &value, choices, self.busy || single, move |id: &String, _, cx| {
                 let id = id.clone();
                 let _ = this.update(cx, |this, cx| this.set_adapter(id, cx));
             });
-            ui::field(t("ui.dev.sink_adapter"), None, None, select, cx)
-        });
+            ui::field(t("ui.dev.sink_adapter"), hint, None, select, cx)
+        };
         let headphones = (!receiving_on.is_empty()).then(|| {
             ui::setting_row(cx)
                 .child(div().child(t("ui.dev.sink_adapter_headphones")))
@@ -213,14 +215,14 @@ impl Render for Sink {
         let codecs = ui::field_stacked(t("ui.dev.sink_codecs"), None, None, self.codec_checks(on, cx), cx);
         let section = ui::section(t("ui.dev.sink"), None, cx)
             .child(toggle)
-            .children(adapter)
+            .child(adapter)
             .children(headphones)
             .child(ui::field(t("ui.mixer.output"), None, None, select, cx))
             .child(codecs)
             .when_some(state.as_ref(), |d, s| {
                 d.child(ui::setting_row(cx).child(div().child(Self::status_line(s))))
                     .when(s.relaying, |d| d.child(ui::setting_row(cx).child(div().child(t("ui.dev.sink_relaying")))))
-                    .when(s.codec.is_some(), |d| d.child(Self::figures(s, cx)))
+                    .when(s.codec.is_some(), |d| d.children(Self::figures(s, cx)))
             });
         let stopped = state
             .as_ref()
@@ -237,6 +239,16 @@ mod tests {
 
     use super::*;
     use crate::testing::{Harness, snapshot};
+
+    #[gpui_kit::test]
+    fn the_adapter_line_shows_with_one_adapter_too(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let mut s = snapshot();
+        s["settings"]["developer_mode"] = json!(true);
+        let mut h = Harness::start(cx, s);
+        let (w, _sink) = h.open_sized(cx, (900., 900.), |window, cx| cx.new(|cx| Sink::new(window, cx)));
+        assert_eq!(h.on(cx, w, |window, _| window.find_all(SharedString::from("sink-adapter")).len()), 1);
+    }
 
     #[gpui_kit::test]
     fn the_switch_starts_with_the_output_chosen_and_the_figures_follow_the_core(cx: &mut TestAppContext) {

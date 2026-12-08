@@ -840,6 +840,7 @@
   "ui.dev.sink_relaying": "Received audio goes to the stream, not to the output device.",
   "ui.dev.sink_adapter": "Adapter for receiving",
   "ui.dev.sink_adapter_same": "Same as for headphones",
+  "ui.dev.sink_adapter_hint": "Add a second adapter with the WinUSB driver to receive and play to headphones at high bit rates at the same time.",
   "ui.dev.sink_adapter_headphones": "Adapter for headphones",
   "ui.dev.sink_codecs": "Allowed codecs",
   "error.sink_adapter_unavailable": "The adapter for receiving could not start. On the Adapters screen, check that it is connected and uses the WinUSB driver.",

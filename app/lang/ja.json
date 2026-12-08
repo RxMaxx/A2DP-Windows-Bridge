@@ -840,6 +840,7 @@
   "ui.dev.sink_relaying": "受信した音声は出力デバイスではなくストリームに送られます。",
   "ui.dev.sink_adapter": "受信用アダプター",
   "ui.dev.sink_adapter_same": "ヘッドホンと同じ",
+  "ui.dev.sink_adapter_hint": "WinUSB ドライバーのアダプターをもう 1 つ接続すると、受信とヘッドホンへの送信を同時に高ビットレートで行えます。",
   "ui.dev.sink_adapter_headphones": "ヘッドホン用アダプター",
   "ui.dev.sink_codecs": "許可するコーデック",
   "error.sink_adapter_unavailable": "受信用アダプターを起動できませんでした。[アダプター] 画面で、アダプターが接続され、WinUSB ドライバーを使っているか確認してください。",

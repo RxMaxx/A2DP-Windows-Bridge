@@ -840,6 +840,7 @@
   "ui.dev.sink_relaying": "El audio recibido se envía a la transmisión, no al dispositivo de salida.",
   "ui.dev.sink_adapter": "Adaptador de recepción",
   "ui.dev.sink_adapter_same": "El mismo que usan los auriculares",
+  "ui.dev.sink_adapter_hint": "Otro adaptador con el controlador WinUSB permite recibir y enviar a los auriculares a la vez con alta velocidad de bits.",
   "ui.dev.sink_adapter_headphones": "Adaptador de los auriculares",
   "ui.dev.sink_codecs": "Códecs permitidos",
   "error.sink_adapter_unavailable": "No se pudo iniciar el adaptador de recepción. En la pantalla Adaptador, compruebe que está conectado y que usa el controlador WinUSB.",
