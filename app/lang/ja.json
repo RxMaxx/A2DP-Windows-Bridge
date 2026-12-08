@@ -841,6 +841,7 @@
   "ui.dev.sink_adapter": "受信用アダプター",
   "ui.dev.sink_adapter_same": "ヘッドホンと同じ",
   "ui.dev.sink_adapter_headphones": "ヘッドホン用アダプター",
+  "ui.dev.sink_codecs": "許可するコーデック",
   "error.sink_adapter_unavailable": "受信用アダプターを起動できませんでした。[アダプター] 画面で、アダプターが接続され、WinUSB ドライバーを使っているか確認してください。",
   "error.sink_adapter_in_use": "このアダプターはヘッドホンで使用中です。受信用に別のアダプターを選んでください。",
   "ui.dev.multi": "追加のヘッドホン",

@@ -2315,18 +2315,27 @@ impl Service {
     /// headphones, on the same stack; a new stack ends it.
     /// `place`: on a second adapter the tool runs in a process of its own
     /// ([`crate::sink_child`]), and this core's stack keeps off that
-    /// adapter meanwhile.
-    pub fn sink_start(&self, output: crate::sink::SinkOutput, place: crate::sink::SinkPlace) -> Result<(), Msg> {
+    /// adapter meanwhile. `codecs`: those offered to a source
+    /// ([`codec::caps::sink_codecs`]); others than the running tool's start
+    /// it again.
+    pub fn sink_start(
+        &self,
+        output: crate::sink::SinkOutput,
+        place: crate::sink::SinkPlace,
+        codecs: Vec<codec::CodecKind>,
+    ) -> Result<(), Msg> {
+        let codecs = codec::caps::sink_codecs(&codecs);
         let r = match place {
             crate::sink::SinkPlace::Shared => {
                 let host = self.inner.ensure_host()?;
                 self.inner
                     .sink
-                    .start(host, output, self.inner.event_sender())
+                    .start(host, output, codecs, self.inner.event_sender())
                     .map_err(|e| Msg::with("ipc.error.failed", &[&e]))
             }
             crate::sink::SinkPlace::Adapter(id) => {
-                let spec = self.sink_child_spec(&id)?;
+                let mut spec = self.sink_child_spec(&id)?;
+                spec.codecs = codecs;
                 self.inner.sink.start_child(spec, output, self.inner.event_sender())
             }
         };
@@ -2348,7 +2357,7 @@ impl Service {
         use crate::sink_child::{ChildSpec, ChildTransport};
         let config_dir = self.inner.opts.config_dir.clone();
         if let Some(addr) = self.inner.sink_tcp.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            return Ok(ChildSpec { transport: ChildTransport::Tcp(addr), config_dir });
+            return Ok(ChildSpec { transport: ChildTransport::Tcp(addr), config_dir, codecs: Vec::new() });
         }
         // A virtual controller of the emulator: no USB adapter beside it
         if self.inner.opts.hci_tcp.is_some() {
@@ -2360,7 +2369,7 @@ impl Service {
         if headphones.trim().eq_ignore_ascii_case(id) || running.is_some_and(|r| r.eq_ignore_ascii_case(id)) {
             return Err(Msg::new("error.sink_adapter_in_use"));
         }
-        Ok(ChildSpec { transport: ChildTransport::Usb(id.to_string()), config_dir })
+        Ok(ChildSpec { transport: ChildTransport::Usb(id.to_string()), config_dir, codecs: Vec::new() })
     }
 
     /// The emulator's second virtual controller for the tool's own process

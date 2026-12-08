@@ -841,6 +841,7 @@
   "ui.dev.sink_adapter": "用於接收的介面卡",
   "ui.dev.sink_adapter_same": "與耳機相同",
   "ui.dev.sink_adapter_headphones": "耳機使用的介面卡",
+  "ui.dev.sink_codecs": "允許的編解碼器",
   "error.sink_adapter_unavailable": "用於接收的介面卡無法啟動。請在「介面卡」頁面確認該介面卡已連接並使用 WinUSB 驅動程式。",
   "error.sink_adapter_in_use": "耳機正在使用此介面卡。請選擇其他介面卡用於接收。",
   "ui.dev.multi": "更多耳機",

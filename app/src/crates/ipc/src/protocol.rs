@@ -3285,14 +3285,22 @@ pub enum Method {
     /// `adapter`: an AdapterInfo::instance_id to receive on a second
     /// adapter, in a process of its own ("" the adapter of the stream to
     /// headphones); another one while on starts the tool again there.
-    /// -> SinkState. Errors developer_only; sink.failed with
-    /// error.sink_adapter_unavailable or error.sink_adapter_in_use.
+    /// `codecs`: the codec keys offered to a source ("sbc", "aac", "aptx",
+    /// "aptxhd", "aptxll", "faststream", "opus", "opus05", "ssc"; SBC
+    /// always); absent: all but "opus". Others while on start the tool
+    /// again with them.
+    /// -> SinkState. Errors developer_only, bad_params (a codec the tool
+    /// does not offer); sink.failed with error.sink_adapter_unavailable or
+    /// error.sink_adapter_in_use.
     #[serde(rename = "sink.start")]
     SinkStart {
         #[serde(default)]
         output: String,
         #[serde(default)]
         adapter: String,
+        #[ts(optional = nullable)]
+        #[serde(default)]
+        codecs: Option<Vec<String>>,
     },
     /// Turns the A2DP sink tool off: a connected device is disconnected,
     /// the PC can no longer be found -> null
@@ -3662,6 +3670,9 @@ pub struct SinkState {
     /// one of the stream to headphones
     #[serde(default)]
     pub adapter: String,
+    /// The codecs offered to a source (sink.start's `codecs`, as keys)
+    #[serde(default)]
+    pub codecs: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------

@@ -253,6 +253,10 @@ A2DP sink (developer tool):
   --sink-hci-tcp <host:port>
                         with --a2dp-sink: receive on a second virtual
                         controller (tools/emu) in a process of its own
+  --sink-codecs <codec>[,<codec>]
+                        with --a2dp-sink: offer only these codecs (sbc, aac,
+                        aptx, aptxhd, aptxll, faststream, opus, opus05, ssc;
+                        SBC always). Default: all but opus
 
 More headphones (developer tool):
   --also <address>[,<address>]
@@ -418,6 +422,8 @@ struct Args {
     /// --sink-adapter / --sink-hci-tcp: the tool on a second adapter
     sink_adapter: Option<String>,
     sink_hci_tcp: Option<String>,
+    /// --sink-codecs: the codecs the tool offers (None: the default ones)
+    sink_codecs: Option<Vec<CodecKind>>,
     also: AlsoArgs,
 }
 
@@ -617,6 +623,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         sink_output: None,
         sink_adapter: None,
         sink_hci_tcp: None,
+        sink_codecs: None,
         also: AlsoArgs::default(),
     };
     let mut it = args.iter().peekable();
@@ -797,6 +804,14 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             "--sink-adapter" => a.sink_adapter = Some(value(&mut it, "--sink-adapter")?),
             "--sink-hci-tcp" => a.sink_hci_tcp = Some(value(&mut it, "--sink-hci-tcp")?),
+            "--sink-codecs" => {
+                let v = value(&mut it, "--sink-codecs")?;
+                let keys: Vec<&str> = v.split(',').collect();
+                a.sink_codecs = Some(
+                    codec::caps::sink_codecs_from_keys(&keys)
+                        .map_err(|c| format!("Unknown codec for --sink-codecs: {c}"))?,
+                );
+            }
             "--hci-tcp" => a.hci_tcp = Some(value(&mut it, "--hci-tcp")?),
             "--hci-capture" => a.hci_capture = Some(value(&mut it, "--hci-capture")?.into()),
             "--hci-capture-keep" => {
@@ -1435,7 +1450,7 @@ pub fn run(args: &[String]) -> i32 {
     }
     // --a2dp-sink with -d: the sink tool beside the stream
     if a.sink {
-        if let Err(e) = service.sink_start(sink_output(&a), sink_place(&a)) {
+        if let Err(e) = service.sink_start(sink_output(&a), sink_place(&a), sink_codecs(&a)) {
             eoutln!("The A2DP sink did not start: {e}");
             return stop(1);
         }
@@ -1891,6 +1906,11 @@ fn sink_place(a: &Args) -> bluecaster_core::sink::SinkPlace {
     }
 }
 
+/// --sink-codecs, else the tool's default codecs
+fn sink_codecs(a: &Args) -> Vec<CodecKind> {
+    a.sink_codecs.clone().unwrap_or_else(codec::caps::sink_default_codecs)
+}
+
 /// The tool is on (run_test.py waits for this line, and reads the process
 /// id of the second adapter's process)
 fn print_sink_on(service: &Service) {
@@ -1901,7 +1921,7 @@ fn print_sink_on(service: &Service) {
 }
 
 fn sink_run(a: &Args, service: &Service, running: &AtomicBool) -> i32 {
-    if let Err(e) = service.sink_start(sink_output(a), sink_place(a)) {
+    if let Err(e) = service.sink_start(sink_output(a), sink_place(a), sink_codecs(a)) {
         eoutln!("The A2DP sink did not start: {e}");
         return 1;
     }
@@ -2588,7 +2608,7 @@ fn le_broadcast(a: &Args, service: &Service, rx: &mpsc::Receiver<ServiceEvent>, 
         while service.host().is_none() && Instant::now() < until && running.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(50));
         }
-        if let Err(e) = service.sink_start(sink_output(a), sink_place(a)) {
+        if let Err(e) = service.sink_start(sink_output(a), sink_place(a), sink_codecs(a)) {
             eoutln!("The A2DP sink did not start: {e}");
             code = 1;
         } else {
@@ -3041,6 +3061,16 @@ mod tests {
         ] {
             assert!(parse(&args(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn sink_codecs_option() {
+        let a = parse(&args("--cli --a2dp-sink")).unwrap();
+        assert_eq!(sink_codecs(&a), codec::caps::sink_default_codecs());
+        let a = parse(&args("--cli --a2dp-sink --sink-codecs aptxhd,opus")).unwrap();
+        assert_eq!(sink_codecs(&a), [CodecKind::Sbc, CodecKind::AptxHd, CodecKind::Opus]);
+        let err = parse(&args("--cli --a2dp-sink --sink-codecs aac,ldac")).err().unwrap_or_default();
+        assert!(err.contains("ldac"), "{err}");
     }
 
     #[test]

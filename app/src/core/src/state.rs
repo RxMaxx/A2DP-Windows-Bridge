@@ -5910,15 +5910,21 @@ impl CoreState {
                 }))
                 .await
             }
-            Method::SinkStart { output, adapter } => {
+            Method::SinkStart { output, adapter, codecs } => {
                 self.developer_only()?;
+                let codecs = match codecs {
+                    Some(keys) => codec::caps::sink_codecs_from_keys(&keys).map_err(|key| {
+                        bad_request("sink.bad_codec", "sink.start", format!("the tool does not offer codec \"{key}\""))
+                    })?,
+                    None => codec::caps::sink_default_codecs(),
+                };
                 blocking(Box::new(move |me| {
                     // Beside a stream to headphones: on the same stack, or on
                     // a second adapter in a process of its own
                     let output = bluecaster_core::sink::SinkOutput::Device(output);
                     let place = bluecaster_core::sink::SinkPlace::from_id(&adapter);
                     me.service
-                        .sink_start(output, place)
+                        .sink_start(output, place, codecs)
                         .map_err(|m| ErrorInfo { code: "sink.failed".into(), message: msg(&m) })?;
                     Ok(json(&me.service.sink_status()))
                 }))
