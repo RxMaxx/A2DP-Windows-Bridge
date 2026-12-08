@@ -840,6 +840,7 @@
   "ui.dev.sink_relaying": "Alınan ses, çıkış cihazı yerine akışa gönderilir.",
   "ui.dev.sink_adapter": "Ses alma bağdaştırıcısı",
   "ui.dev.sink_adapter_same": "Kulaklıkla aynı",
+  "ui.dev.sink_adapter_hint": "WinUSB sürücülü ikinci bir bağdaştırıcıyla ses alma ve kulaklığa gönderme aynı anda yüksek bit hızında çalışır.",
   "ui.dev.sink_adapter_headphones": "Kulaklık bağdaştırıcısı",
   "ui.dev.sink_codecs": "İzin verilen codec'ler",
   "error.sink_adapter_unavailable": "Ses alma bağdaştırıcısı başlatılamadı. Bağdaştırıcılar ekranında bağdaştırıcının bağlı olduğunu ve WinUSB sürücüsünü kullandığını denetleyin.",

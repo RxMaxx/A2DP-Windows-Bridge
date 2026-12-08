@@ -840,6 +840,7 @@
   "ui.dev.sink_relaying": "接收的音频会发送到音频流，而不是输出设备。",
   "ui.dev.sink_adapter": "用于接收的适配器",
   "ui.dev.sink_adapter_same": "与耳机相同",
+  "ui.dev.sink_adapter_hint": "再连接一个使用 WinUSB 驱动程序的适配器，即可同时以高比特率接收音频并发送到耳机。",
   "ui.dev.sink_adapter_headphones": "耳机使用的适配器",
   "ui.dev.sink_codecs": "允许的编解码器",
   "error.sink_adapter_unavailable": "用于接收的适配器无法启动。请在“适配器”页面检查该适配器是否已连接并使用 WinUSB 驱动程序。",

@@ -840,6 +840,7 @@
   "ui.dev.sink_relaying": "L'audio reçu est envoyé au flux, et non au périphérique de sortie.",
   "ui.dev.sink_adapter": "Adaptateur de réception",
   "ui.dev.sink_adapter_same": "Le même que pour le casque",
+  "ui.dev.sink_adapter_hint": "Un second adaptateur avec le pilote WinUSB permet de recevoir et d'envoyer vers le casque en même temps à débit élevé.",
   "ui.dev.sink_adapter_headphones": "Adaptateur du casque",
   "ui.dev.sink_codecs": "Codecs autorisés",
   "error.sink_adapter_unavailable": "L'adaptateur de réception n'a pas pu démarrer. Dans l'écran Adaptateur, vérifiez qu'il est branché et qu'il utilise le pilote WinUSB.",

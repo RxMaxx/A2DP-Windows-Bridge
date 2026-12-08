@@ -443,7 +443,7 @@ From the command line: add `-m bluetooth` to `--a2dp-sink -d <address>` or to `-
 
 Receiving on a second USB adapter gives receiving and the stream to headphones a radio each. The second adapter must use WinUSB.
 
-- Choose the adapter under **Adapter for receiving**. The list appears only while a second adapter is on WinUSB. **Same as for headphones** is the default.
+- Choose the adapter under **Adapter for receiving**. **Same as for headphones** is the default. The list cannot be changed while only one adapter is on WinUSB.
 - **Adapter for headphones** shows the adapter the headphones use.
 - The second adapter runs in a process of its own while the tool is on. BlueCaster's own Bluetooth stays off that adapter until the tool is turned off.
 - A phone pairs with the second adapter separately. These pairings are kept in `sink-adapter\pairing\`, apart from your headphones' pairings.
