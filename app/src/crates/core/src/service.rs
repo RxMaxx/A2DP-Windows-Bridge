@@ -21,6 +21,9 @@ use crate::messages::Msg;
 use crate::settings::Settings;
 use crate::stream::{self, SourceRequest, StreamInfo, StreamRequest, StreamState};
 
+/// [`Service::outputs_add`]'s refusal of the stream's own headphones
+pub const OUTPUT_IS_STREAM: &str = "the stream's own headphones";
+
 /// Wait for the controller to answer when checking a stack before use
 const CONTROLLER_PROBE: Duration = Duration::from_secs(2);
 /// Time for a USB adapter to come back after resume before it is opened
@@ -2363,8 +2366,13 @@ impl Service {
 
     /// More headphones (developer mode, [`crate::multi_out`]): `addr` plays
     /// beside the stream from now on, connected while a stream runs. Err
-    /// "full" when the most are added already.
+    /// "full" when the most are added already, [`OUTPUT_IS_STREAM`] for the
+    /// headphones of the session running now (they play already).
     pub fn outputs_add(&self, addr: [u8; 6], name: String) -> Result<(), &'static str> {
+        let running = self.inner.running.load(Ordering::Acquire);
+        if running && self.inner.session_devices.lock().unwrap_or_else(|e| e.into_inner()).contains(&addr) {
+            return Err(OUTPUT_IS_STREAM);
+        }
         let r = self.inner.multi_out.add(addr, name);
         self.inner.send_event(ServiceEvent::Outputs);
         r
@@ -3460,6 +3468,21 @@ mod tests {
         };
         let (tx, _rx) = std::sync::mpsc::channel();
         Service::new(opts, tx)
+    }
+
+    #[test]
+    fn more_headphones_refuses_the_running_streams_own_headphones() {
+        let s = service();
+        let (own, other) = ([0x11; 6], [0x22; 6]);
+        *s.inner.session_devices.lock().unwrap() = vec![own];
+        s.inner.running.store(true, Ordering::Release);
+        assert_eq!(s.outputs_add(own, String::new()), Err(OUTPUT_IS_STREAM));
+        assert_eq!(s.outputs_add(other, String::new()), Ok(()));
+        // No session running: added, to play beside the next stream to another device
+        s.inner.running.store(false, Ordering::Release);
+        assert_eq!(s.outputs_add(own, String::new()), Ok(()));
+        let added: Vec<[u8; 6]> = s.outputs_status().iter().map(|o| o.addr).collect();
+        assert_eq!(added, [other, own]);
     }
 
     #[test]

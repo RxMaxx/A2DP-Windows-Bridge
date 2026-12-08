@@ -5901,7 +5901,13 @@ impl CoreState {
                 }
                 let addr = bt_host::parse_addr(address.trim())
                     .ok_or_else(|| bad_request("outputs.address", "outputs.add", format!("\"{address}\"")))?;
-                self.service.outputs_add(addr, String::new()).map_err(|_| err("outputs.full", "ipc.error.failed"))?;
+                self.service.outputs_add(addr, String::new()).map_err(|e| {
+                    if e == bluecaster_core::OUTPUT_IS_STREAM {
+                        err("outputs.stream", "ipc.error.output_is_stream")
+                    } else {
+                        err("outputs.full", "ipc.error.failed")
+                    }
+                })?;
                 Ok(json(&to_ipc_outputs(&self.service)))
             }
             Method::OutputsRemove { address } => {

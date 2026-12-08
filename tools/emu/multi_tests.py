@@ -23,6 +23,8 @@ Cases:
   relay         a phone streams SBC to the A2DP sink tool, and the stream
                 sends what it receives (-m bluetooth) to both headsets: the
                 added headphones' capture tap with Received over Bluetooth
+  own           as same, with the stream's own headset added too: refused,
+                it plays its one stream and the second one plays
 """
 
 import copy
@@ -49,6 +51,7 @@ CASES = {
                     ['--second-codecs', 'sbc', '--second-delay-report', '150'], 'sbcxq', 'sbcxq'),
     'sink-tool': (['-c', 'sbcxq'], [], ['--second-codecs', 'sbc'], 'sbcxq', 'sbcxq'),
     'relay': (['-c', 'sbcxq'], [], ['--second-codecs', 'sbc'], 'sbcxq', 'sbcxq'),
+    'own': (['-c', 'sbcxq'], [], ['--second-codecs', 'sbc'], 'sbcxq', 'sbcxq'),
 }
 # The phone's start in the relay case: once both headsets play
 RELAY_DELAY_S = 4.0
@@ -170,6 +173,9 @@ def run_multi_case(rt, args, case, port):
             core_args += ['-m', 'bluetooth']
             relayed_s = seconds
             duration = int(RELAY_DELAY_S + seconds + 3)
+    if case == 'own':
+        # The stream's own headset added as well (outputs.add refuses it)
+        core_args = core_args + ['--also', rt.SINK_ADDRESS]
     port = rt.free_port(port)
     sink = rt.start_sink(port, capture1, os.path.join(out, 'sink.log'), extra=extra)
     try:
@@ -227,6 +233,12 @@ def run_multi_case(rt, args, case, port):
             detail += f' | first: longest pause {pause:.3f} s'
             if abs(pause - 0.1) > ALIGN_TOLERANCE_S:
                 failures.append(f'first: longest pause {pause:.3f} s, expected one of 0.1 s')
+    if case == 'own':
+        refused = f"More headphones: {rt.SINK_ADDRESS} not added (the stream's own headphones)"
+        if refused not in log_text:
+            failures.append(f'no "{refused}" in bluecaster.log')
+        if f'More headphones: {rt.SINK_ADDRESS} added' in log_text:
+            failures.append("the stream's own headset was added")
     if case == 'relay':
         more, tool_detail = sink_tests.relay_checks(rt, log_text, sink_log, 'SBC, ', tool_packets)
         if tool_wav and os.path.exists(tool_wav) and os.path.getsize(tool_wav) > 1000:
