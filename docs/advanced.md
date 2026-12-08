@@ -457,15 +457,18 @@ Windows audio plays on up to 3 more headphones at once, alongside the stream's o
 
 - Turn on **Developer > Features > More headphones**, then choose **Add** next to the saved headphones you want in **Tools > More headphones**.
 - Added headphones connect whenever a stream is running. They reconnect automatically after being turned off or going out of range. **Remove** disconnects them.
-- Added headphones each use their own codec: the best one they support, as Auto would pick it. They use the stream's sample rate if the codec supports it; otherwise BlueCaster resamples the audio.
+- **Codec.** Added headphones each use their own codec. On **Auto**, BlueCaster picks a codec with a moderate bit rate so that all streams fit on one adapter: the stream's codec if it's AAC, aptX Adaptive, aptX or SBC and the headphones support it, otherwise the first codec on that list that they support. AAC runs at 192 kbps, SBC at bitpool 35, and aptX Adaptive starts at its middle bit rate with ABR. Auto never picks aptX HD, LDAC, LHDC V5, SBC XQ or Opus for added headphones. The **Codec** list shows what Auto picked. You can choose any codec the headphones support, and BlueCaster uses it unchanged. Changing the codec reconnects the headphones.
+- If headphones on Auto keep dropping audio (at least 2% of packets for 15 seconds), BlueCaster reconnects them once at a lower bit rate: AAC at 128 kbps or SBC at bitpool 29. They keep that bit rate until the stream ends or you choose another codec.
+- Added headphones use the stream's sample rate if their codec supports it, up to 48 kHz on Auto. Otherwise, BlueCaster resamples the audio.
 - Added headphones each have their own send queue, ABR and stale-audio drops (see [Stale Audio](#stale-audio)). The stream's own settings (EQ, crossfeed, Swap L/R, volume sync) apply only to the stream's headphones. Headphones you add keep their own volume.
 - **Alignment.** Headphones play each packet a short time after it arrives, and many report this delay (**Device delay** on Diagnostics). BlueCaster sends audio later to headphones with a shorter delay, so all of them play together if their reports are accurate. The tool shows this extra delay as **Sync delay**. If some headphones report the wrong delay, use **Offset** to make them play earlier or later.
 - If added headphones have a longer delay than the stream's own headphones, BlueCaster delays the stream's headphones to match, so their audio pauses once.
-- **Airtime.** One adapter carries every stream. Two streams of SBC or AAC fit on a good link; high bit rate codecs (LDAC, LHDC V5, aptX HD) on two or more headphones may not. A stream that can't keep up drops old audio, and ABR lowers its bit rate if the codec supports ABR. BlueCaster doesn't divide the airtime between the streams.
+- **Airtime.** One adapter carries every stream. Classic Bluetooth carries about 1 to 1.4 Mbit/s of audio on a good link, and less with interference. Three or four streams of 200 to 380 kbps should fit. High-bit-rate codecs (LDAC, LHDC V5, aptX HD) on two or more headphones may not. A stream that can't keep up drops old audio. If its codec supports ABR, ABR lowers the bit rate. Added headphones always have ABR on. Adding headphones doesn't change the stream's own codec. If that codec uses a high bit rate, choose a lower bit rate on the stream's codec card.
+- Headphones with different codecs may still play slightly apart, even with accurate delay reports. Using the same codec on all of them usually keeps them in closest sync.
 - The A2DP sink tool can run at the same time: a phone that connects to the PC goes to the sink tool, and headphones that BlueCaster connects go to the streams.
 - Doesn't work with LE Audio streams. Headset mode (the voice link) pauses the added headphones along with the stream.
 
-From the command line: `bluecaster-core.exe --cli -d <address> --also <address>[,<address>]`, with `--also-at`, `--also-for` and `--also-offset` (see `--help`).
+From the command line: `bluecaster-core.exe --cli -d <address> --also <address>[,<address>]`, with `--also-at`, `--also-for`, `--also-offset`, `--also-codec` and `--also-codec-at` (see `--help`).
 
 ## Services and Pairing Keys {#shared-pairing}
 

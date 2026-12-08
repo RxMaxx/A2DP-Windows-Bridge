@@ -231,6 +231,8 @@ fn to_ipc_outputs(service: &Service) -> Vec<ipc::OutputState> {
             reported_ms: o.reported_ms,
             offset_ms: o.offset_ms,
             added_ms: o.added_ms,
+            codec_choice: o.choice.map(|k| k.key().into()),
+            codecs: o.codecs.iter().map(|k| k.key().into()).collect(),
         })
         .collect()
 }
@@ -5924,6 +5926,20 @@ impl CoreState {
             Method::OutputsOffset { address, ms } => {
                 if let Some(addr) = bt_host::parse_addr(address.trim()) {
                     self.service.outputs_offset(addr, ms);
+                }
+                Ok(json(&to_ipc_outputs(&self.service)))
+            }
+            Method::OutputsCodec { address, codec: wanted } => {
+                let key = wanted.as_deref().map(str::trim).filter(|k| !k.is_empty() && !k.eq_ignore_ascii_case("auto"));
+                let choice = match key {
+                    Some(k) => Some(
+                        codec::CodecKind::from_key(k)
+                            .ok_or_else(|| bad_request("outputs.codec", "outputs.codec", format!("\"{k}\"")))?,
+                    ),
+                    None => None,
+                };
+                if let Some(addr) = bt_host::parse_addr(address.trim()) {
+                    self.service.outputs_codec(addr, choice);
                 }
                 Ok(json(&to_ipc_outputs(&self.service)))
             }

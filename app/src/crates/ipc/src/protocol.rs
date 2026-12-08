@@ -3307,6 +3307,16 @@ pub enum Method {
     /// them -> OutputState[]
     #[serde(rename = "outputs.offset")]
     OutputsOffset { address: String, ms: i32 },
+    /// The codec for them (a key as OutputState.codecs lists them; null or
+    /// "auto": Auto); a stream they play starts again with it ->
+    /// OutputState[]. Errors outputs.codec (unknown key)
+    #[serde(rename = "outputs.codec")]
+    OutputsCodec {
+        address: String,
+        #[ts(optional = nullable)]
+        #[serde(default)]
+        codec: Option<String>,
+    },
     /// The microphone test: records the headset microphone of the classic
     /// stream (the voice link opens for it, the stream first starts again
     /// on a stack without voice) -> MicTestState. Errors
@@ -3671,6 +3681,14 @@ pub struct OutputState {
     pub offset_ms: i32,
     /// How much later it gets the audio to play in step (ms)
     pub added_ms: u32,
+    /// The codec chosen for it ("aac", ...); null: Auto, which `codec`
+    /// shows the result of
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub codec_choice: Option<String>,
+    /// The codecs it lists that can be used (keys), known once it connected
+    #[serde(default)]
+    pub codecs: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------

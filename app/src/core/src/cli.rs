@@ -262,6 +262,11 @@ More headphones (developer tool):
   --also-at <s>         join them this many seconds into the stream (default 0)
   --also-for <s>        remove them again after this many seconds of playing
   --also-offset <ms>    play them this much later (-500 to 500)
+  --also-codec <codec>[,<codec>]
+                        their codec (default auto): one for all, or one per
+                        headphone in --also's order
+  --also-codec-at <s>   switch to --also-codec this many seconds after they
+                        join (Auto until then)
 
 Development / testing:
   --hci-tcp <host:port> H4 over TCP to a virtual controller (tools/emu)
@@ -427,6 +432,10 @@ struct AlsoArgs {
     seconds: Option<u64>,
     /// --also-offset (ms)
     offset_ms: i32,
+    /// --also-codec: one for all, or one each (None: Auto)
+    codecs: Vec<Option<CodecKind>>,
+    /// --also-codec-at: seconds after they joined the codecs are set
+    codec_at: Option<u64>,
 }
 
 /// Hearing aids (ASHA, a proof of concept) options
@@ -773,6 +782,19 @@ fn parse(args: &[String]) -> Result<Args, String> {
                     .filter(|ms: &i32| ms.abs() <= bluecaster_core::multi_out::MAX_OFFSET_MS)
                     .ok_or("--also-offset takes -500 to 500 ms")?
             }
+            "--also-codec" => {
+                for c in value(&mut it, "--also-codec")?.split(',').map(str::trim) {
+                    a.also.codecs.push(if c.eq_ignore_ascii_case("auto") {
+                        None
+                    } else {
+                        Some(CodecKind::from_key(c).ok_or(format!("Unknown codec for --also-codec: {c}"))?)
+                    });
+                }
+            }
+            "--also-codec-at" => {
+                a.also.codec_at =
+                    Some(value(&mut it, "--also-codec-at")?.parse().map_err(|_| "--also-codec-at takes seconds")?)
+            }
             "--sink-adapter" => a.sink_adapter = Some(value(&mut it, "--sink-adapter")?),
             "--sink-hci-tcp" => a.sink_hci_tcp = Some(value(&mut it, "--sink-hci-tcp")?),
             "--hci-tcp" => a.hci_tcp = Some(value(&mut it, "--hci-tcp")?),
@@ -960,8 +982,16 @@ fn parse(args: &[String]) -> Result<Args, String> {
     if a.hid.confirm.is_some() && a.hid.connect.is_none() {
         return Err("--hid-confirm needs --hid-connect".into());
     }
-    if a.also.devices.is_empty() && (a.also.at != 0 || a.also.seconds.is_some() || a.also.offset_ms != 0) {
-        return Err("--also-at, --also-for and --also-offset need --also".into());
+    if a.also.devices.is_empty()
+        && (a.also.at != 0 || a.also.seconds.is_some() || a.also.offset_ms != 0 || !a.also.codecs.is_empty())
+    {
+        return Err("--also-at, --also-for, --also-offset and --also-codec need --also".into());
+    }
+    if a.also.codecs.len() > 1 && a.also.codecs.len() != a.also.devices.len() {
+        return Err("--also-codec takes one codec, or one for each headphone of --also".into());
+    }
+    if a.also.codec_at.is_some() && a.also.codecs.is_empty() {
+        return Err("--also-codec-at needs --also-codec".into());
     }
     if a.also.devices.len() > bluecaster_core::multi_out::MAX_OUTPUTS {
         return Err(format!("--also takes up to {} headphones", bluecaster_core::multi_out::MAX_OUTPUTS));
@@ -1496,6 +1526,8 @@ const SESSION_PAUSE: Duration = Duration::from_secs(3);
 struct AlsoRun {
     added: Option<Instant>,
     removed: bool,
+    /// --also-codec was set
+    coded: bool,
     shown: Vec<String>,
 }
 
@@ -1516,6 +1548,18 @@ impl AlsoRun {
                     }
                     Err(e) => outln!("More headphones: {} not added ({e})", bt_host::addr_str(&d)),
                 }
+            }
+        }
+        if let Some(added) = self.added
+            && !self.coded
+            && !a.also.codecs.is_empty()
+            && added.elapsed() >= Duration::from_secs(a.also.codec_at.unwrap_or(0))
+        {
+            self.coded = true;
+            for (i, &d) in a.also.devices.iter().enumerate() {
+                let codec = a.also.codecs.get(i).or(a.also.codecs.first()).copied().flatten();
+                service.outputs_codec(d, codec);
+                outln!("More headphones: {} codec {}", bt_host::addr_str(&d), codec.map_or("Auto", |k| k.name()));
             }
         }
         if let (Some(added), Some(secs), false) = (self.added, a.also.seconds, self.removed)

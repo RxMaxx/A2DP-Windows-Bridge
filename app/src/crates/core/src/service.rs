@@ -2397,6 +2397,14 @@ impl Service {
         r
     }
 
+    /// The codec of a further headphone (None: Auto); a stream it plays
+    /// starts again with it
+    pub fn outputs_codec(&self, addr: [u8; 6], codec: Option<codec::CodecKind>) -> bool {
+        let r = self.inner.multi_out.set_codec(addr, codec);
+        self.inner.send_event(ServiceEvent::Outputs);
+        r
+    }
+
     /// The further headphones added, in order
     pub fn outputs_status(&self) -> Vec<crate::multi_out::OutputStatus> {
         self.inner.multi_out.status()
