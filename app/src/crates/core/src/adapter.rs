@@ -210,6 +210,22 @@ fn chosen_adapter<'a>(winusb: &[&'a Adapter], id: &str) -> Option<&'a Adapter> {
     winusb.iter().copied().find(|a| a.device.instance_id.eq_ignore_ascii_case(id) && !a.device.in_use())
 }
 
+/// The adapter the transport was told to open (`-u` on the command line: an
+/// instance ID, or a VID:PID for the first such adapter), as
+/// [`chosen_adapter`] finds the settings' one. The outer None: none was
+/// named
+fn named_adapter<'a>(
+    winusb: &[&'a Adapter],
+    instance_id: Option<&str>,
+    vid_pid: Option<(u16, u16)>,
+) -> Option<Option<&'a Adapter>> {
+    if let Some(id) = instance_id {
+        return Some(chosen_adapter(winusb, id));
+    }
+    let vid_pid = vid_pid?;
+    Some(winusb.iter().copied().find(|a| (a.device.vid, a.device.pid) == vid_pid && !a.device.in_use()))
+}
+
 /// The adapter `id` (Settings::adapter_id's form) is on WinUSB and free,
 /// or none is chosen: a stack started now opens that one, not the first
 /// adapter found
@@ -281,8 +297,14 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
     // is opened first, and only its chip counts for the Realtek setup and
     // the vendor firmware loaders (an Intel card beside it on WinUSB would
     // otherwise send the Intel bootloader commands to the chosen one)
-    let chosen = chosen_adapter(&winusb, &settings.adapter_id);
-    if !settings.adapter_id.is_empty() && chosen.is_none() {
+    // An adapter named on the command line is the only one the transport
+    // opens: the settings' choice counts for nothing then
+    let named = match &config.transport {
+        TransportConfig::Usb(sel) => named_adapter(&winusb, sel.instance_id.as_deref(), sel.vid_pid),
+        _ => None,
+    };
+    let chosen = named.unwrap_or_else(|| chosen_adapter(&winusb, &settings.adapter_id));
+    if named.is_none() && !settings.adapter_id.is_empty() && chosen.is_none() {
         // Not its instance ID: that ends in the adapter's serial number or
         // address, and logs are sent to others
         tracing::warn!("adapter: the chosen adapter is not on WinUSB or not free: the first one found is used");
@@ -1060,6 +1082,26 @@ mod tests {
         // Another program has it, or it is not on WinUSB (not in the list)
         assert_eq!(found(r"USB\VID_0B05&PID_190E\1"), None);
         assert_eq!(found(r"USB\VID_1234&PID_5678\1"), None);
+    }
+
+    #[test]
+    fn an_adapter_named_on_the_command_line_is_found() {
+        let adapter =
+            |d: UsbDevice, vendor| Adapter { device: d, realtek_pid: None, vendor, display_name: String::new() };
+        let intel = adapter(device(0x8087, 0x0033, None), ChipVendor::Intel);
+        let realtek = adapter(device(0x0BDA, 0x8771, None), ChipVendor::Realtek);
+        let busy =
+            adapter(device(0x0B05, 0x190E, Some(Err("open failed (error 5): taken".into()))), ChipVendor::Realtek);
+        let all = [&intel, &realtek, &busy];
+        let pid = |named: Option<Option<&Adapter>>| named.map(|a| a.map(|a| a.device.pid));
+        // None named: the settings decide
+        assert_eq!(pid(named_adapter(&all, None, None)), None);
+        assert_eq!(pid(named_adapter(&all, Some(r"usb\vid_0bda&pid_8771\1"), None)), Some(Some(0x8771)));
+        assert_eq!(pid(named_adapter(&all, None, Some((0x8087, 0x0033)))), Some(Some(0x0033)));
+        // Named, but another program has it or it is not there: not the
+        // settings' adapter in its place
+        assert_eq!(pid(named_adapter(&all, Some(r"USB\VID_0B05&PID_190E\1"), None)), Some(None));
+        assert_eq!(pid(named_adapter(&all, None, Some((0x1234, 0x5678)))), Some(None));
     }
 
     #[test]
