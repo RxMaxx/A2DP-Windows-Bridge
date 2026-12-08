@@ -2396,6 +2396,11 @@ impl Service {
         self.inner.sink.status()
     }
 
+    /// The A2DP sink tool's reception (link samples); None while it is off
+    pub fn sink_reception(&self) -> Option<crate::sink::Reception> {
+        self.inner.sink.reception()
+    }
+
     /// More headphones (developer mode, [`crate::multi_out`]): `addr` plays
     /// beside the stream from now on, connected while a stream runs. Err
     /// "full" when the most are added already, [`OUTPUT_IS_STREAM`] for the

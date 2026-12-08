@@ -1117,6 +1117,8 @@
   "ui.diag.afh_usable": "主機分類可用 %d 通道",
   "ui.diag.tab_radio": "無線電",
   "ui.diag.tab_sharing": "共用",
+  "ui.diag.tab_receiving": "接收",
+  "ui.diag.airtime_total": "總計 (含接收)",
   "ui.diag.sh_state": "狀態",
   "ui.diag.sh_connected": "已連線 %s",
   "ui.diag.sh_not_connected": "未連線",

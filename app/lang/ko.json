@@ -1117,6 +1117,8 @@
   "ui.diag.afh_usable": "호스트 분류상 사용 가능 %d ch",
   "ui.diag.tab_radio": "무선",
   "ui.diag.tab_sharing": "공유",
+  "ui.diag.tab_receiving": "수신",
+  "ui.diag.airtime_total": "수신 포함 합계",
   "ui.diag.sh_state": "상태",
   "ui.diag.sh_connected": "%s 동안 연결됨",
   "ui.diag.sh_not_connected": "연결 안 됨",

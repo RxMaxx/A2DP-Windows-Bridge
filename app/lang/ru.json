@@ -1117,6 +1117,8 @@
   "ui.diag.afh_usable": "%d пригодны по классификации хоста",
   "ui.diag.tab_radio": "Радио",
   "ui.diag.tab_sharing": "Общий доступ",
+  "ui.diag.tab_receiving": "Приём",
+  "ui.diag.airtime_total": "Всего с учётом приёма",
   "ui.diag.sh_state": "Состояние",
   "ui.diag.sh_connected": "Подключено %s",
   "ui.diag.sh_not_connected": "Не подключено",
