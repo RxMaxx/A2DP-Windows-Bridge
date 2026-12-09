@@ -65,7 +65,7 @@ See the [Setup guide](https://seiyafunaokajp.github.io/BlueCaster/setup) and the
 
 ## Building
 
-Requirements: **Rust** 1.90+, **Visual Studio 2022+** with the C++ desktop workload, **Git**, **PowerShell 7**.
+Requirements: **Rust** (via rustup), **Visual Studio 2022+** with the C++ desktop workload, **Git**, **PowerShell 7**.
 
 ```powershell
 git clone --recursive https://github.com/SeiyaFunaokaJP/BlueCaster.git
