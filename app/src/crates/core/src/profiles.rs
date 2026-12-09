@@ -1449,8 +1449,8 @@ mod tests {
 
     #[test]
     fn a_call_codec_takes_its_own_eq_and_processing_while_the_microphone_runs() {
-        let device_mic = ipc::MicProcessing { enabled: true, gain_db: 3, suppression: 0, gate_db: -80 };
-        let cvsd_mic = ipc::MicProcessing { enabled: true, gain_db: 9, suppression: 80, gate_db: -50 };
+        let device_mic = ipc::MicProcessing { enabled: true, gain_db: 3, suppression: 0, gate_db: -80, compressor: 0 };
+        let cvsd_mic = ipc::MicProcessing { enabled: true, gain_db: 9, suppression: 80, gate_db: -50, compressor: 25 };
         let device_eq = MediaEq { enabled: true, bands: Vec::new() };
         let lc3_eq = MediaEq { enabled: false, bands: Vec::new() };
         let mut p = Profile { mic_processing: device_mic, media_eq: device_eq.clone(), ..Profile::default() };

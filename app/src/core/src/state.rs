@@ -364,6 +364,7 @@ fn clamp_mic_processing(p: ipc::MicProcessing) -> ipc::MicProcessing {
         gain_db: p.gain_db.clamp(-12, 24),
         suppression: p.suppression.min(100),
         gate_db: p.gate_db.clamp(ipc::MicProcessing::GATE_OFF_DB, -20),
+        compressor: p.compressor.min(100),
     }
 }
 
@@ -6868,11 +6869,12 @@ mod tests {
             CoreProfile { name: "WH".into(), device_address: "00:11:22:33:44:55".into(), ..CoreProfile::default() };
         let mut p = to_ipc_profile(&core, 679);
         assert_eq!(p.mic_processing, ipc::MicProcessing::default());
-        p.mic_processing = ipc::MicProcessing { enabled: true, gain_db: 40, suppression: 120, gate_db: -127 };
+        p.mic_processing =
+            ipc::MicProcessing { enabled: true, gain_db: 40, suppression: 120, gate_db: -127, compressor: 200 };
         let merged = merge_profile(Some(&core), &p);
         assert_eq!(
             merged.mic_processing,
-            ipc::MicProcessing { enabled: true, gain_db: 24, suppression: 100, gate_db: -80 }
+            ipc::MicProcessing { enabled: true, gain_db: 24, suppression: 100, gate_db: -80, compressor: 100 }
         );
         let unchanged = merge_profile(Some(&core), &to_ipc_profile(&core, 679));
         assert!(unchanged.only_mic_processing_differs(&merged));
@@ -6908,8 +6910,10 @@ mod tests {
         let core =
             CoreProfile { name: "WH".into(), device_address: "00:11:22:33:44:55".into(), ..CoreProfile::default() };
         let mut p = to_ipc_profile(&core, 679);
-        p.call_mic_processing
-            .insert("msbc".into(), ipc::MicProcessing { enabled: true, gain_db: 40, suppression: 50, gate_db: -60 });
+        p.call_mic_processing.insert(
+            "msbc".into(),
+            ipc::MicProcessing { enabled: true, gain_db: 40, suppression: 50, gate_db: -60, compressor: 0 },
+        );
         p.call_media_eq.insert("lc3".into(), ipc::MediaEq { enabled: true, bands: Vec::new() });
         let merged = merge_profile(Some(&core), &p);
         assert_eq!(merged.call_mic_processing["msbc"].gain_db, 24);

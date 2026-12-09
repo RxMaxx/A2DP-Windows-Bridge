@@ -199,6 +199,9 @@ Headset microphone:
   --mic-gain <db>       the microphone's gain (-12 to 24; default 0)
   --mic-noise-suppression
                         suppress noise on the microphone
+  --mic-compressor <percent>
+                        even out the microphone's level (0 to 100; default 0:
+                        off)
 
 Keyboards and mice (experimental):
   --asha <address>[,<address>]
@@ -383,7 +386,8 @@ struct Args {
     mic_rate: Option<u32>,
     /// --eq: the playback EQ's points (empty: off)
     eq: Vec<dsp::EqBand>,
-    /// --mic-gain, --mic-noise-suppression: the microphone's processing
+    /// --mic-gain, --mic-noise-suppression, --mic-compressor: the
+    /// microphone's processing
     mic_processing: ipc::MicProcessing,
     /// --headset-mic-toggle: headset mode on and off at these seconds
     headset_mic_toggle: Option<(u64, u64)>,
@@ -750,6 +754,12 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             "--mic-noise-suppression" => {
                 a.mic_processing.suppression = 100;
+                a.mic_processing.enabled = true;
+            }
+            "--mic-compressor" => {
+                let v = value(&mut it, "--mic-compressor")?;
+                a.mic_processing.compressor =
+                    v.parse::<u8>().ok().filter(|v| *v <= 100).ok_or("--mic-compressor takes 0 to 100 (percent)")?;
                 a.mic_processing.enabled = true;
             }
             "--mic-rate" => {
@@ -3193,6 +3203,9 @@ mod tests {
         let a = parse(&args("--cli --headset-mic --mic-gain 6 --mic-noise-suppression")).unwrap();
         assert_eq!((a.mic_processing.enabled, a.mic_processing.gain_db, a.mic_processing.suppression), (true, 6, 100));
         assert_eq!(parse(&args("--cli --mic-gain 30")).err().as_deref(), Some("--mic-gain takes -12 to 24 (dB)"));
+        let a = parse(&args("--cli --headset-mic --mic-compressor 60")).unwrap();
+        assert_eq!((a.mic_processing.enabled, a.mic_processing.compressor), (true, 60));
+        assert!(parse(&args("--cli --mic-compressor 101")).is_err());
         // The microphone's codec (run_test.py's voice-limit cases)
         let a = parse(&args("--cli --headset-mic --voice-codec msbc --mic-rate 16000")).unwrap();
         assert_eq!((a.voice_codec, a.mic_rate), (Some(bluecaster_core::VoiceCodec::Msbc), Some(16000)));
