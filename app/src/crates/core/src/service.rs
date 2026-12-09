@@ -856,11 +856,12 @@ impl Inner {
         let s = crate::voice::mic_settings(p);
         if s != self.mic_dsp.get() {
             tracing::info!(
-                "microphone processing: {}, gain {} dB, noise suppression {}, gate {}",
+                "microphone processing: {}, gain {} dB, noise suppression {}, gate {}, compressor {}",
                 if p.enabled { "on" } else { "off" },
                 p.gain_db,
                 if s.suppresses() { format!("{} %", p.suppression.min(100)) } else { "off".into() },
-                if p.gate_db > ipc::MicProcessing::GATE_OFF_DB { format!("{} dB", p.gate_db) } else { "off".into() }
+                if p.gate_db > ipc::MicProcessing::GATE_OFF_DB { format!("{} dB", p.gate_db) } else { "off".into() },
+                if s.compresses() { format!("{} %", p.compressor.min(100)) } else { "off".into() }
             );
         }
         self.mic_dsp.set(s);
@@ -3716,11 +3717,11 @@ mod tests {
     #[test]
     fn mic_processing_applies_now_and_stays_with_the_request() {
         let s = service();
-        let p = ipc::MicProcessing { enabled: true, gain_db: 9, suppression: 50, gate_db: -50 };
+        let p = ipc::MicProcessing { enabled: true, gain_db: 9, suppression: 50, gate_db: -50, compressor: 40 };
         // Nothing runs: the next microphone takes it
         s.set_mic_processing(p);
         let got = s.inner.mic_dsp.get();
-        assert_eq!((got.gain_db, got.suppression, got.gate_db), (9.0, 0.5, -50.0));
+        assert_eq!((got.gain_db, got.suppression, got.gate_db, got.compressor), (9.0, 0.5, -50.0, 0.4));
         *s.last_request.lock().unwrap() = Some(request());
         s.set_mic_processing(ipc::MicProcessing::default());
         assert!(!s.inner.mic_dsp.get().is_active());
