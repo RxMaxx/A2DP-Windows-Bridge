@@ -2385,6 +2385,14 @@ fn source_changes_in_place(stream: &StreamStatus, before: Option<&CoreProfile>, 
     stream.state == StreamState::Streaming && !saved.le_audio && before.is_some_and(|b| b.only_source_differs(saved))
 }
 
+/// The save changed only the LC3 choice (LC3 or LC3 LL, the LC3 cards'
+/// presets) of an LE Audio profile streaming: the stream sets it up on the
+/// links it has ([`Service::change_le_codec`]; issue #86: every change
+/// connected again)
+fn le_codec_changes_in_place(stream: &StreamStatus, before: Option<&CoreProfile>, saved: &CoreProfile) -> bool {
+    stream.state == StreamState::Streaming && before.is_some_and(|b| b.only_le_codec_differs(saved))
+}
+
 /// The save named the codec an Auto profile streams with, as a codec card's
 /// "..." dialog does on its first change, its name following the codec, the
 /// rest as before but "Show only options it supports" (issue #86: the first
@@ -4373,7 +4381,19 @@ impl CoreState {
                 && codec_named_in_place(&s.stream, before.as_ref(), &in_order)
                 && (before.as_ref().is_some_and(|b| b.unlisted_options == in_order.unlisted_options)
                     || self.service.change_unlisted(in_order.unlisted_options));
-            if named_in_place {
+            let le_codec_in_place = !named_in_place
+                && le_codec_changes_in_place(&s.stream, before.as_ref(), &in_order)
+                && in_order
+                    .to_request(self.service.settings().legacy_max_media_payload())
+                    .ok()
+                    .and_then(|r| r.le)
+                    .is_some_and(|le| self.service.change_le_codec(&le));
+            if le_codec_in_place {
+                tracing::info!(
+                    "profile {} saved while in use: another LC3 choice, set up on the same links",
+                    bluecaster_core::diag::quoted(&key)
+                );
+            } else if named_in_place {
                 tracing::info!(
                     "profile {} saved while in use as {}: it names the codec it streams with, the stream stays",
                     bluecaster_core::diag::quoted(&key),
@@ -7182,6 +7202,26 @@ mod tests {
         let le = CoreProfile { le_audio: true, ..before.clone() };
         assert!(!source_changes_in_place(&streaming, Some(&le), &CoreProfile { le_audio: true, ..app.clone() }));
         assert!(!source_changes_in_place(&streaming, None, &app));
+    }
+
+    #[test]
+    fn another_lc3_choice_stays_on_the_links_only_while_streaming() {
+        let before = CoreProfile { name: "Buds".into(), le_audio: true, ..CoreProfile::default() };
+        let ll = CoreProfile { le_low_latency: true, ..before.clone() };
+        let stream = |state| StreamStatus { state, profile: Some("Buds".into()), ..StreamStatus::default() };
+        let streaming = stream(StreamState::Streaming);
+        assert!(le_codec_changes_in_place(&streaming, Some(&before), &ll));
+        assert!(le_codec_changes_in_place(&streaming, Some(&ll), &before));
+        // Saved with something else too, a classic profile, a new profile
+        let more = CoreProfile { headset_mic: "on".into(), ..ll.clone() };
+        assert!(!le_codec_changes_in_place(&streaming, Some(&before), &more));
+        let classic = CoreProfile { le_audio: false, ..before.clone() };
+        assert!(!le_codec_changes_in_place(&streaming, Some(&classic), &CoreProfile { le_audio: false, ..ll.clone() }));
+        assert!(!le_codec_changes_in_place(&streaming, None, &ll));
+        // Still connecting (a restart may be on its way)
+        for state in [StreamState::Connecting, StreamState::Reconnecting] {
+            assert!(!le_codec_changes_in_place(&stream(state), Some(&before), &ll));
+        }
     }
 
     #[test]
