@@ -223,6 +223,10 @@ fn allow_device_back(respect_manual_grace: bool, manual_disconnect: Option<Insta
     !respect_manual_grace || manual_disconnect.is_none_or(|at| at.elapsed() >= MANUAL_STOP_GRACE)
 }
 
+fn retain_probe_started(prev: bool, running: bool, state: StreamState) -> bool {
+    prev && (running || matches!(state, StreamState::Connecting | StreamState::Reconnecting))
+}
+
 fn find_classic_profile(profiles: &[CoreProfile], last_profile: &str, address: &str) -> Option<String> {
     profiles
         .iter()
@@ -4613,7 +4617,9 @@ impl CoreState {
                 let mut last_probe_started = false;
                 while let Some(state) = weak.upgrade() {
                     let Some((profile_name, addr)) = state.idle_reconnect_target() else {
-                        last_probe_started = false;
+                        let stream_state = state.with_snapshot(|s| s.stream.state);
+                        last_probe_started =
+                            retain_probe_started(last_probe_started, state.service.is_running(), stream_state);
                         wait = IDLE_PROBE_BASE_WAIT;
                         let guard = state.idle_wake.0.lock().unwrap_or_else(|e| e.into_inner());
                         let _ = state.idle_wake.1.wait_timeout(guard, IDLE_PROBE_BASE_WAIT);
@@ -9194,5 +9200,13 @@ mod tests {
         assert!(!allow_device_back(true, Some(Instant::now())));
         assert!(allow_device_back(true, Some(Instant::now() - MANUAL_STOP_GRACE - Duration::from_secs(1))));
         assert!(allow_device_back(false, Some(Instant::now())));
+
+        // Probe-started state persists while connecting/reconnecting so failures apply backoff
+        assert!(retain_probe_started(true, true, StreamState::Connecting));
+        assert!(retain_probe_started(true, false, StreamState::Connecting));
+        assert!(retain_probe_started(true, false, StreamState::Reconnecting));
+        assert!(!retain_probe_started(true, false, StreamState::Streaming));
+        assert!(!retain_probe_started(true, false, StreamState::Error));
+        assert!(!retain_probe_started(true, false, StreamState::Idle));
     }
 }

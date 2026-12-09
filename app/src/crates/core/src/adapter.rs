@@ -239,6 +239,17 @@ pub fn chosen_present(id: &str, filter: bool) -> bool {
     chosen_adapter(&winusb, id).is_some()
 }
 
+/// True when the chosen WinUSB adapter (or any free WinUSB adapter when `id` is
+/// empty) is present and not already held by another process
+pub fn free_winusb_present(id: &str, filter: bool) -> bool {
+    let present = adapters(false, filter);
+    let winusb: Vec<&Adapter> = present
+        .iter()
+        .filter(|a| a.device.driver_kind == win_sys::driver::DriverKind::WinUsb && !a.device.in_use())
+        .collect();
+    if id.trim().is_empty() { !winusb.is_empty() } else { chosen_adapter(&winusb, id).is_some() }
+}
+
 /// The adapter a stack opens first (Settings::adapter_id's form): for a
 /// broadcast in developer mode the Auracast adapter when one is set,
 /// otherwise the adapter to use

@@ -3209,6 +3209,7 @@ impl Service {
     pub fn probe_paired_device(&self, addr: [u8; 6]) -> IdleProbe {
         let ticket = self.latest.load(Ordering::Acquire);
         if !self.inner.auto_reconnect()
+            || self.inner.power.suspending()
             || self.is_running()
             || self.is_scanning()
             || self.inner.probing.load(Ordering::Acquire)
@@ -3228,6 +3229,7 @@ impl Service {
         };
         if self.latest.load(Ordering::Acquire) != ticket
             || !self.inner.auto_reconnect()
+            || self.inner.power.suspending()
             || self.is_running()
             || self.is_scanning()
         {
@@ -3237,6 +3239,7 @@ impl Service {
         let reachable = host.probe_device(addr);
         if self.latest.load(Ordering::Acquire) != ticket
             || !self.inner.auto_reconnect()
+            || self.inner.power.suspending()
             || self.is_running()
             || self.is_scanning()
         {
@@ -3249,21 +3252,7 @@ impl Service {
         if self.host().is_some() || self.inner.opts.hci_tcp.is_some() {
             return true;
         }
-        if !self.inner.wanted_adapter_present() {
-            return false;
-        }
-        let filter = self.inner.adapter_filter();
-        let wanted = self.inner.broadcast_adapter();
-        let present = crate::adapter::adapters(false, filter);
-        let winusb: Vec<_> = present
-            .iter()
-            .filter(|a| a.device.driver_kind == win_sys::driver::DriverKind::WinUsb && !a.device.in_use())
-            .collect();
-        if wanted.trim().is_empty() {
-            !winusb.is_empty()
-        } else {
-            !winusb.is_empty() && crate::adapter::chosen_present(&wanted, filter)
-        }
+        crate::adapter::free_winusb_present(&self.inner.broadcast_adapter(), self.inner.adapter_filter())
     }
 
     /// Inquiry for nearby (classic) devices
