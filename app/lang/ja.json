@@ -849,6 +849,7 @@
   "ui.dev.multi_hint": "ここで追加したヘッドホンでも、同じオーディオを同期して再生します。",
   "ui.dev.multi_add": "追加",
   "ui.dev.multi_remove": "削除",
+  "ui.dev.multi_stop_here": "このヘッドホンでの再生を停止",
   "ui.dev.multi_waiting": "ストリームの開始を待っています",
   "ui.dev.multi_playing": "再生中",
   "ui.dev.multi_also_on": "%s でも再生中",
