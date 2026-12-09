@@ -2045,6 +2045,7 @@ fn apply_dev_overrides(settings: &Settings) {
     });
     bt_host::set_buffer_margin(debug.le_buffer_margin);
     bt_host::set_realign_off(debug.le_realign_off);
+    bt_host::set_mic_game_any_chip(debug.le_mic_game_any_chip);
     // Game Mode (vendor codec, experimental): only with its encoder built in
     bt_host::set_game_mode(cfg!(feature = "le-game-codec") && debug.le_game_mode);
     bt_host::set_game_flush_timeout(debug.le_game_flush_timeout);

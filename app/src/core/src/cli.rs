@@ -120,6 +120,9 @@ LE Audio (experimental, LC3 over LE isochronous channels):
   --le-game-mic <name>  with --le-preset and the microphone: the Game context
                         for playback next to this microphone preset (e.g.
                         16_1_1); the usual configuration when that fails
+  --le-mic-game-any-chip  without low latency and with the microphone: the
+                        Game context for one stereo headset of any controller,
+                        not only Qualcomm's
   --le-scan [seconds]   list the LE Audio devices nearby and exit
   --le-probe [address]  list every LE advertiser nearby with its advertising
                         data; with an address, connect to it, list its GATT
@@ -496,6 +499,9 @@ struct LeArgs {
     game_mode: bool,
     /// --le-game-mic: the microphone preset of LC3 manual's Game context
     game_mic: Option<String>,
+    /// --le-mic-game-any-chip: the Game context next to the microphone for
+    /// one stereo headset of any controller (issue #799)
+    mic_game_any_chip: bool,
     sim_volume: Option<String>,
     low_latency: bool,
     /// --le-scan [seconds]
@@ -885,6 +891,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 a.le.game_mode = true;
             }
             "--le-game-mic" => a.le.game_mic = Some(value(&mut it, "--le-game-mic")?),
+            "--le-mic-game-any-chip" => a.le.mic_game_any_chip = true,
             "--le-sim-volume" => a.le.sim_volume = Some(value(&mut it, "--le-sim-volume")?),
             "--le-low-latency" => a.le.low_latency = true,
             "--le-scan" => {
@@ -2716,6 +2723,7 @@ fn le_run(a: &Args, service: &Service, running: &Arc<AtomicBool>) -> i32 {
     }
     // Game Mode may be planned for --le-game-mode and a replay only
     bt_host::set_game_mode(le.game_mode || !le.replay.is_empty());
+    bt_host::set_mic_game_any_chip(le.mic_game_any_chip);
     if !le.replay.is_empty() {
         let paths: Vec<&std::path::Path> = le.replay.iter().map(std::path::Path::new).collect();
         // Either form of Game Mode, as the capture's frames say: joint

@@ -557,6 +557,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             le_mic_preset: s.dev_debug.le_mic_preset.clone(),
             le_media_preset: s.dev_debug.le_media_preset.clone(),
             le_game_context: s.dev_debug.le_game_context,
+            le_mic_game_any_chip: s.dev_debug.le_mic_game_any_chip,
             le_game_mode: s.dev_debug.le_game_mode,
             le_game_flush_timeout: s.dev_debug.le_game_flush_timeout,
             le_mic_retry_same_link: s.dev_debug.le_mic_retry_same_link,
@@ -646,6 +647,7 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.le_mic_preset.clone_from(&b.le_mic_preset);
     d.le_media_preset.clone_from(&b.le_media_preset);
     d.le_game_context = b.le_game_context;
+    d.le_mic_game_any_chip = b.le_mic_game_any_chip;
     d.le_game_mode = b.le_game_mode;
     d.le_game_flush_timeout = b.le_game_flush_timeout;
     d.le_mic_retry_same_link = b.le_mic_retry_same_link;
@@ -823,6 +825,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         le_mic_preset: s.dev_debug.le_mic_preset.trim().to_string(),
         le_media_preset: s.dev_debug.le_media_preset.trim().to_string(),
         le_game_context: s.dev_debug.le_game_context,
+        le_mic_game_any_chip: s.dev_debug.le_mic_game_any_chip,
         le_game_mode: s.dev_debug.le_game_mode,
         le_game_flush_timeout: s.dev_debug.le_game_flush_timeout.min(8),
         le_mic_retry_same_link: s.dev_debug.le_mic_retry_same_link,
