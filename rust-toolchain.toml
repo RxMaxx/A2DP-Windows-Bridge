@@ -1,0 +1,8 @@
+# The Rust that builds BlueCaster everywhere: on a developer's PC, in CI and
+# in the release workflow. rustup installs it on first use. Raise it in a pull
+# request of its own, not right before a release.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
