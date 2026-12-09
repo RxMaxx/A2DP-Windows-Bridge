@@ -1,6 +1,6 @@
-# The Rust that builds BlueCaster everywhere: on a developer's PC, in CI and
-# in the release workflow. rustup installs it on first use. Raise it in a pull
-# request of its own, not right before a release.
+# The Rust version used to build BlueCaster everywhere: on developer PCs, in CI
+# and in the release workflow. rustup installs it on first use. Bump it in its
+# own pull request, not right before a release.
 [toolchain]
 channel = "1.100.1"
 profile = "minimal"
