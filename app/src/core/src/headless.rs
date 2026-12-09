@@ -521,6 +521,7 @@ pub(crate) fn run_with(args: &[String], running: Option<Running>) -> i32 {
             })
             .expect("spawning the service event thread");
     }
+    state.watch_idle_reconnect();
     static IPC_FAILED: OnceLock<()> = OnceLock::new();
     {
         let state = state.clone();

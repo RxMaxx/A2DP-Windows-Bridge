@@ -1736,6 +1736,7 @@ fn stream_session(
             // LE Audio runs in le_run, not here
             Ok(ServiceEvent::MicRates(_)) => {}
             Ok(ServiceEvent::OtherDeviceBack(a)) => outln!("Another device connected: {}", bt_host::addr_str(&a)),
+            Ok(ServiceEvent::DeviceBack(a)) => outln!("Saved device connected: {}", bt_host::addr_str(&a)),
             // The loader's own log lines say it
             Ok(ServiceEvent::Loader(_)) => {}
             // The shared radio: the Adapter screen's, not the CLI's

@@ -663,6 +663,7 @@ pub fn run(args: &[String]) -> i32 {
             })
             .expect("spawning the service event thread");
     }
+    state.watch_idle_reconnect();
     {
         let state = state.clone();
         let quit = proxy.clone();

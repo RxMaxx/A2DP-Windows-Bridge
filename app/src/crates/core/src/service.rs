@@ -512,6 +512,19 @@ impl PowerState {
     }
 }
 
+/// Outcome of probing a paired classic device while idle
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleProbe {
+    /// Device answered (or already had an open ACL link)
+    Reachable,
+    /// Stack is up; the device did not answer (off or out of range)
+    Unreachable,
+    /// Skipped or cancelled because another session, scan, or stop ran
+    Busy,
+    /// Adapter unavailable or BTstack failed to start
+    Error,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServiceEvent {
     State(StreamState, Msg),
@@ -537,6 +550,9 @@ pub enum ServiceEvent {
     /// saved device connected to the PC (its address): its session may
     /// start instead
     OtherDeviceBack([u8; 6]),
+    /// A remote classic device initiated an ACL connection while idle
+    /// (its address): the core may start its profile
+    DeviceBack([u8; 6]),
     /// A firmware loader's step, percent or end while the adapter starts
     Loader(bt_host::bringup::LoaderProgress),
     /// The shared radio's state changed (Adapter > Share with Windows)
@@ -795,6 +811,8 @@ pub(crate) struct Inner {
     broadcast_adapter: Mutex<String>,
     /// A device scan runs
     scanning: AtomicBool,
+    /// An active idle paired-device probe is running
+    probing: AtomicBool,
     /// The LE Audio stream being sent (le_stream)
     le_stream: Mutex<Option<crate::le_stream::LeStreamDetails>>,
     /// The AirPods control channel of the stream, while it runs
@@ -1078,6 +1096,17 @@ impl Inner {
 
     pub fn other_device_back(&self, addr: [u8; 6]) {
         let _ = self.events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::OtherDeviceBack(addr));
+    }
+
+    pub(crate) fn on_device_connected(&self, addr: [u8; 6]) {
+        if should_emit_device_back(
+            self.auto_reconnect(),
+            self.running.load(Ordering::Acquire),
+            self.scanning.load(Ordering::Acquire),
+        ) {
+            tracing::info!("device {} connected while idle", bt_host::addr_str(&addr));
+            self.send_event(ServiceEvent::DeviceBack(addr));
+        }
     }
 
     pub fn stream_info(&self, info: StreamInfo) {
@@ -1520,6 +1549,11 @@ impl Inner {
                     }
                     HostEvent::ConnectionLost | HostEvent::TransportFailed => {
                         tracing::debug!("host event: {e:?}");
+                    }
+                    HostEvent::DeviceConnected(addr) => {
+                        if let Some(inner) = weak.upgrade() {
+                            inner.on_device_connected(addr);
+                        }
                     }
                     // The A2DP sink tool (developer mode): its decode thread
                     // reports the state it changed to
@@ -2118,6 +2152,7 @@ impl Service {
             host_adapter: Mutex::new(String::new()),
             broadcast_adapter: Mutex::new(String::new()),
             scanning: AtomicBool::new(false),
+            probing: AtomicBool::new(false),
             le_stream: Mutex::new(None),
             apple: Mutex::new(None),
             sink: Default::default(),
@@ -2876,6 +2911,7 @@ impl Service {
     /// [`Service::disconnect`] unless a newer start or stop was asked for
     /// since the ticket was taken
     pub fn disconnect_for(&self, ticket: u64) {
+        self.cancel_idle_probe();
         if let Some(_control) = self.control_for(ticket, "disconnect") {
             self.forget_session();
             // A start skipped for this stop left "connecting" shown
@@ -3009,6 +3045,7 @@ impl Service {
     }
 
     fn start_session(&self, req: StreamRequest) {
+        self.cancel_idle_probe();
         tracing::debug!(
             "start streaming: {} ({}), stopping any session first",
             bt_host::addr_str(&req.device),
@@ -3157,13 +3194,86 @@ impl Service {
         }
     }
 
+    fn cancel_idle_probe(&self) {
+        if self.inner.probing.load(Ordering::Acquire)
+            && let Some(h) = self.host()
+        {
+            h.cancel_pending_waits();
+        }
+    }
+
+    /// Probes whether a paired classic device is reachable while idle
+    /// (`auto_reconnect` on, no stream or scan active). Starts the host stack
+    /// if a free WinUSB adapter is present so headphones powering on are also
+    /// detected passively via incoming ACL connections.
+    pub fn probe_paired_device(&self, addr: [u8; 6]) -> IdleProbe {
+        let ticket = self.latest.load(Ordering::Acquire);
+        if !self.inner.auto_reconnect()
+            || self.is_running()
+            || self.is_scanning()
+            || self.inner.probing.load(Ordering::Acquire)
+        {
+            return IdleProbe::Busy;
+        }
+        let Ok(control) = self.control.try_lock() else {
+            return IdleProbe::Busy;
+        };
+        drop(control);
+        if !self.can_probe_adapter() {
+            return IdleProbe::Error;
+        }
+        let host = match self.inner.ensure_host() {
+            Ok(h) => h,
+            Err(_) => return IdleProbe::Error,
+        };
+        if self.latest.load(Ordering::Acquire) != ticket
+            || !self.inner.auto_reconnect()
+            || self.is_running()
+            || self.is_scanning()
+        {
+            return IdleProbe::Busy;
+        }
+        let _probing = FlagGuard::new(&self.inner.probing);
+        let reachable = host.probe_device(addr);
+        if self.latest.load(Ordering::Acquire) != ticket
+            || !self.inner.auto_reconnect()
+            || self.is_running()
+            || self.is_scanning()
+        {
+            return IdleProbe::Busy;
+        }
+        if reachable { IdleProbe::Reachable } else { IdleProbe::Unreachable }
+    }
+
+    fn can_probe_adapter(&self) -> bool {
+        if self.host().is_some() || self.inner.opts.hci_tcp.is_some() {
+            return true;
+        }
+        if !self.inner.wanted_adapter_present() {
+            return false;
+        }
+        let filter = self.inner.adapter_filter();
+        let wanted = self.inner.broadcast_adapter();
+        let present = crate::adapter::adapters(false, filter);
+        let winusb: Vec<_> = present
+            .iter()
+            .filter(|a| a.device.driver_kind == win_sys::driver::DriverKind::WinUsb && !a.device.in_use())
+            .collect();
+        if wanted.trim().is_empty() {
+            !winusb.is_empty()
+        } else {
+            !winusb.is_empty() && crate::adapter::chosen_present(&wanted, filter)
+        }
+    }
+
     /// Inquiry for nearby (classic) devices
     pub fn scan(&self, seconds: u32) -> Result<Vec<DiscoveredDevice>, Msg> {
+        self.cancel_idle_probe();
         self.end_wait_for_device();
         if self.is_running() {
             return Err(Msg::new("status.streaming"));
         }
-        let _scanning = ScanningGuard::new(&self.inner.scanning);
+        let _scanning = FlagGuard::new(&self.inner.scanning);
         self.inner.notify(StreamState::Idle, Msg::new("status.initializing_scan"));
         let host = self.inner.ensure_host()?;
         self.inner.notify(StreamState::Idle, Msg::new("status.scanning_devices"));
@@ -3195,11 +3305,12 @@ impl Service {
         seconds: u32,
         on_found: &mut dyn FnMut(&[ScannedDevice]),
     ) -> Result<Vec<ScannedDevice>, Msg> {
+        self.cancel_idle_probe();
         self.end_wait_for_device();
         if self.is_running() {
             return Err(Msg::new("status.streaming"));
         }
-        let _scanning = ScanningGuard::new(&self.inner.scanning);
+        let _scanning = FlagGuard::new(&self.inner.scanning);
         self.inner.notify(StreamState::Idle, Msg::new("status.initializing_scan"));
         let host = self.inner.ensure_host()?;
         let mut le_scan = false;
@@ -3436,17 +3547,21 @@ fn reconnect_after_restart(stopping: bool, turned_off: bool, last: Option<Stream
     last.filter(|_| !stopping && !turned_off)
 }
 
-/// Marks a scan while it runs (also when it returns early)
-struct ScanningGuard<'a>(&'a AtomicBool);
+fn should_emit_device_back(auto_reconnect: bool, running: bool, scanning: bool) -> bool {
+    auto_reconnect && !running && !scanning
+}
 
-impl<'a> ScanningGuard<'a> {
-    fn new(flag: &'a AtomicBool) -> ScanningGuard<'a> {
+/// Marks a boolean flag active while in scope (also on early return)
+struct FlagGuard<'a>(&'a AtomicBool);
+
+impl<'a> FlagGuard<'a> {
+    fn new(flag: &'a AtomicBool) -> FlagGuard<'a> {
         flag.store(true, Ordering::Release);
-        ScanningGuard(flag)
+        FlagGuard(flag)
     }
 }
 
-impl Drop for ScanningGuard<'_> {
+impl Drop for FlagGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
@@ -4437,5 +4552,47 @@ mod tests {
         assert!(p.suspending());
         p.end_suspend();
         assert!(!p.suspending() && !p.stale());
+    }
+
+    #[test]
+    fn device_connected_while_idle_only_notifies_when_idle_and_auto_reconnect() {
+        let dir = std::env::temp_dir().join(format!("bluecaster-device-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let opts = ServiceOptions {
+            config_dir: dir.clone(),
+            hci_tcp: None,
+            capture: bt_host::HciCapture::new(),
+            afh: None,
+            usb: Default::default(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s = Service::new(opts, tx);
+        let addr = [0xC8, 0x7B, 0x23, 0x4C, 0x3E, 0x82];
+
+        // Active stream or scan ignores incoming idle-connect notifications
+        s.inner.running.store(true, Ordering::Release);
+        s.inner.on_device_connected(addr);
+        assert!(rx.try_recv().is_err());
+
+        s.inner.running.store(false, Ordering::Release);
+        s.inner.scanning.store(true, Ordering::Release);
+        s.inner.on_device_connected(addr);
+        assert!(rx.try_recv().is_err());
+
+        // Auto-reconnect disabled suppresses idle notifications
+        s.inner.scanning.store(false, Ordering::Release);
+        let mut settings = s.settings();
+        settings.auto_reconnect = false;
+        s.set_settings(settings);
+        s.inner.on_device_connected(addr);
+        assert!(rx.try_recv().is_err());
+
+        // Idle + auto_reconnect emits DeviceBack
+        let mut settings = s.settings();
+        settings.auto_reconnect = true;
+        s.set_settings(settings);
+        s.inner.on_device_connected(addr);
+        assert_eq!(rx.try_recv().unwrap(), ServiceEvent::DeviceBack(addr));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

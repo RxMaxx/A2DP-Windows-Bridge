@@ -1291,6 +1291,37 @@ fn check_link(lost: bool, stalled: bool, stale: bool, suspending: bool) -> LinkC
     }
 }
 
+/// Headphones turned off: release Windows audio guards, notify Idle
+/// (`status.device_off`), and wait for them to reconnect to the PC.
+fn wait_after_device_off(
+    inner: &Inner,
+    host: &BtHost,
+    device: [u8; 6],
+    pipeline: &mut Option<Pipeline>,
+    default_guard: &mut DefaultDeviceGuard,
+    switch_default_again: &mut bool,
+    output_mute: &mut OutputMute,
+) -> bool {
+    tracing::info!("the headphones were turned off or disconnected themselves");
+    inner.notify(StreamState::Idle, Msg::new("status.device_off"));
+    // Windows plays through the device before (its speakers)
+    // meanwhile, as after Disconnect (#132)
+    if default_guard.0.is_some() {
+        *default_guard = DefaultDeviceGuard(None);
+        *switch_default_again = true;
+    }
+    output_mute.tick(false);
+    if !wait_for_device(inner, host, device, pipeline) {
+        return false;
+    }
+    tracing::info!("the headphones connected again, resuming");
+    true
+}
+
+fn should_wait_for_late_device_off(back_on: bool, restart_why: Option<&str>, lost_to_device: bool) -> bool {
+    !back_on && restart_why.is_none() && lost_to_device
+}
+
 /// The headphones ended the link themselves (turned off). Headphones that
 /// switch off release A2DP first and drop the link a moment later, so a
 /// release is given that moment before reconnecting.
@@ -3059,20 +3090,18 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 // As Windows and Android: the headphones went off, nothing
                 // to retry; when they are back on they connect to the PC
                 // and the stream resumes
-                tracing::info!("the headphones were turned off or disconnected themselves");
-                inner.notify(StreamState::Idle, Msg::new("status.device_off"));
-                // Windows plays through the device before (its speakers)
-                // meanwhile, as after Disconnect (#132)
-                if default_guard.0.is_some() {
-                    default_guard = DefaultDeviceGuard(None);
-                    switch_default_again = true;
-                }
-                output_mute.tick(false);
-                if !wait_for_device(inner, &host, req.device, &mut pipeline) {
+                if !wait_after_device_off(
+                    inner,
+                    &host,
+                    req.device,
+                    &mut pipeline,
+                    &mut default_guard,
+                    &mut switch_default_again,
+                    &mut output_mute,
+                ) {
                     lost_for_good = true;
                     break;
                 }
-                tracing::info!("the headphones connected again, resuming");
                 back_on = true;
                 None
             }
@@ -3096,7 +3125,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             }
         };
         tracing::debug!("reconnect: link check {check:?}, restart reason {restart_why:?}");
-        let (lost_state, lost_msg) = if back_on {
+        let (mut lost_state, lost_msg) = if back_on {
             (StreamState::Connecting, "status.device_back")
         } else {
             (StreamState::Reconnecting, "status.connection_lost")
@@ -3127,13 +3156,35 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             attempt += 1;
             inner.notify(lost_state, Msg::with("status.reconnect_attempt", &[&attempt, &attempts]));
             tracing::debug!("reconnect: attempt {attempt}/{attempts} in 3000 ms");
-            // React to a stop within the wait
+            // React to a stop (or a late device-off HCI disconnect) within the wait
             let until = Instant::now() + Duration::from_secs(3);
             while Instant::now() < until && !stopped() {
+                if should_wait_for_late_device_off(back_on, restart_why, host.lost_to_the_device()) {
+                    break;
+                }
                 inner.wait_tick(Duration::from_millis(100));
             }
             if stopped() {
                 break;
+            }
+            if should_wait_for_late_device_off(back_on, restart_why, host.lost_to_the_device()) {
+                if !wait_after_device_off(
+                    inner,
+                    &host,
+                    req.device,
+                    &mut pipeline,
+                    &mut default_guard,
+                    &mut switch_default_again,
+                    &mut output_mute,
+                ) {
+                    lost_for_good = true;
+                    break;
+                }
+                back_on = true;
+                lost_state = StreamState::Connecting;
+                inner.notify(lost_state, Msg::new("status.device_back"));
+                attempt = 0;
+                continue;
             }
             if inner.power.suspending() {
                 tracing::debug!("reconnect: going to sleep during the wait, attempt {attempt} not counted");
@@ -3428,6 +3479,14 @@ mod tests {
         assert!(needs_auto_reconnect(LinkCheck::Restart(RESUMED)));
         assert!(!needs_auto_reconnect(LinkCheck::Restart(ADAPTER_STOPPED)));
         assert!(!needs_auto_reconnect(LinkCheck::Fine));
+    }
+
+    #[test]
+    fn late_device_off_only_transitions_before_back_on_or_restart() {
+        assert!(should_wait_for_late_device_off(false, None, true));
+        assert!(!should_wait_for_late_device_off(false, None, false));
+        assert!(!should_wait_for_late_device_off(true, None, true));
+        assert!(!should_wait_for_late_device_off(false, Some(RESUMED), true));
     }
 
     #[test]
