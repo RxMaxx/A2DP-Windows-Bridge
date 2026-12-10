@@ -240,9 +240,9 @@ BlueCaster beklenmedik şekilde kapanırsa cihaz sessiz kalır. Sesi Windows'tan
 - Ses cihazının kendi sınırı (MTU) da her zaman geçerlidir ve BlueCaster ikisinden küçük olanı kullanır.
 - Değişiklikler bir sonraki bağlantıdan itibaren geçerli olur.
 
-**1023 (varsayılan) önerilir.**
+**1005 (varsayılan) önerilir.**
 
-- 1023, tek bir Bluetooth temel bant paketine (3-DH5) sığar.
+- 1005, tek bir Bluetooth temel bant paketine (3-DH5) sığar.
 - Daha büyük değerler ek yükten yalnızca %1-2 tasarruf sağlar ve kaybolan her paketle daha fazla ses kaybolur.
 - 679, tek bir 2-DH5 paketine sığar ve LDAC'ın kabul ettiği en küçük değerdir.
 
@@ -513,7 +513,7 @@ Bu anahtarlara sahip olan herkes cihazın kimliğine bürünebilir. Anahtarları
 | `--mic-noise-suppression` | `--headset-mic` ile: mikrofondaki gürültüyü bastırır |
 | `--rate <hz>` | Yakalama örnekleme hızı (varsayılan: 48 kHz veya cihazda 48 kHz yoksa cihazın bildirdiği başka bir hız) |
 | `--bits <16\|24>` | Bit derinliği (varsayılan: codec destekliyorsa 24) |
-| `--max-packet <bytes>` | En büyük medya paketi boyutu, 679-1679, varsayılan 1023 (bkz. [En büyük medya paketi boyutu](#max-packet)) |
+| `--max-packet <bytes>` | En büyük medya paketi boyutu, 679-1679, varsayılan 1005 (bkz. [En büyük medya paketi boyutu](#max-packet)) |
 | `--sbc-blocks <n>`, `--sbc-subbands <n>`, `--sbc-alloc <method>`, `--sbc-bitpool <n>` | SBC / SBC XQ çerçeve ayarları: bloklar 4/8/12/16 (varsayılan 16), alt bantlar 4/8 (varsayılan 8), bit ayırma `loudness` (varsayılan) veya `snr`, bitpool (varsayılan: kaliteye göre) |
 | `--sbc-mode <mode>` | SBC kanal modu: `joint_stereo` (varsayılan), `stereo`, `mono` (dual channel için `-c sbcxq`) |
 | `--afh <auto\|off\|6,11>` | AFH ana bilgisayar kanal sınıflandırması (bkz. [Bağlantı kalitesi ve AFH](usage#link-quality)) |

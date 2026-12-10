@@ -446,14 +446,16 @@ impl BtHost {
         // with a sink direction)
         let queue = Arc::new(Mutex::new(SduQueue::new()));
         let sending = plan.sink_cis().count();
-        tracing::debug!(
-            "LE Audio: jitter buffer for {sending} CIS, controller queue depth {}",
-            queue_depth(iso_count, sending).max(1)
-        );
+        // The CIS sender takes one set per interval, its lead ahead of real
+        // time, however many SDUs the controller may hold: the prefill covers
+        // that lead, not the controller's queue (a MediaTek controller's 12
+        // SDUs per CIS made it 150 ms of audio instead of 50)
+        let ahead = queue_depth(iso_count, sending).clamp(1, super::iso_send::LEAD_SETS as u8);
+        tracing::debug!("LE Audio: jitter buffer for {sending} CIS, the sender {ahead} set(s) ahead");
         {
             let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
             q.set_prefill_extra(super::bap::buffer_margin());
-            q.configure(queue_depth(iso_count, sending).max(1), silence(&plan));
+            q.configure(ahead, silence(&plan));
             // A vendor codec's developer replay: its frames in place of the
             // audio, one per SDU interval
             if let Some(feed) = le_audio::replay::feed_for(&plan) {

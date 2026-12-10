@@ -2226,7 +2226,7 @@ impl Service {
             }
         };
         pipeline::set_thread_priority_hook(|| pro_audio("encode thread"));
-        hci_transport::set_acl_out_priority_hook(|| pro_audio("USB ACL writer"));
+        hci_transport::set_thread_priority_hook(pro_audio);
         bt_host::set_runloop_priority_hook(|| pro_audio("BTstack thread"));
         // Keyboards and mice (experimental): devices added and not confirmed
         // before the last exit are removed, then their stack runs from the

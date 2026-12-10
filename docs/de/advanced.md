@@ -240,9 +240,9 @@ Die **Max. Mediapaketgröße** legt die Obergrenze für die Audiodaten in jedem 
 - Zusätzlich gilt immer die eigene Grenze des Audiogeräts (MTU), und BlueCaster verwendet den kleineren der beiden Werte.
 - Änderungen gelten ab der nächsten Verbindung.
 
-**1023 (Standard) wird empfohlen.**
+**1005 (Standard) wird empfohlen.**
 
-- 1023 passt in ein Bluetooth-Basisbandpaket (3-DH5).
+- 1005 passt in ein Bluetooth-Basisbandpaket (3-DH5).
 - Größere Werte sparen nur 1-2 % Overhead, und jedes verlorene Paket kostet dann mehr Audio.
 - 679 passt in ein 2-DH5-Paket und ist das Minimum, das LDAC annimmt.
 
@@ -513,7 +513,7 @@ Alle Optionen von `bluecaster-core.exe --cli` (Grundlagen: [CLI-Modus](usage#cli
 | `--mic-noise-suppression` | Mit `--headset-mic`: unterdrückt Rauschen auf dem Mikrofon |
 | `--rate <hz>` | Abtastrate der Aufnahme (Standard: 48 kHz oder, wenn das Gerät kein 48 kHz hat, eine andere Rate, die das Gerät aufführt) |
 | `--bits <16\|24>` | Bittiefe (Standard: 24, wo der Codec sie überträgt) |
-| `--max-packet <bytes>` | Max. Mediapaketgröße, 679-1679, Standard 1023 (siehe [Max. Mediapaketgröße](#max-packet)) |
+| `--max-packet <bytes>` | Max. Mediapaketgröße, 679-1679, Standard 1005 (siehe [Max. Mediapaketgröße](#max-packet)) |
 | `--sbc-blocks <n>`, `--sbc-subbands <n>`, `--sbc-alloc <method>`, `--sbc-bitpool <n>` | Frame-Aufbau von SBC / SBC XQ: Blöcke 4/8/12/16 (Standard 16), Subbänder 4/8 (Standard 8), Bitzuteilung `loudness` (Standard) oder `snr`, Bitpool (Standard: nach Qualität) |
 | `--sbc-mode <mode>` | SBC-Kanalmodus: `joint_stereo` (Standard), `stereo`, `mono` (Dual Channel ist `-c sbcxq`) |
 | `--afh <auto\|off\|6,11>` | AFH-Host-Kanalklassifizierung (siehe [Verbindungsqualität und AFH](usage#link-quality)) |

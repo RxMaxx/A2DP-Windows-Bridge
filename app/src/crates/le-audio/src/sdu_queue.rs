@@ -168,8 +168,10 @@ impl SduQueue {
     }
 
     /// For a new stream: empties the queue, resets the counters, sets the
-    /// silence set (one encoded silent SDU per CIS) and the prefill for the
-    /// controller queue depth (SDUs queued per CIS)
+    /// silence set (one encoded silent SDU per CIS) and the prefill for
+    /// `queue_depth`: the sets the sender takes at once, which is the
+    /// controller queue depth (SDUs queued per BIS) for a broadcast and the
+    /// sender's lead for CIS
     pub fn configure(&mut self, queue_depth: u8, silence: SduSet) {
         self.sets.clear();
         self.sets.reserve(CAPACITY);
@@ -179,9 +181,9 @@ impl SduQueue {
         self.silence = silence;
         self.feed = None;
         self.buffering = true;
-        // The controller queue takes queue_depth SDU sets at once and the
-        // host may run queue_depth + 2 sets ahead of real time: buffer more
-        // than that
+        // A broadcast's controller queue takes queue_depth SDU sets at once
+        // and the host may run queue_depth + 2 sets ahead of real time (the
+        // CIS sender: its lead): buffer more than that
         self.prefill = usize::from(queue_depth) + self.extra.unwrap_or(PREFILL_EXTRA);
         self.prefill_max = self.prefill + PREFILL_GROWTH;
         self.stats = QueueStats::default();
