@@ -462,6 +462,24 @@ fn both_modes_show_the_side_that_streams_after_a_fallback() {
 }
 
 #[test]
+fn both_modes_offer_no_le_audio_on_an_adapter_without_it() {
+    // LE Audio chosen first, but the adapter has none: the core connects
+    // the classic side, so the list shows that side and no LE Audio codec
+    let mut snap = dual();
+    snap.adapter.le_audio = Some(false);
+    let entry = xm5(&snap);
+    assert!(!entry.le_audio, "the side the core connects");
+    let d = dual_picker(&snap, &entry).unwrap();
+    assert!(!d.classic_choices.is_empty());
+    assert!(d.le_choices.is_empty());
+    // Not checked yet: LE Audio stays a choice
+    snap.adapter.le_audio = None;
+    let entry = xm5(&snap);
+    assert!(entry.le_audio);
+    assert_eq!(dual_picker(&snap, &entry).unwrap().le_choices, ["lc3", "lc3_ll"]);
+}
+
+#[test]
 fn both_modes_leave_out_a_mode_or_codec_turned_off() {
     let mut snap = dual();
     let modes = ipc::DeviceModes {
