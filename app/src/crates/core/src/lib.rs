@@ -47,7 +47,7 @@ pub use le_stream::{
 };
 pub use messages::{CodecStop, CodecStopKind, Msg};
 pub use service::{
-    IdleProbe, LeCliOptions, OUTPUT_IS_STREAM, ScannedDevice, Service, ServiceEvent, ServiceOptions, VoiceChange,
+    IdleListen, LeCliOptions, OUTPUT_IS_STREAM, ScannedDevice, Service, ServiceEvent, ServiceOptions, VoiceChange,
 };
 pub use stream::{
     AacDetails, AacDeviceCaps, AptxAdaptiveDetails, CodecDetails, CodecDeviceCaps, KnownCodecs, SbcDetails,

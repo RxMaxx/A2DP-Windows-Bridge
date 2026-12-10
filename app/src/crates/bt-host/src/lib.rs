@@ -2619,16 +2619,6 @@ impl BtHost {
         self.shared.lock().remote_name.take().filter(|(a, _)| *a == addr).map(|(_, name)| name)
     }
 
-    /// Checks whether a classic device is reachable while idle: true if an
-    /// ACL link to it is already up or it answers a remote name request.
-    pub fn probe_device(&self, addr: [u8; 6]) -> bool {
-        let linked = self.shared.update(|s| {
-            s.cancel = false;
-            s.acl_links.iter().any(|&(_, a, _)| a == addr)
-        });
-        linked || self.remote_name(addr).is_some()
-    }
-
     pub fn is_connected(&self) -> bool {
         self.shared.lock().connected
     }

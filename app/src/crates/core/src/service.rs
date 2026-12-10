@@ -512,17 +512,16 @@ impl PowerState {
     }
 }
 
-/// Outcome of probing a paired classic device while idle
+/// What [`Service::listen_while_idle`] found or did
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IdleProbe {
-    /// Device answered (or already had an open ACL link)
-    Reachable,
-    /// Stack is up; the device did not answer (off or out of range)
-    Unreachable,
-    /// Skipped or cancelled because another session, scan, or stop ran
-    Busy,
-    /// Adapter unavailable or BTstack failed to start
-    Error,
+pub enum IdleListen {
+    /// The stack is up: saved headphones that are turned on can connect
+    Listening,
+    /// Not now: a session or a scan runs, the PC is going to sleep, or
+    /// reconnecting is off
+    NotNow,
+    /// No adapter to open, or the stack did not start on it
+    NoAdapter,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -811,8 +810,6 @@ pub(crate) struct Inner {
     broadcast_adapter: Mutex<String>,
     /// A device scan runs
     scanning: AtomicBool,
-    /// An active idle paired-device probe is running
-    probing: AtomicBool,
     /// The LE Audio stream being sent (le_stream)
     le_stream: Mutex<Option<crate::le_stream::LeStreamDetails>>,
     /// The AirPods control channel of the stream, while it runs
@@ -1104,7 +1101,7 @@ impl Inner {
             self.running.load(Ordering::Acquire),
             self.scanning.load(Ordering::Acquire),
         ) {
-            tracing::info!("device {} connected while idle", bt_host::addr_str(&addr));
+            tracing::info!("a device connected to the PC while nothing streams");
             self.send_event(ServiceEvent::DeviceBack(addr));
         }
     }
@@ -2152,7 +2149,6 @@ impl Service {
             host_adapter: Mutex::new(String::new()),
             broadcast_adapter: Mutex::new(String::new()),
             scanning: AtomicBool::new(false),
-            probing: AtomicBool::new(false),
             le_stream: Mutex::new(None),
             apple: Mutex::new(None),
             sink: Default::default(),
@@ -2911,7 +2907,6 @@ impl Service {
     /// [`Service::disconnect`] unless a newer start or stop was asked for
     /// since the ticket was taken
     pub fn disconnect_for(&self, ticket: u64) {
-        self.cancel_idle_probe();
         if let Some(_control) = self.control_for(ticket, "disconnect") {
             self.forget_session();
             // A start skipped for this stop left "connecting" shown
@@ -3045,7 +3040,6 @@ impl Service {
     }
 
     fn start_session(&self, req: StreamRequest) {
-        self.cancel_idle_probe();
         tracing::debug!(
             "start streaming: {} ({}), stopping any session first",
             bt_host::addr_str(&req.device),
@@ -3194,75 +3188,44 @@ impl Service {
         }
     }
 
-    fn cancel_idle_probe(&self) {
-        if self.inner.probing.load(Ordering::Acquire)
-            && let Some(h) = self.host()
+    /// Starts the stack while nothing streams or scans, so that saved
+    /// headphones that are turned on find the PC and connect to it
+    /// ([`ServiceEvent::DeviceBack`]). Nothing is sent to any device. Only
+    /// with reconnecting on: without it the adapter stays released. Not on a
+    /// virtual controller, nor with the radio shared with Windows.
+    pub fn listen_while_idle(&self) -> IdleListen {
+        if !self.inner.auto_reconnect() || self.inner.power.suspending() || self.is_running() || self.is_scanning() {
+            return IdleListen::NotNow;
+        }
+        if self.host().is_some() {
+            return IdleListen::Listening;
+        }
+        if self.inner.opts.hci_tcp.is_some()
+            || !crate::adapter::free_winusb_present(&self.inner.wanted_adapter(), self.inner.adapter_filter())
         {
-            h.cancel_pending_waits();
+            return IdleListen::NoAdapter;
         }
-    }
-
-    /// Probes whether a paired classic device is reachable while idle
-    /// (`auto_reconnect` on, no stream or scan active). Starts the host stack
-    /// if a free WinUSB adapter is present so headphones powering on are also
-    /// detected passively via incoming ACL connections.
-    pub fn probe_paired_device(&self, addr: [u8; 6]) -> IdleProbe {
-        let ticket = self.latest.load(Ordering::Acquire);
-        if !self.inner.auto_reconnect()
-            || self.inner.power.suspending()
-            || self.is_running()
-            || self.is_scanning()
-            || self.inner.probing.load(Ordering::Acquire)
-        {
-            return IdleProbe::Busy;
+        // A start or a stop that is under way starts the stack itself
+        if self.control.try_lock().is_err() {
+            return IdleListen::NotNow;
         }
-        let Ok(control) = self.control.try_lock() else {
-            return IdleProbe::Busy;
-        };
-        drop(control);
-        if !self.can_probe_adapter() {
-            return IdleProbe::Error;
+        tracing::info!("idle: starting BTstack for saved headphones that connect by themselves");
+        match self.inner.ensure_host() {
+            Ok(_) => IdleListen::Listening,
+            Err(m) => {
+                tracing::info!("idle: BTstack did not start: {}", m.english());
+                IdleListen::NoAdapter
+            }
         }
-        let host = match self.inner.ensure_host() {
-            Ok(h) => h,
-            Err(_) => return IdleProbe::Error,
-        };
-        if self.latest.load(Ordering::Acquire) != ticket
-            || !self.inner.auto_reconnect()
-            || self.inner.power.suspending()
-            || self.is_running()
-            || self.is_scanning()
-        {
-            return IdleProbe::Busy;
-        }
-        let _probing = FlagGuard::new(&self.inner.probing);
-        let reachable = host.probe_device(addr);
-        if self.latest.load(Ordering::Acquire) != ticket
-            || !self.inner.auto_reconnect()
-            || self.inner.power.suspending()
-            || self.is_running()
-            || self.is_scanning()
-        {
-            return IdleProbe::Busy;
-        }
-        if reachable { IdleProbe::Reachable } else { IdleProbe::Unreachable }
-    }
-
-    fn can_probe_adapter(&self) -> bool {
-        if self.host().is_some() || self.inner.opts.hci_tcp.is_some() {
-            return true;
-        }
-        crate::adapter::free_winusb_present(&self.inner.broadcast_adapter(), self.inner.adapter_filter())
     }
 
     /// Inquiry for nearby (classic) devices
     pub fn scan(&self, seconds: u32) -> Result<Vec<DiscoveredDevice>, Msg> {
-        self.cancel_idle_probe();
         self.end_wait_for_device();
         if self.is_running() {
             return Err(Msg::new("status.streaming"));
         }
-        let _scanning = FlagGuard::new(&self.inner.scanning);
+        let _scanning = ScanningGuard::new(&self.inner.scanning);
         self.inner.notify(StreamState::Idle, Msg::new("status.initializing_scan"));
         let host = self.inner.ensure_host()?;
         self.inner.notify(StreamState::Idle, Msg::new("status.scanning_devices"));
@@ -3294,12 +3257,11 @@ impl Service {
         seconds: u32,
         on_found: &mut dyn FnMut(&[ScannedDevice]),
     ) -> Result<Vec<ScannedDevice>, Msg> {
-        self.cancel_idle_probe();
         self.end_wait_for_device();
         if self.is_running() {
             return Err(Msg::new("status.streaming"));
         }
-        let _scanning = FlagGuard::new(&self.inner.scanning);
+        let _scanning = ScanningGuard::new(&self.inner.scanning);
         self.inner.notify(StreamState::Idle, Msg::new("status.initializing_scan"));
         let host = self.inner.ensure_host()?;
         let mut le_scan = false;
@@ -3540,17 +3502,17 @@ fn should_emit_device_back(auto_reconnect: bool, running: bool, scanning: bool) 
     auto_reconnect && !running && !scanning
 }
 
-/// Marks a boolean flag active while in scope (also on early return)
-struct FlagGuard<'a>(&'a AtomicBool);
+/// Marks a scan while it runs (also when it returns early)
+struct ScanningGuard<'a>(&'a AtomicBool);
 
-impl<'a> FlagGuard<'a> {
-    fn new(flag: &'a AtomicBool) -> FlagGuard<'a> {
+impl<'a> ScanningGuard<'a> {
+    fn new(flag: &'a AtomicBool) -> ScanningGuard<'a> {
         flag.store(true, Ordering::Release);
-        FlagGuard(flag)
+        ScanningGuard(flag)
     }
 }
 
-impl Drop for FlagGuard<'_> {
+impl Drop for ScanningGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }

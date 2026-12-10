@@ -17,7 +17,7 @@ use bluecaster_core::receiver::{self, ReceiverClient};
 use bluecaster_core::settings::Settings as CoreSettings;
 use bluecaster_core::vendor;
 use bluecaster_core::{
-    CodecStopKind, IdleProbe, LeStreamDetails, ScannedDevice, Service, ServiceEvent, SourceRequest, StreamRequest,
+    CodecStopKind, IdleListen, LeStreamDetails, ScannedDevice, Service, ServiceEvent, SourceRequest, StreamRequest,
     StreamState as CoreStreamState, VolumeSync, devices, le_sets,
 };
 use bt_host::chips::{self, ChipVendor};
@@ -60,19 +60,17 @@ const RESTART_COALESCE: std::time::Duration = std::time::Duration::from_millis(2
 /// connection (`DeviceBack`) may start a profile automatically
 const MANUAL_STOP_GRACE: Duration = Duration::from_secs(15);
 
-/// Initial delay after core startup before the idle paired-device watcher
-/// makes its first check
-const IDLE_PROBE_INITIAL_WAIT: Duration = Duration::from_secs(3);
+/// How long after the core starts [`CoreState::watch_idle_listen`] first
+/// looks: the window and the tray come first
+const IDLE_LISTEN_INITIAL_WAIT: Duration = Duration::from_secs(3);
 
-/// Base interval between idle paired-device checks
-const IDLE_PROBE_BASE_WAIT: Duration = Duration::from_secs(15);
+/// How often [`CoreState::watch_idle_listen`] looks whether the stack is
+/// still up while nothing streams
+const IDLE_LISTEN_CHECK: Duration = Duration::from_secs(30);
 
-/// Maximum normal interval between idle paired-device checks when the device is
-/// off or out of range
-const IDLE_PROBE_MAX_WAIT: Duration = Duration::from_secs(60);
-
-/// Cooldown after a failed idle-initiated start or unavailable adapter
-const IDLE_PROBE_ERROR_WAIT: Duration = Duration::from_secs(120);
+/// How long [`CoreState::watch_idle_listen`] leaves an adapter alone that is
+/// not there or did not start
+const IDLE_LISTEN_RETRY: Duration = Duration::from_secs(300);
 
 /// How long the "connected" balloon waits for the battery: HFP is opened once
 /// the stream is established, so the level often comes just after it
@@ -204,11 +202,11 @@ pub struct CoreState {
     /// When a cable last came and which were there before it
     /// ([`CoreState::watch_cables`], for [`CABLES_SETTLE`])
     cables_came: Mutex<Option<(Instant, profiles::CableSet)>>,
-    /// Timestamp when the user last clicked Disconnect (`stop()`): keeps active
-    /// idle probing disabled until the user starts a stream again, and blocks
-    /// immediate `DeviceBack` bounces during [`MANUAL_STOP_GRACE`]
+    /// When the user last clicked Disconnect (`stop()`), until the next
+    /// start: headphones that connect again right away start nothing
+    /// ([`MANUAL_STOP_GRACE`])
     manual_disconnect: Mutex<Option<Instant>>,
-    /// Wakes [`CoreState::watch_idle_reconnect`] on stream end, start, or stop
+    /// Wakes [`CoreState::watch_idle_listen`] when a stream ends
     idle_wake: (Mutex<()>, Condvar),
     tray: Box<dyn Fn(TrayView) + Send + Sync>,
     quit: Box<dyn Fn() + Send + Sync>,
@@ -223,10 +221,6 @@ fn allow_device_back(respect_manual_grace: bool, manual_disconnect: Option<Insta
     !respect_manual_grace || manual_disconnect.is_none_or(|at| at.elapsed() >= MANUAL_STOP_GRACE)
 }
 
-fn retain_probe_started(prev: bool, running: bool, state: StreamState) -> bool {
-    prev && (running || matches!(state, StreamState::Connecting | StreamState::Reconnecting))
-}
-
 fn find_classic_profile(profiles: &[CoreProfile], last_profile: &str, address: &str) -> Option<String> {
     profiles
         .iter()
@@ -235,27 +229,13 @@ fn find_classic_profile(profiles: &[CoreProfile], last_profile: &str, address: &
         .map(|p| p.name.clone())
 }
 
-fn idle_probe_target(
-    settings: &CoreSettings,
-    profiles: &[CoreProfile],
-    stream: &StreamStatus,
-    manual_stopped: bool,
-    running: bool,
-    scanning: bool,
-) -> Option<(String, [u8; 6])> {
-    if !settings.setup_done
-        || !settings.auto_reconnect
-        || manual_stopped
-        || running
-        || scanning
-        || !matches!(stream.state, StreamState::Idle | StreamState::Error)
-        || stream.codec_stop.is_some()
-    {
-        return None;
-    }
-    let p = profiles.iter().find(|p| !p.le_audio && p.name == settings.last_profile)?;
-    let addr = bt_host::parse_addr(&p.device_address)?;
-    Some((p.name.clone(), addr))
+/// The stack is worth keeping up while nothing streams: reconnecting is on
+/// and a classic device is saved that may connect by itself
+fn wants_idle_listen(settings: &CoreSettings, profiles: &[CoreProfile], state: StreamState) -> bool {
+    settings.setup_done
+        && settings.auto_reconnect
+        && matches!(state, StreamState::Idle | StreamState::Error)
+        && profiles.iter().any(|p| !p.le_audio)
 }
 
 /// What measure.play does with the stream's source: (the source to play,
@@ -4245,7 +4225,6 @@ impl CoreState {
 
     fn begin_stream(&self, req: StreamRequest, profile: Option<String>) {
         *self.manual_disconnect.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        self.idle_wake.1.notify_all();
         // Measurements' channel options were for the stream before
         pipeline::measure::set_transform(None);
         *self.starting_profile.lock().unwrap_or_else(|e| e.into_inner()) = profile.clone();
@@ -4549,7 +4528,6 @@ impl CoreState {
 
     pub fn stop(&self) {
         *self.manual_disconnect.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-        self.idle_wake.1.notify_all();
         let service = self.service.clone();
         let ticket = service.ticket();
         // The receivers are told first, while the broadcast is still up
@@ -4566,107 +4544,56 @@ impl CoreState {
     /// while the stream is off or idle. `respect_manual_grace`: ignores
     /// unsolicited reconnects right after the user clicked Disconnect.
     fn start_device_profile(&self, addr: [u8; 6], respect_manual_grace: bool) {
-        let address = bt_host::addr_str(&addr);
         let manual = *self.manual_disconnect.lock().unwrap_or_else(|e| e.into_inner());
         if !allow_device_back(respect_manual_grace, manual) {
-            tracing::debug!("{address} connected shortly after manual disconnect: ignored");
+            tracing::debug!("a saved device connected right after Disconnect: ignored");
             return;
         }
         let settings = self.service.settings();
         let list = profiles::load(&self.config_dir());
-        let profile = find_classic_profile(&list, &settings.last_profile, &address);
+        let profile = find_classic_profile(&list, &settings.last_profile, &bt_host::addr_str(&addr));
         match profile {
             Some(name) => {
-                tracing::info!("{address} connected: starting {name}");
+                tracing::info!("a saved device connected: starting {}", bluecaster_core::diag::quoted(&name));
                 if let Err(e) = self.start_profile(&name) {
-                    tracing::warn!("{address}: {}", e.message.key);
+                    tracing::warn!("the profile of the device that connected does not start: {}", e.message.key);
                 }
             }
-            None => tracing::debug!("{address} connected, but has no profile"),
+            None => tracing::debug!("a device connected that has no profile"),
         }
     }
 
-    fn idle_reconnect_target(&self) -> Option<(String, [u8; 6])> {
-        let settings = self.service.settings();
-        let list = profiles::load(&self.config_dir());
-        let stream = self.with_snapshot(|s| s.stream.clone());
-        let manual_stopped = self.manual_disconnect.lock().unwrap_or_else(|e| e.into_inner()).is_some();
-        idle_probe_target(
-            &settings,
-            &list,
-            &stream,
-            manual_stopped,
-            self.service.is_running(),
-            self.service.is_scanning(),
-        )
-    }
-
-    /// Background check while idle: when `auto_reconnect` is enabled and no
-    /// manual Disconnect is in effect, periodically verifies whether the
-    /// active paired classic device is reachable and reconnects automatically.
-    pub fn watch_idle_reconnect(self: &Arc<Self>) {
+    /// Keeps the stack up while nothing streams and reconnecting is on:
+    /// saved headphones that are turned on connect to the PC by themselves
+    /// only while it runs ([`ServiceEvent::DeviceBack`] then starts their
+    /// profile). No device is paged: headphones in use with a phone stay
+    /// there.
+    pub fn watch_idle_listen(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         std::thread::Builder::new()
-            .name("idle-reconnect".into())
+            .name("idle-listen".into())
             .spawn(move || {
-                if let Some(state) = weak.upgrade() {
-                    let guard = state.idle_wake.0.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = state.idle_wake.1.wait_timeout(guard, IDLE_PROBE_INITIAL_WAIT);
-                }
-                let mut wait = IDLE_PROBE_BASE_WAIT;
-                let mut last_probe_started = false;
+                let mut not_before = Instant::now() + IDLE_LISTEN_INITIAL_WAIT;
                 while let Some(state) = weak.upgrade() {
-                    let Some((profile_name, addr)) = state.idle_reconnect_target() else {
-                        let stream_state = state.with_snapshot(|s| s.stream.state);
-                        last_probe_started =
-                            retain_probe_started(last_probe_started, state.service.is_running(), stream_state);
-                        wait = IDLE_PROBE_BASE_WAIT;
-                        let guard = state.idle_wake.0.lock().unwrap_or_else(|e| e.into_inner());
-                        let _ = state.idle_wake.1.wait_timeout(guard, IDLE_PROBE_BASE_WAIT);
-                        continue;
-                    };
-                    let stream_state = state.with_snapshot(|s| s.stream.state);
-                    let next_wait = if last_probe_started && stream_state == StreamState::Error {
-                        last_probe_started = false;
-                        IDLE_PROBE_ERROR_WAIT
+                    let now = Instant::now();
+                    let wait = if now < not_before {
+                        not_before - now
+                    } else if state.wants_idle_listen() && state.service.listen_while_idle() == IdleListen::NoAdapter {
+                        not_before = Instant::now() + IDLE_LISTEN_RETRY;
+                        IDLE_LISTEN_RETRY
                     } else {
-                        match state.service.probe_paired_device(addr) {
-                            IdleProbe::Reachable => {
-                                if state.idle_reconnect_target().is_some_and(|(n, _)| n == profile_name) {
-                                    tracing::info!(
-                                        "paired device {} is reachable while idle: starting {profile_name}",
-                                        bt_host::addr_str(&addr)
-                                    );
-                                    if state.start_profile(&profile_name).is_ok() {
-                                        last_probe_started = true;
-                                        IDLE_PROBE_BASE_WAIT
-                                    } else {
-                                        IDLE_PROBE_ERROR_WAIT
-                                    }
-                                } else {
-                                    IDLE_PROBE_BASE_WAIT
-                                }
-                            }
-                            IdleProbe::Unreachable => {
-                                last_probe_started = false;
-                                (wait * 2).min(IDLE_PROBE_MAX_WAIT)
-                            }
-                            IdleProbe::Busy => {
-                                last_probe_started = false;
-                                IDLE_PROBE_BASE_WAIT
-                            }
-                            IdleProbe::Error => {
-                                last_probe_started = false;
-                                IDLE_PROBE_ERROR_WAIT
-                            }
-                        }
+                        IDLE_LISTEN_CHECK
                     };
-                    wait = next_wait;
                     let guard = state.idle_wake.0.lock().unwrap_or_else(|e| e.into_inner());
                     let _ = state.idle_wake.1.wait_timeout(guard, wait);
                 }
             })
-            .expect("spawning the idle reconnect thread");
+            .expect("spawning the idle listen thread");
+    }
+
+    fn wants_idle_listen(&self) -> bool {
+        let state = self.with_snapshot(|s| s.stream.state);
+        wants_idle_listen(&self.service.settings(), &profiles::load(&self.config_dir()), state)
     }
 
     /// Settings > the flyout above Quick Settings
@@ -9163,7 +9090,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_probe_and_device_back_gating() {
+    fn idle_listen_and_device_back_gating() {
         let mut settings = CoreSettings { setup_done: true, auto_reconnect: true, ..CoreSettings::default() };
         settings.last_profile = "Bose | SBC XQ".into();
         let classic = CoreProfile {
@@ -9172,41 +9099,26 @@ mod tests {
             codec: "sbcxq".into(),
             ..CoreProfile::default()
         };
-        let idle = StreamStatus::default();
-        let addr = [0xC8, 0x7B, 0x23, 0x4C, 0x3E, 0x82];
-
-        assert_eq!(
-            idle_probe_target(&settings, std::slice::from_ref(&classic), &idle, false, false, false),
-            Some(("Bose | SBC XQ".into(), addr))
-        );
-        // Suppressed by manual disconnect, running/scanning, disabled auto_reconnect,
-        // unfinished setup, or codec_stop error
-        assert_eq!(idle_probe_target(&settings, std::slice::from_ref(&classic), &idle, true, false, false), None);
-        assert_eq!(idle_probe_target(&settings, std::slice::from_ref(&classic), &idle, false, true, false), None);
-        assert_eq!(idle_probe_target(&settings, std::slice::from_ref(&classic), &idle, false, false, true), None);
-
-        let codec_err = StreamStatus {
-            state: StreamState::Error,
-            codec_stop: Some(ipc::CodecStop { codec: "ldac".into(), kind: ipc::CodecStopKind::Unsupported }),
-            ..StreamStatus::default()
-        };
-        assert_eq!(idle_probe_target(&settings, std::slice::from_ref(&classic), &codec_err, false, false, false), None);
-
+        let list = std::slice::from_ref(&classic);
+        assert!(wants_idle_listen(&settings, list, StreamState::Idle));
+        assert!(wants_idle_listen(&settings, list, StreamState::Error));
+        // Not beside a stream, with reconnecting off (the adapter stays
+        // released), before the setup is done, or with LE Audio devices only
+        assert!(!wants_idle_listen(&settings, list, StreamState::Streaming));
+        assert!(!wants_idle_listen(&settings, list, StreamState::Connecting));
+        let off = CoreSettings { auto_reconnect: false, ..settings.clone() };
+        assert!(!wants_idle_listen(&off, list, StreamState::Idle));
+        let new = CoreSettings { setup_done: false, ..settings.clone() };
+        assert!(!wants_idle_listen(&new, list, StreamState::Idle));
         let le_only = CoreProfile { le_audio: true, ..classic };
-        assert_eq!(idle_probe_target(&settings, &[le_only], &idle, false, false, false), None);
+        assert!(!wants_idle_listen(&settings, &[le_only], StreamState::Idle));
 
         // Manual stop grace blocks immediate DeviceBack bounce, allows later ones
         assert!(allow_device_back(true, None));
         assert!(!allow_device_back(true, Some(Instant::now())));
-        assert!(allow_device_back(true, Some(Instant::now() - MANUAL_STOP_GRACE - Duration::from_secs(1))));
+        if let Some(before) = Instant::now().checked_sub(MANUAL_STOP_GRACE + Duration::from_secs(1)) {
+            assert!(allow_device_back(true, Some(before)));
+        }
         assert!(allow_device_back(false, Some(Instant::now())));
-
-        // Probe-started state persists while connecting/reconnecting so failures apply backoff
-        assert!(retain_probe_started(true, true, StreamState::Connecting));
-        assert!(retain_probe_started(true, false, StreamState::Connecting));
-        assert!(retain_probe_started(true, false, StreamState::Reconnecting));
-        assert!(!retain_probe_started(true, false, StreamState::Streaming));
-        assert!(!retain_probe_started(true, false, StreamState::Error));
-        assert!(!retain_probe_started(true, false, StreamState::Idle));
     }
 }
