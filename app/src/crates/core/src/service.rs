@@ -1186,6 +1186,18 @@ impl Inner {
         crate::adapter::adapter_for(&s, self.broadcast.load(Ordering::Acquire)).to_string()
     }
 
+    /// The adapter a stack started now opens (empty: the first one found):
+    /// the shared radio's ("VID:PID") while sharing applies, as
+    /// [`Inner::host_config`] decides it, else [`Inner::wanted_adapter`]
+    fn adapter_to_open(&self) -> String {
+        let s = self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let le_in_use = self.le_wanted() || self.asha_wanted() || s.hid_host();
+        match s.shared_radio() {
+            Some((adapter, _)) if !le_in_use => adapter,
+            _ => self.wanted_adapter(),
+        }
+    }
+
     /// The adapter a broadcast set up again goes on: the chosen one, else
     /// the one its stack opened before (empty: none opened yet)
     fn broadcast_adapter(&self) -> String {
@@ -3191,8 +3203,7 @@ impl Service {
     /// Starts the stack while nothing streams or scans, so that saved
     /// headphones that are turned on find the PC and connect to it
     /// ([`ServiceEvent::DeviceBack`]). Nothing is sent to any device. Only
-    /// with reconnecting on: without it the adapter stays released. Not on a
-    /// virtual controller, nor with the radio shared with Windows.
+    /// with reconnecting on: without it the adapter stays released.
     pub fn listen_while_idle(&self) -> IdleListen {
         if !self.inner.auto_reconnect() || self.inner.power.suspending() || self.is_running() || self.is_scanning() {
             return IdleListen::NotNow;
@@ -3200,8 +3211,8 @@ impl Service {
         if self.host().is_some() {
             return IdleListen::Listening;
         }
-        if self.inner.opts.hci_tcp.is_some()
-            || !crate::adapter::free_winusb_present(&self.inner.wanted_adapter(), self.inner.adapter_filter())
+        if self.inner.opts.hci_tcp.is_none()
+            && !crate::adapter::free_winusb_present(&self.inner.adapter_to_open(), self.inner.adapter_filter())
         {
             return IdleListen::NoAdapter;
         }
