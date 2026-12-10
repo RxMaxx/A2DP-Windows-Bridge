@@ -936,7 +936,20 @@ A case runs `bluecaster-core.exe --cli --hci-tcp 127.0.0.1:<port> --le-audio
   device N: remote controller company ..."). A stream that fails this way
   is retried the usual way (`duplex_refused`). In developer mode, the
   Developer tab's **Game audio with the microphone on all chips** drops
-  the Qualcomm condition (`bt_host::set_mic_game_any_chip`).
+  the Qualcomm condition (`bt_host::set_mic_game_any_chip`). The plan
+  keeps it only with both channels over one CIS (`DuplexSinks::one_cis`):
+  a headset with one channel per ASE needs two CIS next to the microphone
+  (Create CIS 0x0D on an Intel adapter) and plays both channels the usual
+  way. Airoha headsets differ, so they stay behind the switch: a WH-CH530
+  plays stereo this way, a WH-1000XM6's microphone stays silent next to
+  the Game context and works with Conversational (PR #809).
+- **Config Codec waits for every ASE's new value** (`codec_pending`): a
+  server that kept the last stream's configuration has its ASEs Codec
+  Configured from the start, with that configuration's preferred latency
+  and RTN. The first ASE's notification alone used to move on to Set CIG
+  Parameters with the other ASEs' old preferences (15 / 8 ms of a 7.5 ms
+  attempt for 10 ms frames: 0x11). A server that sends no new value goes
+  on at the step timeout.
 
 ### BAS (Battery Service client, `bas.rs`)
 

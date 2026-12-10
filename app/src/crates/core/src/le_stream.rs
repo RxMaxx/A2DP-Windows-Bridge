@@ -538,6 +538,7 @@ pub fn manual_game_duplex(sink: &str, mic: &str) -> Option<le_audio::plan::Duple
         contexts: le_audio::defs::CONTEXT_GAME,
         source_rate,
         source_preset: Some(mic.to_owned()),
+        one_cis: false,
     })
 }
 
