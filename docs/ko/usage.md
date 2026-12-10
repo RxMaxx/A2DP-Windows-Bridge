@@ -805,6 +805,7 @@ LE Audio는 **실험적** 기능입니다. 어댑터 하나(MediaTek MT7925, 알
 
 - **등시성 채널(ISO)을 지원하는 Bluetooth 5.2 이상**의 USB Bluetooth 어댑터(WinUSB 할당). ISO를 지원하지 않는 어댑터에는 "adapter does not support LE Audio (no ISO buffers)"가 표시됩니다.
 - LE Audio를 지원하는 헤드폰이나 이어폰. 일부 장치는 먼저 전용 앱에서 LE Audio를 켜야 합니다.
+- vivo 이어폰: BlueCaster가 LE Audio를 찾기 위해 게임 모드를 한 번 켭니다. LE Audio가 나타나지 않으면 게임 모드를 원래 설정으로 되돌립니다.
 
 사용 방법:
 

@@ -69,13 +69,14 @@ All of these are off by default and take effect when the next stream starts. Whi
 
 ### Vendors {#developer-vendors}
 
-Vendors sets whether BlueCaster uses earbuds' own protocols: Huawei for LDAC, OPPO for Hi-Res, AirPods for battery and noise control (see [Codecs](usage#codecs)).
+Vendors sets whether BlueCaster uses earbuds' own protocols: Huawei for LDAC, OPPO for Hi-Res, vivo for LE Audio, AirPods for battery and noise control (see [Codecs](usage#codecs)).
 
 - Each vendor has **Vendor protocol**:
   - **Auto** (the default): earbuds that report that vendor as their maker, whatever their name
   - **Always**: any device
   - **Never**
 - OPPO also has **Ask for Hi-Res on every connection (reconnects each time)**.
+- vivo also has **Check for LE Audio on every connection**.
 - Changes take effect when the next stream starts. While any setting is changed, a banner says so, and **Turn all off** resets them.
 - These settings are not used while developer mode is off.
 

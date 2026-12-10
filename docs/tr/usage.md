@@ -805,6 +805,7 @@ Gerekenler:
 
 - WinUSB atanmış, **eşzamanlı kanalları (ISO) destekleyen Bluetooth 5.2 veya üstü** bir USB Bluetooth bağdaştırıcısı. ISO desteği olmayan bir bağdaştırıcı "adapter does not support LE Audio (no ISO buffers)" iletisini gösterir.
 - LE Audio'yu destekleyen kulaklık veya kulak içi kulaklık. Bazılarında önce kendi uygulamalarında LE Audio'nun açılması gerekir.
+- vivo kulaklıklar: BlueCaster, LE Audio'yu aramak için oyun modunu bir kez açar. LE Audio görünmezse BlueCaster oyun modunun önceki ayarını geri yükler.
 
 Kullanımı:
 

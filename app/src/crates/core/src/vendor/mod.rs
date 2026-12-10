@@ -13,6 +13,7 @@ pub mod apple;
 mod channel;
 pub mod huawei;
 pub mod oppo;
+pub mod vivo;
 
 use std::collections::BTreeMap;
 use std::sync::RwLock;
@@ -38,8 +39,11 @@ pub struct Vendor {
 pub const OPPO: &str = "oppo";
 pub const APPLE: &str = "apple";
 pub const HUAWEI: &str = "huawei";
+pub const VIVO: &str = "vivo";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
+/// vivo: LE Audio looked for on every connection, the record notwithstanding
+pub const VIVO_EVERY_CONNECTION: &str = "every_connection";
 
 pub const VENDORS: &[Vendor] = &[
     // Apple
@@ -66,6 +70,15 @@ pub const VENDORS: &[Vendor] = &[
         // Buds 4 list it and no Device ID record (issue #663)
         services: &[oppo::OWN_SERVICE],
         options: &[OPPO_EVERY_CONNECTION],
+    },
+    // vivo, and iQOO (the same protocol)
+    Vendor {
+        id: VIVO,
+        name: "vivo",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0837)],
+        // The service of vivo's protocol, named after vivo's company id
+        services: &[vivo::OWN_SERVICE],
+        options: &[VIVO_EVERY_CONNECTION],
     },
 ];
 
@@ -177,6 +190,10 @@ mod tests {
         // The shared GAIA-style service tells no vendor
         assert!(!oppo.lists_own_service(&[record("00001107-d102-11e1-9b23-00025b00a5a5")]));
         assert!(!vendor(HUAWEI).unwrap().lists_own_service(&[record(oppo::OWN_SERVICE)]));
+        // vivo's own service, in the case its SDP gives it (issue #814)
+        let vivo = vendor(VIVO).unwrap();
+        assert!(vivo.lists_own_service(&[record("00000837-D102-11E1-9B23-00025B00A5A5")]));
+        assert!(!vivo.lists_own_service(&[record(oppo::OWN_SERVICE)]));
     }
 
     #[test]
@@ -190,6 +207,7 @@ mod tests {
         assert_eq!(of(id(1, 0x09C6)).map(|v| v.id), Some(HUAWEI));
         assert_eq!(of(id(1, 0x004C)).map(|v| v.id), Some(APPLE));
         assert_eq!(of(id(2, 0x05AC)).map(|v| v.id), Some(APPLE));
+        assert_eq!(of(id(1, 0x0837)).map(|v| v.id), Some(VIVO));
         // The source counts: 0x004C of the USB-IF is not Apple
         assert_eq!(of(id(2, 0x004C)).map(|v| v.id), None);
         // A chip maker's id (Qualcomm)

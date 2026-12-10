@@ -804,6 +804,7 @@ What it needs:
 
 - A USB Bluetooth adapter with **Bluetooth 5.2 or later that supports isochronous channels (ISO)**, with WinUSB. An adapter without ISO support shows "adapter does not support LE Audio (no ISO buffers)".
 - Headphones or earbuds that support LE Audio. Some need LE Audio turned on in their own app first.
+- vivo earbuds: BlueCaster turns on game mode once to look for LE Audio. If LE Audio doesn't show up, BlueCaster restores the earlier game mode setting.
 
 How to use it:
 

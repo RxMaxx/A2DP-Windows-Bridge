@@ -805,6 +805,7 @@ Qué se necesita:
 
 - Un adaptador Bluetooth USB con **Bluetooth 5.2 o posterior que admita canales isócronos (ISO)**, con WinUSB. Un adaptador sin ISO muestra «adapter does not support LE Audio (no ISO buffers)».
 - Auriculares compatibles con LE Audio. Algunos necesitan que se active antes LE Audio en su propia aplicación.
+- Auriculares vivo: BlueCaster activa una vez el modo de juego para buscar LE Audio. Si no aparece LE Audio, BlueCaster restablece el ajuste anterior del modo de juego.
 
 Cómo usarlo:
 

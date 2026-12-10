@@ -1841,6 +1841,7 @@ impl Inner {
         let mut known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
         // Kept with what it offers until the record is cleared
         codecs.hi_res_asked |= known.get(&addr.to_uppercase()).is_some_and(|k| k.hi_res_asked);
+        codecs.le_audio_asked |= known.get(&addr.to_uppercase()).is_some_and(|k| k.le_audio_asked);
         // Learnt from its Device ID, not from the codecs
         if codecs.vendor.is_none() {
             codecs.vendor = known.get(&addr.to_uppercase()).and_then(|k| k.vendor.clone());
@@ -1956,6 +1957,18 @@ impl Inner {
     pub fn set_hi_res_asked(&self, addr: &str) {
         let mut known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
         known.entry(addr.to_uppercase()).or_default().hi_res_asked = true;
+        self.save_codecs(&known);
+    }
+
+    /// vivo earbuds were looked at for LE Audio already (issue #814)
+    pub fn le_audio_asked(&self, addr: &str) -> bool {
+        let known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
+        known.get(&addr.to_uppercase()).is_some_and(|k| k.le_audio_asked)
+    }
+
+    pub fn set_le_audio_asked(&self, addr: &str) {
+        let mut known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
+        known.entry(addr.to_uppercase()).or_default().le_audio_asked = true;
         self.save_codecs(&known);
     }
 

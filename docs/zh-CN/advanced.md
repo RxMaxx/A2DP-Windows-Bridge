@@ -70,13 +70,14 @@ nav_order: 2.3
 
 ### 厂商 {#developer-vendors}
 
-“厂商”用于设置 BlueCaster 是否使用耳塞自己的协议：华为用于 LDAC，OPPO 用于 Hi-Res，AirPods 用于电池和噪声控制（请参阅[编解码器](usage#codecs)）。
+“厂商”用于设置 BlueCaster 是否使用耳塞自己的协议：华为用于 LDAC，OPPO 用于 Hi-Res，vivo 用于 LE Audio，AirPods 用于电池和噪声控制（请参阅[编解码器](usage#codecs)）。
 
 - 每个厂商都有**厂商协议**设置：
   - **自动**（默认）：报告自己由该厂商制造的耳塞，与名称无关
   - **始终**：任何设备
   - **不使用**
 - OPPO 还有**每次连接都请求 Hi-Res（每次重新连接）**。
+- vivo 还有**每次连接都检查 LE Audio**。
 - 更改在下一次串流开始时生效。只要有一项被更改，就会显示横幅提示，**全部关闭**可将它们重置。
 - 关闭开发者模式后不会使用这些设置。
 

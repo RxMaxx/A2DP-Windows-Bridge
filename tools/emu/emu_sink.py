@@ -67,7 +67,8 @@ BLUECASTER_ADDRESS = '00:A2:D0:00:00:01'
 # The Device ID each vendor's earbuds list by default: source 1 (Bluetooth
 # SIG company id), vendor id, product id. BlueCaster tells the vendors apart
 # by it, never by the name.
-VENDOR_DEVICE_IDS = {'huawei': (1, 0x027D, 0x0001), 'oppo': (1, 0x079A, 0x0001), 'airpods': (1, 0x004C, 0x2014)}
+VENDOR_DEVICE_IDS = {'huawei': (1, 0x027D, 0x0001), 'oppo': (1, 0x079A, 0x0001), 'airpods': (1, 0x004C, 0x2014),
+                     'vivo': (1, 0x0837, 0x0001)}
 SINK_ADDRESS = '00:A2:D0:00:00:02'
 # A second BlueCaster on the link (--second-port): the A2DP sink tool's
 # BlueCaster to BlueCaster case
@@ -706,6 +707,55 @@ class OppoEarbuds:
                 reply(b'\0')
 
 
+def vivo_packet(version, vendor, command, payload):
+    """A packet of the earbuds' protocol (app/src/crates/core/src/vendor/vivo.rs)."""
+    return bytes([0xFF, version, 0, len(payload)]) + struct.pack('>HH', vendor, command) + payload
+
+
+class VivoEarbuds:
+    """The control service of vivo TWS earbuds: game mode as given. They ask
+    for the time after the handshake, as real ones do. drop: the earbuds end
+    the link at a write."""
+
+    def __init__(self, device, game, drop):
+        self.game, self.drop = int(game), drop
+        self.connection = None
+        self.buf = b''
+        device.on('connection', self.on_connection)
+        served = Server(device).listen(self.on_dlc, 0)
+        device.sdp_service_records[0x00010007] = make_service_sdp_records(
+            0x00010007, served, UUID('00000837-D102-11E1-9B23-00025B00A5A5'))
+
+    def on_connection(self, connection):
+        self.connection = connection
+
+    def on_dlc(self, dlc):
+        log.info('vivo control channel open')
+        self.buf = b''
+        dlc.sink = lambda data: self.on_data(dlc, data)
+
+    def on_data(self, dlc, data):
+        self.buf += data
+        while len(self.buf) >= 8:
+            length = self.buf[3]
+            if len(self.buf) < 8 + length:
+                return
+            vendor, command = struct.unpack('>HH', self.buf[4:8])
+            payload, self.buf = self.buf[8:8 + length], self.buf[8 + length:]
+            log.info('vivo control: %04X/%04X %s', vendor, command, payload.hex())
+            if vendor == 0x000A and command == 0x0300:
+                dlc.write(vivo_packet(4, 0x000A, 0x8300, b'\0'))
+                dlc.write(vivo_packet(3, 0x001B, 0x8509, b''))
+            elif command == 0x0251:
+                dlc.write(vivo_packet(3, 0x001B, 0x8251, bytes([0, self.game])))
+            elif command == 0x0151:
+                self.game = payload[0]
+                if self.drop:
+                    asyncio.ensure_future(self.connection.disconnect())
+                else:
+                    dlc.write(vivo_packet(3, 0x001B, 0x8151, bytes([0, self.game])))
+
+
 class EchoService:
     """An SPP-style service on a test UUID that sends back what it receives,
     for the IPC's RFCOMM passthrough (rfcomm.open / send / close)."""
@@ -954,6 +1004,8 @@ async def main(args):
     if args.oppo:
         oppo = OppoEarbuds(device, args.oppo == 'on', args.oppo_drop, args.oppo_product, args.oppo_no_change,
                            args.oppo_spatial, args.oppo_codec_write, args.oppo_no_write)
+    if args.vivo:
+        VivoEarbuds(device, args.vivo == 'on', args.vivo_drop)
     if args.airpods:
         AirPodsEarbuds(device, args.airpods, args.airpods_opens, args.airpods_silent_connect,
                        args.airpods_no_adaptive)
@@ -1544,6 +1596,9 @@ if __name__ == '__main__':
     parser.add_argument('--oppo-spatial', action='store_true', help='report spatial audio on')
     parser.add_argument('--oppo-codec-write', action='store_true', help='advertise the codec write')
     parser.add_argument('--oppo-no-write', action='store_true', help='advertise no feature write')
+    parser.add_argument('--vivo', choices=['off', 'on'],
+                        help='serve the control channel of vivo TWS earbuds, game mode as given')
+    parser.add_argument('--vivo-drop', action='store_true', help='end the link at a game mode write')
     parser.add_argument('--airpods', choices=sorted(AirPodsEarbuds.MODELS),
                         help="serve AirPods' control channel (L2CAP PSM 0x1001) as this model")
     parser.add_argument('--airpods-opens', action='store_true',

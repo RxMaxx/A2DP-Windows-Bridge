@@ -805,6 +805,7 @@ Voraussetzungen:
 
 - Ein USB-Bluetooth-Adapter mit **Bluetooth 5.2 oder neuer, der isochrone Kanäle (ISO) unterstützt**, mit WinUSB. Ein Adapter ohne ISO zeigt „adapter does not support LE Audio (no ISO buffers)“.
 - Kopfhörer oder Ohrhörer mit LE Audio. Bei manchen muss LE Audio zuerst in der eigenen App eingeschaltet werden.
+- vivo-Ohrhörer: BlueCaster schaltet einmal den Spielmodus ein, um nach LE Audio zu suchen. Erscheint kein LE Audio, stellt BlueCaster die vorherige Einstellung des Spielmodus wieder her.
 
 So verwenden Sie es:
 

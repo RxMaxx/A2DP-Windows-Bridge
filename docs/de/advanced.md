@@ -70,13 +70,14 @@ Alle diese Schalter sind standardmäßig aus und gelten ab dem nächsten Streams
 
 ### Hersteller {#developer-vendors}
 
-Unter Hersteller legen Sie fest, ob BlueCaster die eigenen Protokolle von Ohrhörern verwendet: Huawei für LDAC, OPPO für Hi-Res, AirPods für Akku und Geräuschkontrolle (siehe [Codecs](usage#codecs)).
+Unter Hersteller legen Sie fest, ob BlueCaster die eigenen Protokolle von Ohrhörern verwendet: Huawei für LDAC, OPPO für Hi-Res, vivo für LE Audio, AirPods für Akku und Geräuschkontrolle (siehe [Codecs](usage#codecs)).
 
 - Jeder Hersteller hat **Herstellerprotokoll**:
   - **Automatisch** (Standard): Ohrhörer, die sich als Geräte dieses Herstellers melden, unabhängig vom Namen
   - **Immer**: jedes Gerät
   - **Nie**
 - OPPO hat außerdem **Bei jeder Verbindung Hi-Res anfordern (verbindet jedes Mal neu)**.
+- vivo hat außerdem **Bei jeder Verbindung auf LE Audio prüfen**.
 - Änderungen gelten ab dem nächsten Streamstart. Solange eine Einstellung geändert ist, weist ein Banner darauf hin, und **Alle ausschalten** setzt sie zurück.
 - Ohne Entwicklermodus werden diese Einstellungen nicht verwendet.
 
