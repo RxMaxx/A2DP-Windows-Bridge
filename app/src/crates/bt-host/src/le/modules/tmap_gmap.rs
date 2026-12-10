@@ -34,10 +34,11 @@
 //!   which plan_stream takes only as a whole ([`DuplexSinks`]; not with
 //!   another rate chosen for the microphone).
 //!   With low latency off, the same is offered to one stereo headset with
-//!   a Qualcomm controller that lists Game ([`stereo_headset_game`],
-//!   issue #799): with the sinks at the microphone's preset and the
-//!   Conversational context, those headsets play the left channel only.
-//!   Developer mode can offer it to any controller
+//!   a Qualcomm or Airoha controller that lists Game
+//!   ([`stereo_headset_game`], issue #799): with the sinks at the
+//!   microphone's preset and the Conversational context, those headsets
+//!   play the left channel only. Developer mode can offer it to any
+//!   controller
 //!   ([`set_mic_game_any_chip`]).
 //!   A conversational request (the headset microphone) of a low-latency
 //!   group whose UGTs all have the Source feature puts the "_gs" presets
@@ -250,9 +251,16 @@ fn game_duplex_sinks(sinks: &[u16]) -> Option<DuplexSinks> {
 
 /// Company ID of Qualcomm (Read Remote Version)
 const COMPANY_ID_QUALCOMM: u16 = 0x001D;
+/// Company ID of Airoha (Read Remote Version)
+const COMPANY_ID_AIROHA: u16 = 0x0094;
 
-/// [`stereo_headset_game`] for any controller, not only Qualcomm's: set by
-/// the core from developer mode
+/// The controllers [`stereo_headset_game`] is for without developer mode:
+/// their single-device headsets played stereo this way on hardware, and
+/// only the left channel with the Conversational context (issue #799)
+const MIC_GAME_COMPANIES: [u16; 2] = [COMPANY_ID_QUALCOMM, COMPANY_ID_AIROHA];
+
+/// [`stereo_headset_game`] for any controller, not only those of
+/// [`MIC_GAME_COMPANIES`]: set by the core from developer mode
 static MIC_GAME_ANY_CHIP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Lets the next LE Audio streams offer the Game context next to the
@@ -277,9 +285,10 @@ struct SinkFacts {
 
 /// Without low latency, the microphone on: the Game context for the sinks
 /// next to the 16 kHz microphone ([`game_duplex_sinks`]) for a group of one
-/// device that plays both channels, lists Game and has a Qualcomm
-/// controller (or any, `any_chip`). Those headsets play only the left
-/// channel of a Conversational 2-channel ASE (issue #799). Err: why not.
+/// device that plays both channels, lists Game and has a Qualcomm or
+/// Airoha controller (or any, `any_chip`). Those headsets play only the
+/// left channel of a Conversational 2-channel ASE (issue #799). Err: why
+/// not.
 fn stereo_headset_game(devices: &[SinkFacts], any_chip: bool) -> Result<DuplexSinks, String> {
     let [d] = devices else {
         return Err(format!("{} devices", devices.len()));
@@ -288,9 +297,9 @@ fn stereo_headset_game(devices: &[SinkFacts], any_chip: bool) -> Result<DuplexSi
     if !d.has_sink_ase || d.sink_locations & both != both {
         return Err("not one device playing both channels".into());
     }
-    if !any_chip && d.company != Some(COMPANY_ID_QUALCOMM) {
+    if !any_chip && !d.company.is_some_and(|c| MIC_GAME_COMPANIES.contains(&c)) {
         return Err(match d.company {
-            Some(c) => format!("its controller is not Qualcomm's (company 0x{c:04X})"),
+            Some(c) => format!("its controller is neither Qualcomm's nor Airoha's (company 0x{c:04X})"),
             None => "its controller is unknown".into(),
         });
     }
@@ -559,9 +568,14 @@ fn mic_game(host: &BtHost, devices: &[LeDeviceId], request: &mut LeStreamRequest
     let any_chip = mic_game_any_chip();
     match stereo_headset_game(&facts, any_chip) {
         Ok(duplex) => {
+            // (one device, or stereo_headset_game had refused)
+            let listed = facts.first().and_then(|d| d.company).filter(|c| MIC_GAME_COMPANIES.contains(c));
+            let chip = match listed.and_then(crate::chips::company_name) {
+                Some(name) => format!(", {name} controller"),
+                None => " (any controller, developer mode)".into(),
+            };
             tracing::info!(
-                "LE Audio: one stereo headset with Game available{}: {} first next to the {} Hz microphone",
-                if any_chip { " (any controller, developer mode)" } else { ", Qualcomm controller" },
+                "LE Audio: one stereo headset with Game available{chip}: {} first next to the {} Hz microphone",
                 GAME_DUPLEX_PRESET_ORDER.join(", "),
                 GAME_DUPLEX_SOURCE_HZ
             );
@@ -808,7 +822,7 @@ mod tests {
     }
 
     #[test]
-    fn stereo_qualcomm_headset_gets_game_next_to_the_microphone() {
+    fn stereo_qualcomm_or_airoha_headset_gets_game_next_to_the_microphone() {
         let headset = SinkFacts {
             has_sink_ase: true,
             sink_locations: LOCATION_FRONT_LEFT | LOCATION_FRONT_RIGHT,
@@ -817,13 +831,17 @@ mod tests {
         };
         let duplex = stereo_headset_game(&[headset], false).unwrap();
         assert_eq!(Some(duplex), game_duplex_sinks(&[CONTEXT_GAME]));
+        // (WH-CH530, issue #799)
+        let airoha = SinkFacts { company: Some(COMPANY_ID_AIROHA), ..headset };
+        assert_eq!(stereo_headset_game(&[airoha], false), stereo_headset_game(&[headset], false));
+        assert_eq!(crate::chips::company_name(COMPANY_ID_AIROHA), Some("Airoha"));
         // Another controller: only from developer mode
-        let airoha = SinkFacts { company: Some(0x0094), ..headset };
+        let realtek = SinkFacts { company: Some(0x005D), ..headset };
         assert_eq!(
-            stereo_headset_game(&[airoha], false).unwrap_err(),
-            "its controller is not Qualcomm's (company 0x0094)"
+            stereo_headset_game(&[realtek], false).unwrap_err(),
+            "its controller is neither Qualcomm's nor Airoha's (company 0x005D)"
         );
-        assert!(stereo_headset_game(&[airoha], true).is_ok());
+        assert!(stereo_headset_game(&[realtek], true).is_ok());
         let unknown = SinkFacts { company: None, ..headset };
         assert_eq!(stereo_headset_game(&[unknown], false).unwrap_err(), "its controller is unknown");
         assert!(stereo_headset_game(&[unknown], true).is_ok());

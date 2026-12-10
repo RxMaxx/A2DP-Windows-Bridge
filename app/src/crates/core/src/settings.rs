@@ -465,7 +465,8 @@ pub struct DevDebug {
     /// (Conversational), as a whole or the usual way (issue #743)
     pub le_game_context: bool,
     /// Without low latency, the Game context next to the microphone for one
-    /// stereo headset of any controller, not only Qualcomm's (issue #799)
+    /// stereo headset of any controller, not only Qualcomm's and Airoha's
+    /// (issue #799)
     pub le_mic_game_any_chip: bool,
     /// A stream with the microphone that failed is retried without it on
     /// the same link instead of a new one

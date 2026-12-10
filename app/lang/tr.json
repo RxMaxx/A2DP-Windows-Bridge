@@ -644,7 +644,7 @@
   "ui.dev.le_game_context": "Mikrofonla oyun sesi",
   "ui.dev.le_game_context_hint": "Mikrofon açıkken medya ön ayarını oyun sesi olarak çalar. Kulaklık reddederse olağan yapılandırma geçerli olur.",
   "ui.dev.le_mic_game_any_chip": "Tüm yongalarda mikrofonla oyun sesi",
-  "ui.dev.le_mic_game_any_chip_hint": "Mikrofon açıkken Qualcomm kulaklıklar iki kanalı da oyun sesi olarak çalar. Oyun sesini diğer yongalarda da dener.",
+  "ui.dev.le_mic_game_any_chip_hint": "Mikrofon açıkken Qualcomm ve Airoha kulaklıklar iki kanalı da oyun sesi olarak çalar. Oyun sesini diğer yongalarda da dener.",
   "ui.dev.le_game_mode": "Oyun modu (üretici kodeği, deneysel)",
   "ui.dev.le_game_mode_hint": "Oyun kodeğini destekleyen kulaklıklara kendi ön ayarı olarak sunar. Seste bozulmalar olabilir.",
   "ui.dev.le_game_ft": "Oyun modu: kare başına deneme",
