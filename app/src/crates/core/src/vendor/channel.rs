@@ -70,6 +70,11 @@ impl<'a> Channel<'a> {
         sent
     }
 
+    /// The channel closed, or a send failed
+    pub(super) fn closed(&self) -> bool {
+        self.closed
+    }
+
     pub(super) fn receive(&mut self, deadline: Instant) -> Received {
         let left = deadline.saturating_duration_since(Instant::now());
         match self.events.recv_timeout(left) {

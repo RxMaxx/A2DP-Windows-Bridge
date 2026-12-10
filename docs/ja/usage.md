@@ -805,6 +805,7 @@ LE Audio は **実験的** な機能です。確認したのは 1 つのアダ�
 
 - **Bluetooth 5.2 以降でアイソクロナスチャネル（ISO）に対応した** USB Bluetooth アダプター（WinUSB を割り当てます）。ISO に対応していないアダプターでは、「adapter does not support LE Audio (no ISO buffers)」と表示されます。
 - LE Audio に対応したヘッドホンやイヤホン。機種によっては、先に専用アプリで LE Audio をオンにする必要があります。
+- vivo のイヤホン: BlueCaster は LE Audio を探すため、一度だけゲームモードをオンにします。LE Audio が見つからなければ、ゲームモードを元の設定に戻します。
 
 使い方:
 

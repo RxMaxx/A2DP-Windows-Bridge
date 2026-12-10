@@ -492,6 +492,10 @@ pub struct KnownCodecs {
     /// record is cleared (issue #237)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hi_res_asked: bool,
+    /// Looked at once whether vivo's game mode brings LE Audio, or found not
+    /// to be vivo earbuds: not again until this record is cleared (issue #814)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub le_audio_asked: bool,
     /// The vendor of its Device ID record ([`vendor::Vendor::id`]), when
     /// one of [`vendor::VENDORS`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -554,6 +558,7 @@ impl KnownCodecs {
             sbc: remote.sbc_caps.as_ref().map(sbc_device_caps),
             caps: codec_device_caps(remote),
             hi_res_asked: false,
+            le_audio_asked: false,
             vendor: None,
             assumed: Vec::new(),
         }
@@ -1472,6 +1477,11 @@ impl Records {
         }
     }
 
+    /// Whether the records were asked for and came
+    fn known(&self) -> bool {
+        matches!(self, Records::Known(Some(_)))
+    }
+
     /// The records known now, taken (for the services thread)
     fn take_known(&mut self) -> Option<Vec<SdpRecord>> {
         match std::mem::replace(self, Records::NotAsked) {
@@ -2290,6 +2300,44 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 }
             } else {
                 tracing::info!("OPPO: Hi-Res changed nothing, it stays on as it was");
+            }
+        }
+    }
+    // vivo earbuds that advertise no LE Audio: game mode turned on, then
+    // looked whether LE Audio shows (issue #814). Only with an adapter that
+    // can stream LE Audio, and once per device: kept with its record, also
+    // for a device found not to be vivo's (its SDP records, asked before the
+    // stream for this, are not waited for again).
+    let vivo_again = vendor::option(vendor::VIVO, vendor::VIVO_EVERY_CONNECTION);
+    let vivo_candidate = host.le_ready()
+        && host.le_iso_buffers().1 > 0
+        && remote.audio_sinks_in_use == 0
+        && (vivo_again || !inner.le_audio_asked(&addr))
+        && !stopped();
+    if vivo_candidate && !vendor_made(&host, &req, &mut records, vendor::VIVO) {
+        if records.known() {
+            inner.set_le_audio_asked(&addr);
+        }
+    } else if vivo_candidate {
+        other_vendor = true;
+        inner.notify(StreamState::Connecting, Msg::new("status.vivo_le_audio"));
+        // Earbuds that do not answer are not asked again either
+        inner.set_le_audio_asked(&addr);
+        if let Some(looked) = vendor::vivo::look_for_le_audio(&host, req.device) {
+            // Game mode set back off on the new connection, when the earbuds
+            // ended the link before that: one more connection when they end
+            // it for that write too
+            let mut reconnect = looked.link_closed;
+            let mut set_back = looked.set_back;
+            while reconnect && !stopped() {
+                tracing::info!("vivo: connecting again");
+                remote = match connect_again() {
+                    Ok(caps) => caps,
+                    Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
+                    Err(f) => return inner.notify(StreamState::Error, rom_or(&host, connect_error(Some(f)))),
+                };
+                reconnect =
+                    std::mem::take(&mut set_back) && vendor::vivo::set_game_off(&host, req.device).unwrap_or(false);
             }
         }
     }

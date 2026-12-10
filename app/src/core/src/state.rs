@@ -8299,6 +8299,7 @@ mod tests {
                     ..Default::default()
                 }],
                 hi_res_asked: false,
+                le_audio_asked: false,
                 vendor: None,
                 assumed: Vec::new(),
             },

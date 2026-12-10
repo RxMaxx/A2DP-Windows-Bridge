@@ -805,6 +805,7 @@ LE Audio 是**实验性功能**。它只在一个适配器（MediaTek MT7925，�
 
 - 一个 USB 蓝牙适配器，需为**支持等时通道（ISO）的蓝牙 5.2 或更高版本**，并已分配 WinUSB。不支持 ISO 的适配器会显示“adapter does not support LE Audio (no ISO buffers)”。
 - 支持 LE Audio 的耳机或耳塞。有些型号需要先在其专用应用中开启 LE Audio。
+- vivo 耳机：BlueCaster 会开启一次游戏模式来查找 LE Audio。如果没有出现 LE Audio，BlueCaster 会将游戏模式恢复为之前的设置。
 
 使用方法：
 

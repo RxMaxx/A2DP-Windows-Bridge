@@ -70,13 +70,14 @@ Todas essas opções vêm desativadas por padrão e entram em vigor quando a pr�
 
 ### Fabricantes {#developer-vendors}
 
-Em Fabricantes, você define se o BlueCaster usa os protocolos próprios dos fones: Huawei para LDAC, OPPO para Hi-Res e AirPods para bateria e controle de ruído (consulte [Codecs](usage#codecs)).
+Em Fabricantes, você define se o BlueCaster usa os protocolos próprios dos fones: Huawei para LDAC, OPPO para Hi-Res, vivo para LE Audio e AirPods para bateria e controle de ruído (consulte [Codecs](usage#codecs)).
 
 - Cada fabricante tem **Protocolo do fabricante**:
   - **Automático** (o padrão): fones que se identificam como desse fabricante, seja qual for o nome deles
   - **Sempre**: qualquer dispositivo
   - **Nunca**
 - A OPPO também tem **Solicitar Hi-Res a cada conexão (reconecta a cada vez)**.
+- A vivo também tem **Verificar LE Audio a cada conexão**.
 - As alterações entram em vigor quando a próxima transmissão começa. Enquanto alguma configuração estiver alterada, a tela mostra um aviso, e **Desativar tudo** redefine todas.
 - Essas configurações não são usadas enquanto o modo de desenvolvedor estiver desativado.
 

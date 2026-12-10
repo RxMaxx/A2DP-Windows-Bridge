@@ -70,13 +70,14 @@ nav_order: 2.3
 
 ### 廠商 {#developer-vendors}
 
-「廠商」設定 BlueCaster 是否使用耳機廠商自有的協定：華為用於 LDAC，OPPO 用於 Hi-Res，AirPods 用於電池和噪音控制（請參閱 [編解碼器](usage#codecs)）。
+「廠商」設定 BlueCaster 是否使用耳機廠商自有的協定：華為用於 LDAC，OPPO 用於 Hi-Res，vivo 用於 LE Audio，AirPods 用於電池和噪音控制（請參閱 [編解碼器](usage#codecs)）。
 
 - 每家廠商各有 **廠商協定**：
   - **自動**（預設）：回報製造商為該廠商的耳機，與名稱無關
   - **一律**：任何裝置
   - **不使用**
 - OPPO 另有 **每次連線都要求 Hi-Res（每次重新連線）**。
+- vivo 另有 **每次連線都檢查 LE Audio**。
 - 變更會在下次開始串流時生效。只要有任何一項變更，就會顯示橫幅提示，**全部關閉** 可將它們全部還原。
 - 開發人員模式關閉時不會使用這些設定。
 
