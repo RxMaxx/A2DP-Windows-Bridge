@@ -114,6 +114,8 @@ pub struct TrayView {
     pub noise_modes: Vec<ipc::NoiseMode>,
     /// The one in force, None while unknown
     pub noise: Option<ipc::NoiseMode>,
+    /// The streaming device's battery level: the icon shows it (#807)
+    pub battery: Option<u8>,
 }
 
 /// Both modes: a session's fallback to the device's other mode
@@ -3060,6 +3062,7 @@ impl CoreState {
             language: lang,
             noise_modes: buds.map(|b| b.noise_modes.clone()).unwrap_or_default(),
             noise: buds.and_then(|b| b.noise),
+            battery: s.stream.battery.filter(|_| streaming),
         });
     }
 
