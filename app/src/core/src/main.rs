@@ -271,9 +271,12 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool) -> String {
     let flow = hub.flow();
     let lines = hub.recent();
     let log: Vec<_> = lines.iter().map(logging::entry).collect();
+    // The driver packages: a read that has not finished in a few seconds
+    // (the first after Windows started) leaves them out
+    let packages = bt_host::driver_package::this_pc_within(std::time::Duration::from_secs(5));
     let adapters: Vec<String> = bluecaster_core::adapter::adapters(false, state.service.settings().adapter_filter_on())
         .iter()
-        .map(diag::adapter_line)
+        .map(|a| diag::adapter_line(a, packages.as_deref()))
         .collect();
     let settings = state.service.settings();
     let profile = s

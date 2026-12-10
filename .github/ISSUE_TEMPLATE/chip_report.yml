@@ -52,6 +52,12 @@ body:
       placeholder: e.g. Windows build 26200 (24H2)
 
   - type: textarea
+    id: driver
+    attributes:
+      label: Drivers
+      description: The adapter's driver and any vendor driver packages installed. **Report on GitHub** fills this in automatically.
+
+  - type: textarea
     id: probe
     attributes:
       label: Probe report
@@ -63,4 +69,4 @@ body:
     id: notes
     attributes:
       label: What happens
-      description: "If it fails: the error message or what goes wrong. If it works: the headphones and codec you used. Also helpful: the vendor's driver version (Device Manager) and whether Windows' own Bluetooth works with it."
+      description: "If something fails: the error message or what went wrong. If everything works: the headphones and codec you used. Also helpful: whether the adapter works with Windows' built-in Bluetooth."

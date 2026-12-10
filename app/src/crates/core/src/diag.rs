@@ -1338,8 +1338,14 @@ pub fn driver_name(kind: win_sys::driver::DriverKind, service: &str) -> String {
     }
 }
 
-/// One adapter for the diagnostics: name, VID:PID, driver
-pub fn adapter_line(a: &crate::adapter::Adapter) -> String {
+/// One adapter for the diagnostics: name, VID:PID, driver; then, after
+/// "; ", what tells its chip when no table knows it: the driver's INF,
+/// version and provider (not WinUSB's), its filter drivers, and the
+/// vendors' driver packages on this PC that name its USB ID with the files
+/// they install for it (`packages`: bt_host::driver_package, None when not
+/// read)
+pub fn adapter_line(a: &crate::adapter::Adapter, packages: Option<&bt_host::driver_package::Index>) -> String {
+    use win_sys::driver::DriverKind;
     let d = &a.device;
     let mut s =
         format!("{} [{:04X}:{:04X}], {}", a.display_name, d.vid, d.pid, driver_name(d.driver_kind, &d.driver.service));
@@ -1348,6 +1354,33 @@ pub fn adapter_line(a: &crate::adapter::Adapter) -> String {
     }
     if let Some(Err(e)) = &d.probe {
         let _ = write!(s, ", {e}");
+    }
+    let info = &d.driver;
+    if d.driver_kind != DriverKind::WinUsb && !info.inf_name.is_empty() {
+        // The INF's file name only (Windows may give a path)
+        let inf = info.inf_name.rsplit(['\\', '/']).next().unwrap_or_default();
+        let _ = write!(s, "; driver {inf}");
+        if let Some(original) = packages.and_then(|p| p.original_name(inf)) {
+            let _ = write!(s, " ({original})");
+        }
+        for part in [&info.version, &info.provider].into_iter().filter(|p| !p.is_empty()) {
+            let _ = write!(s, " {part}");
+        }
+    }
+    let filters = info.filters_text();
+    if !filters.is_empty() {
+        let _ = write!(s, "; {filters}");
+    }
+    if let Some(found) = &a.from_driver {
+        let _ = write!(s, "; chip from {}", found.package.inf);
+    }
+    let vendor_packages = packages
+        .map(|p| p.packages(d.vid, d.pid))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| !p.provider.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("Microsoft")));
+    for p in vendor_packages.take(2) {
+        let _ = write!(s, "; vendor package {}", p.summary(6));
     }
     s
 }
@@ -1741,6 +1774,64 @@ pub fn diag_text(d: &DiagInput<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_adapter_line_tells_its_driver_and_filters() {
+        use win_sys::driver::{DriverInfo, DriverKind};
+        let device = win_sys::usb_adapters::UsbDevice {
+            instance_id: r"USB\VID_1234&PID_0001\00E04C000001".into(),
+            device_path: String::new(),
+            vid: 0x1234,
+            pid: 0x0001,
+            name: String::new(),
+            bus_reported_name: None,
+            manufacturer: String::new(),
+            hardware_ids: Vec::new(),
+            compatible_ids: Vec::new(),
+            usb_class: None,
+            function_classes: Vec::new(),
+            driver: DriverInfo {
+                service: "BTHUSB".into(),
+                inf_name: "oem12.inf".into(),
+                version: "1.9.1051.3009".into(),
+                provider: "OEM Corp.".into(),
+                lower_filters: vec!["RtkBtFilter".into()],
+                ..Default::default()
+            },
+            driver_kind: DriverKind::Bluetooth,
+            problem_code: None,
+            probe: None,
+        };
+        let mut a = crate::adapter::Adapter {
+            device,
+            realtek_pid: None,
+            vendor: bt_host::chips::ChipVendor::Unknown,
+            display_name: "0x1234:0x0001".into(),
+            from_driver: None,
+        };
+        assert_eq!(
+            adapter_line(&a, None),
+            "0x1234:0x0001 [1234:0001], original driver (BTHUSB); driver oem12.inf 1.9.1051.3009 OEM Corp.; \
+             lower filters RtkBtFilter"
+        );
+        // On WinUSB: WinUSB's INF is not told, filters still are; never
+        // the instance ID (its serial)
+        a.device.driver_kind = DriverKind::WinUsb;
+        let line = adapter_line(&a, None);
+        assert_eq!(line, "0x1234:0x0001 [1234:0001], WinUSB driver; lower filters RtkBtFilter");
+        assert!(!line.contains("00E04C"));
+    }
+
+    /// The adapter lines of this PC's adapters, with its driver packages.
+    /// `cargo test -p bluecaster-core this_pcs_adapter_lines -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads this PC's adapters and driver store"]
+    fn this_pcs_adapter_lines() {
+        let packages = bt_host::driver_package::this_pc();
+        for a in crate::adapter::adapters(false, true) {
+            println!("{}", adapter_line(&a, packages.as_deref()));
+        }
+    }
 
     const SVC: &str = "bluecaster_core::service";
     const APP: &str = "bt_host::app";

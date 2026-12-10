@@ -152,6 +152,28 @@ pub fn chip(vid: u16, pid: u16) -> Option<(&'static str, &'static str)> {
     CHIPS.iter().find(|c| (c.0, c.1) == (vid, pid)).map(|c| (c.2.name, c.2.file))
 }
 
+/// [`chip`], else the chip this PC's driver package for the USB ID names
+/// by its firmware file (crate::driver_package, as far as read: this never
+/// waits for the driver store), for an ID no table of BlueCaster knows
+pub fn adapter_chip(vid: u16, pid: u16) -> Option<(&'static str, &'static str)> {
+    if let Some(c) = chip(vid, pid) {
+        return Some(c);
+    }
+    // A table hit always wins: BTstack's Realtek table, the OEM table, or
+    // another vendor's ID
+    use crate::chips::{self, ChipVendor};
+    if chips::resolve_realtek_pid(vid, pid, crate::realtek_usb_firmware()).is_some()
+        || !matches!(chips::vendor_for_usb(vid, pid, None), ChipVendor::Unknown | ChipVendor::Realtek)
+    {
+        return None;
+    }
+    let index = crate::driver_package::this_pc_if_ready()?;
+    match crate::driver_package::identify_usb(&index, vid, pid)?.realtek? {
+        crate::driver_package::RealtekChip::Driver(name) => driver_chip(name).map(|c| (c.name, c.file)),
+        crate::driver_package::RealtekChip::Family(_) => None,
+    }
+}
+
 fn driver_chip(name: &str) -> Option<&'static DriverChip> {
     CHIPS.iter().map(|c| c.2).find(|c| c.name == name)
 }
@@ -736,6 +758,14 @@ pub fn from_windows_driver(name: &str) -> Option<Vec<u8>> {
 const RTL8761B_DRIVER_FILE: &str = "rtl8761b_mp_chip_bt40_fw_asic_rom_patch_new.dat";
 /// The project ID the RTL8761B's patch carries
 const RTL8761B_PROJECT: u8 = 14;
+/// The RTL8761B family's PID in chips::REALTEK_CHIPS (rtl8761bu_fw)
+pub const RTL8761B_FAMILY_PID: u16 = 0x8771;
+
+/// A file name (lower case) is the RTL8761B's firmware of Realtek's driver,
+/// under one of its installed names
+pub fn rtl8761b_driver_file(name: &str) -> bool {
+    installed_names(RTL8761B_DRIVER_FILE).iter().any(|n| n == name)
+}
 const EPATCH_MAGIC: &[u8; 8] = b"Realtech";
 /// The last 4 bytes of a patch file
 const EPATCH_EXTENSION: [u8; 4] = [0x51, 0x04, 0xFD, 0x77];
@@ -794,7 +824,9 @@ pub fn driver_firmware(fw_stem: &str) -> Option<PathBuf> {
 pub fn own_driver_firmware(fw_stem: &str, vid: u16, pid: u16) -> Option<PathBuf> {
     let (name, project) = driver_firmware_name(fw_stem)?;
     let windows = std::env::var_os("SystemRoot").map(PathBuf::from)?;
-    let found = own_package_patch(&windows, name, project, vid, pid);
+    // Only the INFs of the packages that hold the file are read
+    let packages = crate::driver_package::Index::of_folders(&holding(&windows, name)).packages(vid, pid);
+    let found = own_package_patch(&packages, name, project);
     match &found {
         Some(p) => tracing::info!(
             "realtek: {} of the adapter's own driver package ({}), for {vid:04X}:{pid:04X}",
@@ -806,19 +838,29 @@ pub fn own_driver_firmware(fw_stem: &str, vid: u16, pid: u16) -> Option<PathBuf>
     found
 }
 
-/// The patch for `project` under one of `name`'s installed names in the
-/// driver-store packages of `windows` whose INF lists `vid`:`pid`, the
-/// newest file if several
-fn own_package_patch(windows: &Path, name: &str, project: u8, vid: u16, pid: u16) -> Option<PathBuf> {
-    let id = format!("VID_{vid:04X}&PID_{pid:04X}");
+/// The driver-store package folders of `windows` that hold `name` under
+/// one of its installed names
+fn holding(windows: &Path, name: &str) -> Vec<PathBuf> {
     let store = windows.join("System32").join("DriverStore").join("FileRepository");
     let names = installed_names(name);
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(store)
+        .map(|entries| {
+            entries.flatten().map(|e| e.path()).filter(|d| names.iter().any(|n| d.join(n).is_file())).collect()
+        })
+        .unwrap_or_default();
+    folders.sort();
+    folders
+}
+
+/// The patch for `project` under one of `name`'s installed names in the
+/// driver-store folders of `packages` (those whose INF lists the adapter's
+/// USB ID: crate::driver_package), the newest file if several
+fn own_package_patch(packages: &[crate::driver_package::Package], name: &str, project: u8) -> Option<PathBuf> {
+    let names = installed_names(name);
     let mut found: Vec<PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(store).ok()?.flatten() {
-        let dir = entry.path();
-        // The package's INF is read only when it holds one of the names
+    for dir in packages.iter().filter_map(|p| p.folder()) {
         let held: Vec<PathBuf> = names.iter().map(|n| dir.join(n)).filter(|p| p.is_file()).collect();
-        if held.is_empty() || !inf_lists(&dir, &id) {
+        if held.is_empty() {
             continue;
         }
         for path in held {
@@ -835,27 +877,6 @@ fn own_package_patch(windows: &Path, name: &str, project: u8, vid: u16, pid: u16
     }
     let modified = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     found.into_iter().max_by_key(modified)
-}
-
-/// Whether an INF of the package folder `dir` lists the hardware ID part
-/// `id` ("VID_37AD&PID_0600"); INFs come in ANSI or UTF-16
-fn inf_lists(dir: &Path, id: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else { return false };
-    entries.flatten().any(|e| {
-        let path = e.path();
-        path.extension().is_some_and(|x| x.eq_ignore_ascii_case("inf"))
-            && std::fs::read(&path).is_ok_and(|bytes| inf_text(&bytes).to_ascii_uppercase().contains(id))
-    })
-}
-
-fn inf_text(bytes: &[u8]) -> String {
-    match bytes.strip_prefix(&[0xFF, 0xFE]) {
-        Some(utf16) => {
-            let units: Vec<u16> = utf16.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-            String::from_utf16_lossy(&units)
-        }
-        None => String::from_utf8_lossy(bytes).into_owned(),
-    }
 }
 
 /// Of `found` (newest first), the patch for `project` with the highest
@@ -973,10 +994,11 @@ mod tests {
             epatch_v2(RTL8761B_PROJECT),
         );
         let mut utf16 = vec![0xFF, 0xFE];
-        utf16.extend("%Dev% = RtkFilter, usb\\vid_2357&pid_0604\r\n".encode_utf16().flat_map(u16::to_le_bytes));
+        utf16.extend("[M]\r\n%Dev% = RtkFilter, usb\\vid_2357&pid_0604\r\n".encode_utf16().flat_map(u16::to_le_bytes));
         let generic = package("rtkfilter.inf_amd64_2", &utf16, RTL8761B_DRIVER_FILE, epatch(RTL8761B_PROJECT));
-        package("other.inf_amd64_3", b"USB\\VID_0BDA&PID_8771", stem, epatch(20));
-        let own = |vid, pid| own_package_patch(&windows, RTL8761B_DRIVER_FILE, RTL8761B_PROJECT, vid, pid);
+        package("other.inf_amd64_3", b"[M]\r\nX = I, USB\\VID_0BDA&PID_8771", stem, epatch(20));
+        let index = crate::driver_package::Index::of_folders(&holding(&windows, RTL8761B_DRIVER_FILE));
+        let own = |vid, pid| own_package_patch(&index.packages(vid, pid), RTL8761B_DRIVER_FILE, RTL8761B_PROJECT);
         let (ub600, ub500, other, none) = (own(0x37AD, 0x0600), own(0x2357, 0x0604), own(0x0BDA, 0x8771), own(1, 2));
         let _ = std::fs::remove_dir_all(&windows);
         assert_eq!(ub600, Some(tplink));
