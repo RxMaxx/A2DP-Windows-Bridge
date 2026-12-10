@@ -272,7 +272,9 @@ pub fn dual_picker(snap: &Snapshot, entry: &AudioEntry) -> Option<DualPicker> {
     let picker = codec_picker(snap, &classic);
     let classic_choices: Vec<String> =
         if modes.classic_off { Vec::new() } else { picker.choices.into_iter().filter(|c| !off.contains(c)).collect() };
-    let le_choices: Vec<String> = if modes.le_off {
+    // An adapter known to have no LE Audio: the device connects over
+    // classic whatever is chosen, so LE Audio is no choice
+    let le_choices: Vec<String> = if modes.le_off || snap.adapter.le_audio == Some(false) {
         Vec::new()
     } else {
         LE_CHOICES.iter().filter(|c| !off.iter().any(|o| o == *c)).map(|c| c.to_string()).collect()
