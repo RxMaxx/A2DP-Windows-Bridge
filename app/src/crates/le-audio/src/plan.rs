@@ -89,6 +89,12 @@ pub struct StreamRequest {
     /// A stream planned with [`StreamRequest::duplex_sinks`] failed on
     /// these devices: they are left out, whoever sets them
     pub duplex_refused: bool,
+    /// A stream with a device's two channels over two CIS failed: a device
+    /// with a 2-channel ASE gets the first preset whose two channels fit
+    /// one ISO packet, rather than one ASE per channel (two CIS to a
+    /// WH-CH530 failed with 0x3E on a Realtek adapter, PR #809). Without
+    /// such a preset the plan is the same as without this.
+    pub one_cis_per_device: bool,
 }
 
 impl StreamRequest {
@@ -142,6 +148,7 @@ impl Default for StreamRequest {
             sinks_follow_microphone: true,
             duplex_sinks: None,
             duplex_refused: false,
+            one_cis_per_device: false,
         }
     }
 }
@@ -347,6 +354,11 @@ impl StreamPlan {
         self.cis.iter().filter(|c| c.has_sink())
     }
 
+    /// A device gets its channels over more than one CIS
+    pub fn splits_a_device(&self) -> bool {
+        self.sink_cis().any(|a| self.sink_cis().any(|b| b.device_id == a.device_id && b.cis_id != a.cis_id))
+    }
+
     /// The CIS with a source direction, in plan order
     pub fn source_cis(&self) -> impl Iterator<Item = &CisPlan> {
         self.cis.iter().filter(|c| c.source_ase.is_some())
@@ -447,6 +459,22 @@ pub struct IsoLimits {
 /// plan_stream). Err with the reason (for the log / error text) when no
 /// common configuration exists.
 pub fn plan_stream(
+    devices: &[PlanDevice],
+    request: &StreamRequest,
+    presets: &PresetTable,
+    iso: IsoLimits,
+) -> Result<StreamPlan, String> {
+    if request.one_cis_per_device {
+        match plan_duplex(devices, request, presets, iso) {
+            Ok(p) => return Ok(p),
+            Err(why) => tracing::info!("LE Audio plan: not with one CIS per device ({why}): the usual plan"),
+        }
+    }
+    plan_duplex(devices, &StreamRequest { one_cis_per_device: false, ..request.clone() }, presets, iso)
+}
+
+/// [`plan_stream`] with [`StreamRequest::one_cis_per_device`] as given
+fn plan_duplex(
     devices: &[PlanDevice],
     request: &StreamRequest,
     presets: &PresetTable,
@@ -594,6 +622,10 @@ fn plan_request(
                 let two = two_ok && fits(2 * p.octets as u32);
                 let split = one && one_fits && ids.len() >= 2;
                 too_long |= two_ok && !two;
+                // Its 2-channel ASE or nothing: a preset that fits follows
+                if request.one_cis_per_device && two_ok && !two {
+                    return None;
+                }
                 if two && (request.prefer_two_channel_ase || !split) {
                     add(&mut cis, ids[0], &[LOCATION_FRONT_LEFT, LOCATION_FRONT_RIGHT]);
                 } else if split {
@@ -1642,6 +1674,36 @@ mod tests {
             }),
             ..conversational()
         }
+    }
+
+    #[test]
+    fn one_cis_per_device_takes_the_first_preset_that_fits() {
+        // A 251-byte ISO buffer: 2 x 155 octets do not fit one packet
+        let iso = IsoLimits { packet_length: 251, packet_count: 8 };
+        let headset = sink(1, FL | FR, 2, 0x03);
+        let p = plan(std::slice::from_ref(&headset), &StreamRequest::default(), iso).unwrap();
+        assert_eq!((p.preset.name.as_str(), p.cis.len()), ("48_6_2", 2));
+        assert!(p.splits_a_device());
+        // After that failed: 48_4_2, 2 x 120 octets over one CIS
+        let one = StreamRequest { one_cis_per_device: true, ..StreamRequest::default() };
+        let p = plan(std::slice::from_ref(&headset), &one, iso).unwrap();
+        assert_eq!((p.preset.name.as_str(), p.cis.len()), ("48_4_2", 1));
+        assert!(!p.splits_a_device());
+        assert_eq!(layout(&p), vec![(1, 1, 0, vec![(FL, Left), (FR, Right)])]);
+        // No 2-channel ASE: one ASE per channel is all there is
+        let per_channel = sink(1, FL | FR, 2, 0x01);
+        let usual = plan(std::slice::from_ref(&per_channel), &StreamRequest::default(), iso).unwrap();
+        assert_eq!(plan(std::slice::from_ref(&per_channel), &one, iso).unwrap(), usual);
+        // No preset whose two channels fit: the usual plan
+        let small = IsoLimits { packet_length: 60, packet_count: 8 };
+        let usual = plan(std::slice::from_ref(&headset), &StreamRequest::default(), small).unwrap();
+        assert!(usual.splits_a_device());
+        assert_eq!(plan(std::slice::from_ref(&headset), &one, small).unwrap(), usual);
+        // Earbuds (a CIS each) are not split devices
+        let buds = [sink(1, FL, 1, 0x01), sink(2, FR, 1, 0x01)];
+        let usual = plan(&buds, &StreamRequest::default(), iso).unwrap();
+        assert!(!usual.splits_a_device());
+        assert_eq!(plan(&buds, &one, iso).unwrap(), usual);
     }
 
     #[test]

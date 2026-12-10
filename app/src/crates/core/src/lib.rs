@@ -43,7 +43,8 @@ mod voice;
 pub use hid::{HidCounts, HidDevice};
 pub use le_stream::{
     BROADCAST_PRESET_HQ, BROADCAST_PRESET_MQ, BROADCAST_PRESET_SQ, LeAudioPath, LeAudioTo, LeMicPath, LeStreamDetails,
-    broadcast_config, duplex_failed_line, le_mic_target, le_silence_set, le_stats_line, manual_game_duplex, start_mic,
+    broadcast_config, duplex_failed_line, le_mic_target, le_silence_set, le_stats_line, manual_game_duplex,
+    split_failed_line, start_mic,
 };
 pub use messages::{CodecStop, CodecStopKind, Msg};
 pub use service::{LeCliOptions, OUTPUT_IS_STREAM, ScannedDevice, Service, ServiceEvent, ServiceOptions, VoiceChange};
