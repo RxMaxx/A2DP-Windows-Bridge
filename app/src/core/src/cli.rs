@@ -2522,6 +2522,15 @@ fn le_setup(
     // The Game context next to the microphone failed: the usual
     // configuration on a new link, as the app does
     let Err(e) = &r else { return r };
+    // Two CIS to one device failed: a preset that fits one, on a new link
+    if host.le_split_failed() {
+        tracing::warn!("LE Audio: {}", bluecaster_core::split_failed_line(e));
+        host.le_stop_stream();
+        host.le_disconnect_all();
+        let ids = le_connect_group(host, devices, &mut std::io::stdout()).ok_or_else(String::new)?;
+        let one = bt_host::LeStreamRequest { one_cis_per_device: true, ..request.clone() };
+        return host.le_start_stream(ids, one, &bluecaster_core::le_silence_set);
+    }
     if !host.le_duplex_failed() {
         return r;
     }
