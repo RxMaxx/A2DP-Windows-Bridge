@@ -509,6 +509,8 @@
   "ui.dev.section_media": "メディアパケット",
   "ui.dev.reset": "すべてオフ",
   "ui.dev.reset_all": "開発者モードの設定を初期化",
+  "ui.dev.search": "設定の検索",
+  "ui.dev.search_none": "一致する項目はありません",
   "ui.dev.auto_codec_settings": "コーデックの自動選択でも、各コーデックの設定を使う",
   "ui.dev.auto_codec_settings_hint": "自動選択がオンのとき、選ばれたコーデックはコーデック画面のカードの … ボタンで設定した内容で接続します。",
   "ui.dev.match_source": "サンプルレートとビット深度を PC の出力に合わせる",

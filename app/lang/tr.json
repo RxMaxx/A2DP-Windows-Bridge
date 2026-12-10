@@ -509,6 +509,8 @@
   "ui.dev.section_media": "Medya paketleri",
   "ui.dev.reset": "Tümünü kapat",
   "ui.dev.reset_all": "Geliştirici ayarlarını sıfırla",
+  "ui.dev.search": "Bir ayar bulun",
+  "ui.dev.search_none": "Sonuç yok",
   "ui.dev.auto_codec_settings": "Codec otomatik seçildiğinde o codec'in ayarlarını kullan",
   "ui.dev.auto_codec_settings_hint": "Otomatik seçim açıkken seçilen codec, Codec'ler ekranındaki kartının … düğmesiyle yapılan ayarlarla bağlanır.",
   "ui.dev.match_source": "Örnekleme hızını ve bit derinliğini bilgisayarın çıkışına uydur",

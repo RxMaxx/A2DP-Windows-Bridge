@@ -509,6 +509,8 @@
   "ui.dev.section_media": "미디어 패킷",
   "ui.dev.reset": "모두 끄기",
   "ui.dev.reset_all": "개발자 설정 초기화",
+  "ui.dev.search": "설정 찾기",
+  "ui.dev.search_none": "결과 없음",
   "ui.dev.auto_codec_settings": "코덱 자동 선택 시에도 각 코덱의 설정 사용",
   "ui.dev.auto_codec_settings_hint": "자동 선택이 켜져 있으면 선택된 코덱은 코덱 카드의 … 버튼에서 지정한 설정으로 연결됩니다.",
   "ui.dev.match_source": "샘플링 속도와 비트 심도를 PC 출력에 맞추기",
