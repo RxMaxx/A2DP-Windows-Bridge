@@ -644,7 +644,7 @@
   "ui.dev.le_game_context": "Game audio with the microphone",
   "ui.dev.le_game_context_hint": "Plays the media preset as game audio while the microphone is on. If the headphones refuse, the usual setup applies.",
   "ui.dev.le_mic_game_any_chip": "Game audio with the microphone on all chips",
-  "ui.dev.le_mic_game_any_chip_hint": "With the microphone on, Qualcomm and Airoha headphones play stereo as game audio. Also tries game audio on other chips.",
+  "ui.dev.le_mic_game_any_chip_hint": "With the microphone on, Qualcomm headphones play both channels as game audio. Also tries game audio on other chips.",
   "ui.dev.le_game_mode": "Game Mode (vendor codec, experimental)",
   "ui.dev.le_game_mode_hint": "Offers the game codec to headphones that list it, as their own preset. The sound may have artefacts.",
   "ui.dev.le_game_ft": "Game Mode: tries per frame",

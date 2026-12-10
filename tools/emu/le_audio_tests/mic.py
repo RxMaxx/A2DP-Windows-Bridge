@@ -40,7 +40,7 @@ cases tagged 'mic'. The playback direction is checked as in every case
                  (--le-mic-game-any-chip, developer mode's switch): 48 kHz
                  to it with the Game context, 16 kHz from it, as
                  mic-ll-game (issue #799; without the switch only a
-                 Qualcomm or Airoha controller gets it, mic-stereo)
+                 Qualcomm controller gets it, mic-stereo)
   mic-manual-game  LC3 manual's Game context (--le-preset 48_3_1 --le-game-mic
                  16_2_1): that preset to the headset with the Game context,
                  exactly that microphone preset from it (Conversational)

@@ -644,7 +644,7 @@
   "ui.dev.le_game_context": "Audio de juego con el micrófono",
   "ui.dev.le_game_context_hint": "Reproduce el preajuste multimedia como audio de juego mientras el micrófono está activo. Si los auriculares lo rechazan, se aplica la configuración habitual.",
   "ui.dev.le_mic_game_any_chip": "Audio de juego con el micrófono en todos los chips",
-  "ui.dev.le_mic_game_any_chip_hint": "Con el micrófono activo, los auriculares Qualcomm y Airoha reproducen ambos canales como audio de juego. Prueba el audio de juego también con otros chips.",
+  "ui.dev.le_mic_game_any_chip_hint": "Con el micrófono activo, los auriculares Qualcomm reproducen ambos canales como audio de juego. Prueba el audio de juego también con otros chips.",
   "ui.dev.le_game_mode": "Modo juego (códec del fabricante, experimental)",
   "ui.dev.le_game_mode_hint": "Ofrece el códec de juego a los auriculares que lo indican, como su propio preajuste. El sonido puede tener artefactos.",
   "ui.dev.le_game_ft": "Modo juego: intentos por trama",

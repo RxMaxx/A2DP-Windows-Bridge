@@ -644,7 +644,7 @@
   "ui.dev.le_game_context": "Audio de jeu avec le micro",
   "ui.dev.le_game_context_hint": "Lit le préréglage multimédia en audio de jeu quand le micro est actif. Si le casque refuse, la configuration habituelle s'applique.",
   "ui.dev.le_mic_game_any_chip": "Audio de jeu avec le micro sur toutes les puces",
-  "ui.dev.le_mic_game_any_chip_hint": "Quand le micro est actif, les casques Qualcomm et Airoha lisent les deux canaux en audio de jeu. Tente aussi l'audio de jeu avec d'autres puces.",
+  "ui.dev.le_mic_game_any_chip_hint": "Quand le micro est actif, les casques Qualcomm lisent les deux canaux en audio de jeu. Tente aussi l'audio de jeu avec d'autres puces.",
   "ui.dev.le_game_mode": "Mode jeu (codec du fabricant, expérimental)",
   "ui.dev.le_game_mode_hint": "Propose le codec de jeu aux écouteurs qui l’indiquent, comme leur propre préréglage. Le son peut avoir des artefacts.",
   "ui.dev.le_game_ft": "Mode jeu : essais par trame",

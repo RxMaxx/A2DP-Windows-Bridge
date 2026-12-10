@@ -122,7 +122,7 @@ LE Audio (experimental, LC3 over LE isochronous channels):
                         16_1_1); the usual configuration when that fails
   --le-mic-game-any-chip  without low latency and with the microphone: the
                         Game context for one stereo headset of any controller,
-                        not only Qualcomm's and Airoha's
+                        not only Qualcomm's
   --le-scan [seconds]   list the LE Audio devices nearby and exit
   --le-probe [address]  list every LE advertiser nearby with its advertising
                         data; with an address, connect to it, list its GATT

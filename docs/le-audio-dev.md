@@ -926,22 +926,30 @@ A case runs `bluecaster-core.exe --cli --hci-tcp 127.0.0.1:<port> --le-audio
   refuses the combination, the usual configuration follows. Emulator case:
   `mic-manual-game` (CLI).
 - **Game context next to the microphone without low latency** (issue #799):
-  single-device Qualcomm and Airoha headsets play only the left channel
-  when the 2-channel sink ASE has the Conversational context. With low
-  latency off and the microphone on, `adjust_stream_request` asks for
-  `48_5_1, 48_3_1` with the Game context next to the 16 kHz microphone (as
-  LC3 LL does) when the group is one device with both front locations,
-  Game available, and a Qualcomm or Airoha controller (company 0x001D or
-  0x0094). The company comes from Read Remote Version on the LE link
-  (`LeDevice::remote_company`, "LE Audio: device N: remote controller
-  company ..."). A stream that fails this way
+  single-device Qualcomm headsets play only the left channel when the
+  2-channel sink ASE has the Conversational context. With low latency off
+  and the microphone on, `adjust_stream_request` asks for `48_5_1, 48_3_1`
+  with the Game context next to the 16 kHz microphone (as LC3 LL does)
+  when the group is one device with both front locations, Game available,
+  and a Qualcomm controller (company 0x001D). The company comes from Read
+  Remote Version on the LE link (`LeDevice::remote_company`, "LE Audio:
+  device N: remote controller company ..."). A stream that fails this way
   is retried the usual way (`duplex_refused`). In developer mode, the
   Developer tab's **Game audio with the microphone on all chips** drops
-  the controller condition (`bt_host::set_mic_game_any_chip`). The
-  microphone stays at 16 kHz: 24 and 32 kHz next to a 48 kHz sink ran into
-  Receiver Start Ready timeouts on other headsets (#686). With **Game audio
-  with the microphone**, a headset's own presets give 48 kHz next to a
-  32 kHz microphone if the headset accepts that (WH-CH530).
+  the Qualcomm condition (`bt_host::set_mic_game_any_chip`). The plan
+  keeps it only with both channels over one CIS (`DuplexSinks::one_cis`):
+  a headset with one channel per ASE needs two CIS next to the microphone
+  (Create CIS 0x0D on an Intel adapter) and plays both channels the usual
+  way. Airoha headsets differ, so they stay behind the switch: a WH-CH530
+  plays stereo this way, a WH-1000XM6's microphone stays silent next to
+  the Game context and works with Conversational (PR #809).
+- **Config Codec waits for every ASE's new value** (`codec_pending`): a
+  server that kept the last stream's configuration has its ASEs Codec
+  Configured from the start, with that configuration's preferred latency
+  and RTN. The first ASE's notification alone used to move on to Set CIG
+  Parameters with the other ASEs' old preferences (15 / 8 ms of a 7.5 ms
+  attempt for 10 ms frames: 0x11). A server that sends no new value goes
+  on at the step timeout.
 
 ### BAS (Battery Service client, `bas.rs`)
 

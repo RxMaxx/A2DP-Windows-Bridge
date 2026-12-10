@@ -122,6 +122,11 @@ pub struct DuplexSinks {
     pub source_rate: u32,
     /// Exact microphone preset for manual duplex, if selected.
     pub source_preset: Option<String>,
+    /// Only when every device gets its channels over one CIS (a 2-channel
+    /// sink ASE). A headset with one channel per ASE needs two CIS next to
+    /// the microphone: Create CIS failed with 0x0D on an Intel adapter
+    /// (PR #809), and it plays both channels the usual way anyway.
+    pub one_cis: bool,
 }
 
 impl Default for StreamRequest {
@@ -480,6 +485,12 @@ pub fn plan_stream(
     }
     let why = match plan_request(devices, &apart, presets, iso, true) {
         Ok(p) if p.requested_contexts != duplex.contexts => "a sink does not have their contexts available".into(),
+        Ok(p)
+            if duplex.one_cis
+                && p.sink_cis().any(|a| p.sink_cis().any(|b| b.device_id == a.device_id && b.cis_id != a.cis_id)) =>
+        {
+            "a device needs more than one CIS for its channels".into()
+        }
         Ok(p) => match &p.source {
             Some(s)
                 if s.preset.sampling_hz == duplex.source_rate
@@ -1639,6 +1650,7 @@ mod tests {
                 contexts: CONTEXT_GAME,
                 source_rate: 16000,
                 source_preset: None,
+                one_cis: false,
             }),
             ..conversational()
         }
@@ -1693,6 +1705,18 @@ mod tests {
         let p = plan(std::slice::from_ref(&device), &other, EMU_ISO).unwrap();
         assert_eq!(p, usual(&device, &other));
         assert_eq!(p.source.as_ref().unwrap().preset.sampling_hz, 32000);
+
+        // ... or asked for one CIS only, and the headset has one channel
+        // per ASE (two CIS)
+        let mut one_cis = request.clone();
+        one_cis.duplex_sinks.as_mut().unwrap().one_cis = true;
+        assert_eq!(plan(std::slice::from_ref(&device), &one_cis, EMU_ISO).unwrap().preset.name, "48_5_1");
+        let mut two_ases = device.clone();
+        two_ases.sink_pacs = emu_pacs(0x01);
+        two_ases.sink_pacs[0].caps.frame_durations |= FD_BIT_7500US;
+        let p = plan(std::slice::from_ref(&two_ases), &request, EMU_ISO).unwrap();
+        assert_eq!((p.preset.name.as_str(), p.sink_cis().count()), ("48_5_1", 2));
+        assert_eq!(plan(std::slice::from_ref(&two_ases), &one_cis, EMU_ISO).unwrap(), usual(&two_ases, &one_cis));
 
         // ... or a stream with the duplex presets failed before
         let refused = StreamRequest { duplex_refused: true, ..request.clone() };

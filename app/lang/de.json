@@ -644,7 +644,7 @@
   "ui.dev.le_game_context": "Spielaudio mit Mikrofon",
   "ui.dev.le_game_context_hint": "Spielt die Medien-Voreinstellung als Spielaudio ab, solange das Mikrofon aktiv ist. Lehnt der Kopfhörer das ab, gilt die übliche Konfiguration.",
   "ui.dev.le_mic_game_any_chip": "Spielaudio mit Mikrofon bei allen Chips",
-  "ui.dev.le_mic_game_any_chip_hint": "Solange das Mikrofon aktiv ist, geben Qualcomm- und Airoha-Kopfhörer beide Kanäle als Spielaudio wieder. Versucht Spielaudio auch bei anderen Chips.",
+  "ui.dev.le_mic_game_any_chip_hint": "Solange das Mikrofon aktiv ist, geben Qualcomm-Kopfhörer beide Kanäle als Spielaudio wieder. Versucht Spielaudio auch bei anderen Chips.",
   "ui.dev.le_game_mode": "Spielmodus (Herstellercodec, experimentell)",
   "ui.dev.le_game_mode_hint": "Bietet den Spielcodec Kopfhörern an, die ihn anbieten, als deren eigene Voreinstellung. Der Klang kann Artefakte haben.",
   "ui.dev.le_game_ft": "Spielmodus: Versuche pro Frame",

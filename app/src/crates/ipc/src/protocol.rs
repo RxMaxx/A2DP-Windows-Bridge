@@ -1635,7 +1635,7 @@ pub struct DevDebug {
     #[serde(default)]
     pub le_game_context: bool,
     /// Without low latency, the Game context next to the microphone for one
-    /// stereo headset of any controller, not only Qualcomm's and Airoha's
+    /// stereo headset of any controller, not only Qualcomm's
     #[serde(default)]
     pub le_mic_game_any_chip: bool,
     /// A stream with the microphone that failed is retried without it on
