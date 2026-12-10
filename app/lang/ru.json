@@ -495,6 +495,7 @@
   "ui.dev.feature_pairing_keys": "Показывать ключи сопряжения",
   "ui.dev.feature_services": "Показывать службы",
   "ui.dev.feature_chip_tools": "Инструменты для чипа",
+  "ui.dev.feature_tray_battery": "Показывать уровень заряда на значке в области уведомлений",
   "ui.dev.vendors_intro": "Протоколы наушников отдельных производителей. Изменения вступают в силу при запуске следующего потока.",
   "ui.dev.vendor_mode": "Протокол производителя",
   "ui.dev.vendor_mode.auto": "Авто",

@@ -495,6 +495,7 @@
   "ui.dev.feature_pairing_keys": "Показувати ключі сполучення",
   "ui.dev.feature_services": "Показувати служби",
   "ui.dev.feature_chip_tools": "Інструменти для мікросхеми",
+  "ui.dev.feature_tray_battery": "Показувати рівень заряду на значку в області сповіщень",
   "ui.dev.vendors_intro": "Протоколи навушників окремих виробників. Зміни набудуть чинності під час запуску наступного потоку.",
   "ui.dev.vendor_mode": "Протокол виробника",
   "ui.dev.vendor_mode.auto": "Авто",

@@ -495,6 +495,7 @@
   "ui.dev.feature_pairing_keys": "Mostrar chaves de pareamento",
   "ui.dev.feature_services": "Mostrar serviços",
   "ui.dev.feature_chip_tools": "Ferramentas do chip",
+  "ui.dev.feature_tray_battery": "Mostrar o nível de bateria no ícone da área de notificação",
   "ui.dev.vendors_intro": "Protocolos de fones específicos de cada fabricante. As alterações entram em vigor na próxima transmissão.",
   "ui.dev.vendor_mode": "Protocolo do fabricante",
   "ui.dev.vendor_mode.auto": "Automático",

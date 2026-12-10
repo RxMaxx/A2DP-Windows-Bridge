@@ -1730,6 +1730,9 @@ pub struct DevFeatures {
     /// Developer > Tools > More headphones: further headphones play the
     /// stream's audio at the same time
     pub multi_output: bool,
+    /// The tray icon shows the streaming device's battery level as a
+    /// number (issue #807)
+    pub tray_battery: bool,
 }
 
 impl DevFeatures {
@@ -1748,6 +1751,7 @@ impl DevFeatures {
         services: true,
         a2dp_sink: true,
         multi_output: true,
+        tray_battery: true,
     };
 }
 
