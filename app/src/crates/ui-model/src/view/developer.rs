@@ -195,6 +195,13 @@ pub fn feature_groups() -> Vec<FeatureGroup> {
                     |s| s.dev_features.multi_output,
                     |s, v| s.dev_features.multi_output = v,
                 ),
+                switch(
+                    "dev-feature-tray-battery",
+                    "ui.dev.feature_tray_battery",
+                    None,
+                    |s| s.dev_features.tray_battery,
+                    |s, v| s.dev_features.tray_battery = v,
+                ),
             ],
         },
         FeatureGroup {

@@ -706,6 +706,7 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     // Only shows the screen; turning the tool on needs an administrator
     // (sink.start)
     f.a2dp_sink = b.a2dp_sink;
+    f.tray_battery = b.tray_battery;
     m
 }
 
@@ -2175,6 +2176,13 @@ fn connected_balloon(lang: &str, device: Option<&str>, stream: &StreamStatus) ->
     Some(BalloonRequest { title, text: lines.join("\n"), url: None })
 }
 
+/// The battery level the tray icon shows as a number: while streaming, and
+/// only with Developer > Features > Battery level on the tray icon (the
+/// tooltip's battery line does not depend on it)
+fn tray_battery(battery: Option<u8>, streaming: bool, settings: &ipc::Settings) -> Option<u8> {
+    battery.filter(|_| streaming && settings.developer_mode && settings.dev_features.tray_battery)
+}
+
 /// The tray icon's tooltip while streaming: "BlueCaster - Streaming (WH-1000XM4)"
 /// and one line each for the codec and the battery
 fn tray_tooltip(base: &str, device: Option<&str>, lines: &[String]) -> String {
@@ -3107,7 +3115,7 @@ impl CoreState {
             language: lang,
             noise_modes: buds.map(|b| b.noise_modes.clone()).unwrap_or_default(),
             noise: buds.and_then(|b| b.noise),
-            battery: s.stream.battery.filter(|_| streaming),
+            battery: tray_battery(s.stream.battery, streaming, &s.settings),
         });
     }
 
@@ -8207,6 +8215,25 @@ mod tests {
         assert!(chip_changed(&a, &CoreSettings { bt_chip_fw_stem: "rtl8761bu".into(), ..a.clone() }));
         assert!(chip_changed(&a, &CoreSettings { realtek_custom_firmware: true, ..a.clone() }));
         assert!(chip_changed(&a, &CoreSettings { adapter_id: "USB\\VID_8087&PID_0033\\1".into(), ..a.clone() }));
+    }
+
+    #[test]
+    fn the_tray_battery_needs_its_developer_switch() {
+        // Off by default (issue #807): the icon stays the app's own
+        let mut c = CoreSettings::default();
+        assert!(!c.dev_features.tray_battery);
+        assert_eq!(tray_battery(Some(55), true, &test_ipc_settings(&c)), None);
+        // The switch counts only in developer mode
+        c.dev_features.tray_battery = true;
+        assert_eq!(tray_battery(Some(55), true, &test_ipc_settings(&c)), None);
+        c.debug_mode = true;
+        assert_eq!(tray_battery(Some(55), true, &test_ipc_settings(&c)), Some(55));
+        // Not while idle, nor without a report
+        assert_eq!(tray_battery(Some(55), false, &test_ipc_settings(&c)), None);
+        assert_eq!(tray_battery(None, true, &test_ipc_settings(&c)), None);
+        // Only shows: no administrator needed to change it
+        let base = CoreSettings::default();
+        assert_eq!(stream_only_dev(&base, c.clone()).dev_features, base.dev_features);
     }
 
     #[test]

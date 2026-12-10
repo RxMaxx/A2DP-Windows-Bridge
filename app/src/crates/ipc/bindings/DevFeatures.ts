@@ -61,4 +61,9 @@ a2dp_sink: boolean,
  * Developer > Tools > More headphones: further headphones play the
  * stream's audio at the same time
  */
-multi_output: boolean, };
+multi_output: boolean, 
+/**
+ * The tray icon shows the streaming device's battery level as a
+ * number (issue #807)
+ */
+tray_battery: boolean, };
