@@ -1194,18 +1194,41 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: &[String]) ->
             // Realtek's Windows driver's firmware comes first, with no config
             // file (issue #86): no download is asked for then. Custom
             // firmware: the folder's files as before.
-            let driver_path = files.as_ref().and_then(|(fw, _)| bluecaster_core::adapter::realtek_driver_firmware(fw));
+            // Another chip of BTstack's table without its files in the folder:
+            // the patch of its own driver package, found by its content
+            let driver_path = files.as_ref().and_then(|(fw, _)| {
+                bluecaster_core::adapter::realtek_driver_firmware(fw).or_else(|| {
+                    check
+                        .as_ref()
+                        .is_some_and(|c| !c.present)
+                        .then(|| bt_host::realtek_btnic::own_package_firmware_if_ready(fw, vid, pid))
+                        .flatten()
+                })
+            });
             let driver_fw = driver_path.as_ref().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
             let from_driver = driver_fw.is_some() && !settings.realtek_custom_firmware;
+            // Another vendor's loader: whether its firmware is there now
+            let firmware_source = bt_host::firmware_pick::preflight(vendor, vid, pid, &paths::firmware_dir(config_dir))
+                .map(|p| firmware_source(&p));
             // The driver's firmware and its version (issue #86): Realtek's
-            // as found now, other vendors' as their loader last read it
+            // and the other vendors' as found now, else as their loader
+            // last read it
             let driver_firmware = match (&driver_fw, &driver_path) {
                 (Some(name), Some(path)) if from_driver => Some(ipc::DriverFirmware {
                     files: vec![name.clone()],
                     version: bt_host::driver_package_version(path),
+                    package: bt_host::driver_package_inf(path),
                 }),
                 _ if driver_fw.is_some() => None,
-                _ => remembered.driver_firmware,
+                _ => match &firmware_source {
+                    Some(s) if s.available && !s.folder => Some(ipc::DriverFirmware {
+                        files: s.files.clone(),
+                        version: s.version.clone(),
+                        package: s.package.clone(),
+                    }),
+                    Some(s) if s.available => None,
+                    _ => remembered.driver_firmware,
+                },
             };
             if let Some(name) = driver_fw.as_ref().filter(|_| from_driver) {
                 check = Some(chips::FirmwareCheck { present: true, invalid_file: None });
@@ -1249,6 +1272,7 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: &[String]) ->
                     a.device.bus_reported_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned)
                 }),
                 driver_firmware,
+                firmware_source,
             }
         })
         .collect();
@@ -1277,6 +1301,12 @@ fn firmware_change(old: &[AdapterInfo], new: &[AdapterInfo]) -> FirmwareChange {
         if a.firmware_present == Some(true) && before.is_some_and(|o| o.firmware_present == Some(false)) {
             change.fixed = true;
         }
+        // Another vendor's firmware, there now (its driver installed, its
+        // files put in the folder)
+        let available = |o: &AdapterInfo| o.firmware_source.as_ref().map(|s| s.available || s.optional);
+        if available(a) == Some(true) && before.is_some_and(|o| available(o) == Some(false)) {
+            change.fixed = true;
+        }
         if let Some(file) = &a.firmware_invalid
             && before.is_none_or(|o| o.firmware_invalid.as_ref() != Some(file))
         {
@@ -1286,13 +1316,25 @@ fn firmware_change(old: &[AdapterInfo], new: &[AdapterInfo]) -> FirmwareChange {
     change
 }
 
+/// What the Adapters screen and the reports take of a firmware check before
+/// the start (bt_host::firmware_pick::preflight)
+fn firmware_source(p: &bt_host::firmware_pick::Preflight) -> ipc::FirmwareSource {
+    ipc::FirmwareSource {
+        available: p.available,
+        folder: p.folder,
+        files: p.files.clone(),
+        package: p.package.clone(),
+        version: p.version.clone(),
+        rejected_in_folder: p.rejected.iter().filter(|r| r.folder).map(|r| r.file.clone()).collect(),
+        optional: p.optional,
+        summary: p.summary(),
+    }
+}
+
 /// The log line of v1 check_firmware_present for each file found invalid
-fn warn_invalid_firmware(config_dir: &Path, invalid: &[(String, String)]) {
+fn warn_invalid_firmware(invalid: &[(String, String)]) {
     for (adapter, file) in invalid {
-        tracing::warn!(
-            "{adapter}: {file} in {} is not a Realtek firmware file (a saved web page?)",
-            config_dir.display()
-        );
+        tracing::warn!("{adapter}: {file} in the firmware folder is not a Realtek firmware file (a saved web page?)");
     }
 }
 
@@ -2801,7 +2843,7 @@ impl CoreState {
         let profiles: Vec<Profile> = profiles::load(&dir).iter().map(|p| to_ipc_profile(p, legacy)).collect();
         let active = Some(settings.last_profile.clone()).filter(|n| profiles.iter().any(|p| &p.name == n));
         let (adapters, hung) = adapter_infos(&dir, &settings, &service.adapters_in_use());
-        warn_invalid_firmware(&dir, &firmware_change(&[], &adapters).invalid);
+        warn_invalid_firmware(&firmware_change(&[], &adapters).invalid);
         let service_mode = paths::service_mode();
         let snapshot = Snapshot {
             adapter: AdapterState {
@@ -3923,7 +3965,7 @@ impl CoreState {
         let (_, s) = self.snapshot();
         let (list, hung) = adapter_infos(&self.config_dir(), &self.service.settings(), &self.service.adapters_in_use());
         let change = firmware_change(&s.adapter.adapters, &list);
-        warn_invalid_firmware(&paths::firmware_dir(&self.config_dir()), &change.invalid);
+        warn_invalid_firmware(&change.invalid);
         let le_audio = le_audio_now(self.service.le_audio_supported(), &list);
         let other_radio = other_radio(&list);
         // What the new list tells about the adapter in use
@@ -6468,6 +6510,7 @@ mod tests {
             bt_version: None,
             windows_name: None,
             driver_firmware: None,
+            firmware_source: None,
         }
     }
 

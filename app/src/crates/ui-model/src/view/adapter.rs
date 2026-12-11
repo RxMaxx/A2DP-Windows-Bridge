@@ -504,6 +504,7 @@ mod tests {
             bt_version: None,
             windows_name: None,
             driver_firmware: None,
+            firmware_source: None,
         }
     }
 
@@ -834,6 +835,7 @@ mod tests {
             driver_firmware: Some(ipc::DriverFirmware {
                 files: files.iter().map(|f| f.to_string()).collect(),
                 version: version.map(str::to_owned),
+                package: None,
             }),
             ..a.clone()
         };

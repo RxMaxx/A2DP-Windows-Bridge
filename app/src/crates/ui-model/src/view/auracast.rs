@@ -1748,6 +1748,7 @@ mod tests {
             bt_version: None,
             windows_name: None,
             driver_firmware: None,
+            firmware_source: None,
         }
     }
 

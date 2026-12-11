@@ -176,9 +176,10 @@ fn flow_view_of(
     }
 }
 
-/// The firmware line of the diagnostics: what each adapter needs and has
-fn firmware_text(adapters: &[ipc::AdapterInfo]) -> Option<String> {
-    let parts: Vec<String> = adapters
+/// The firmware line of the diagnostics: what each adapter needs and has,
+/// then what the last loader read (`last`: bt_host::LoadedFirmware::summary)
+fn firmware_text(adapters: &[ipc::AdapterInfo], last: Option<String>) -> Option<String> {
+    let mut parts: Vec<String> = adapters
         .iter()
         .map(|a| {
             let files = a.firmware_files.join(", ");
@@ -188,10 +189,22 @@ fn firmware_text(adapters: &[ipc::AdapterInfo]) -> Option<String> {
                 (Some(false), None) => format!("MISSING ({files})"),
                 (None, _) => vendor_firmware_text(a.vendor_note.as_ref().map(|m| m.key.as_str())).to_string(),
             };
-            format!("{}: {status}", a.display_name)
+            match firmware_source_text(a) {
+                Some(found) => format!("{}: {status}; found before the start: {found}", a.display_name),
+                None => format!("{}: {status}", a.display_name),
+            }
         })
         .collect();
+    if let Some(last) = last {
+        parts.push(format!("last firmware load: {last}"));
+    }
     (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+/// Where another vendor's firmware was found before the start (the driver
+/// package and its version, files skipped and why), file names only
+fn firmware_source_text(a: &ipc::AdapterInfo) -> Option<String> {
+    a.firmware_source.as_ref().map(|s| s.summary.clone()).filter(|s| !s.is_empty())
 }
 
 /// Where an adapter without Realtek firmware files gets its firmware, by its
@@ -302,7 +315,7 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool) -> String {
         source: core_source(i.source.as_ref()),
         details: i.details.clone().map(|d| Box::new(core_codec_details(*d))),
     });
-    let firmware = firmware_text(&s.adapter.adapters);
+    let firmware = firmware_text(&s.adapter.adapters, bt_host::loaded_firmware().summary());
     // LE Audio (experimental) of the running stack: stream, ISO counters,
     // devices with their TMAP / GMAP roles
     let le_audio = state.service.host().filter(|_| state.service.le_audio_active()).map(|h| {
@@ -468,6 +481,7 @@ mod tests {
             bt_version: None,
             windows_name: None,
             driver_firmware: None,
+            firmware_source: None,
         };
         let csr = ipc::AdapterInfo { display_name: "CSR8510".into(), firmware_present: None, ..a.clone() };
         let intel = ipc::AdapterInfo {
@@ -477,19 +491,36 @@ mod tests {
             ..a.clone()
         };
         let page = ipc::AdapterInfo { firmware_invalid: Some("rtl8761bu_fw.bin".into()), ..a.clone() };
+        let mediatek = ipc::AdapterInfo {
+            display_name: "MT7925".into(),
+            firmware_present: None,
+            vendor_note: Some(ipc::Msg::new("firmware.vendor_mediatek")),
+            firmware_source: Some(ipc::FirmwareSource {
+                available: true,
+                summary: "driver BT_RAM_CODE_MT7925_1_1_hdr.bin (mtkbtfilterx.inf 26.40.3.69)".into(),
+                ..ipc::FirmwareSource::default()
+            }),
+            ..a.clone()
+        };
         assert_eq!(
-            firmware_text(&[a, csr]).unwrap(),
+            firmware_text(&[mediatek], Some("driver BT_RAM_CODE_MT7925_1_1_hdr.bin".into())).unwrap(),
+            "MT7925: loaded at start (vendor's driver or firmware folder); found before the start: driver \
+             BT_RAM_CODE_MT7925_1_1_hdr.bin (mtkbtfilterx.inf 26.40.3.69); last firmware load: driver \
+             BT_RAM_CODE_MT7925_1_1_hdr.bin"
+        );
+        assert_eq!(
+            firmware_text(&[a, csr], None).unwrap(),
             "RTL8761BU: MISSING (rtl8761bu_fw.bin, rtl8761bu_config.bin); CSR8510: none needed"
         );
         assert_eq!(
-            firmware_text(&[page]).unwrap(),
+            firmware_text(&[page], None).unwrap(),
             "RTL8761BU: INVALID: rtl8761bu_fw.bin is not a valid file (rtl8761bu_fw.bin, rtl8761bu_config.bin)"
         );
         assert_eq!(
-            firmware_text(&[intel]).unwrap(),
+            firmware_text(&[intel], None).unwrap(),
             "Intel: loaded at start when needed (firmware folder or Intel's driver)"
         );
-        assert_eq!(firmware_text(&[]), None);
+        assert_eq!(firmware_text(&[], None), None);
     }
 
     #[test]

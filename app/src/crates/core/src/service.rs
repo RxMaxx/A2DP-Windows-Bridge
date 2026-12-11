@@ -1410,17 +1410,7 @@ impl Inner {
                 }
             }
         }
-        // An adapter a firmware loader left needing a power cycle: the same
-        // advice as for one that does not answer (unplug it, or shut down)
-        let needs_replug = matches!(last, InitFailure::NoAnswer | InitFailure::NeedsReplug);
-        // An Intel controller in its bootloader (e.g. after a cold boot)
-        // without its files: name them, not the driver (issue #602)
-        if last == InitFailure::FirmwareMissing
-            && let Some(files) = bt_host::missing_firmware()
-        {
-            return Err(Msg::with("error.firmware_missing", &[&files]));
-        }
-        Err(Msg::new(if needs_replug { "error.btstack_no_answer" } else { "error.btstack_init" }))
+        Err(start_failure_message(last, bt_host::firmware_failure()))
     }
 
     /// The state's adapter in use: the one the stack opened (`running`), or
@@ -2065,6 +2055,29 @@ pub struct Service {
     /// connects it again (issue #86)
     last_request: Mutex<Option<StreamRequest>>,
     _power: Option<win_sys::power::PowerNotifier>,
+}
+
+/// The error of a stack that did not start. A firmware loader's failure
+/// names its remedy, for every vendor: Intel's files to download (issue
+/// #602), the vendor's driver to install, a broken file in the firmware
+/// folder, or a download that stopped part way (issue #692). An adapter a
+/// loader left needing a power cycle gets the same advice as one that does
+/// not answer (unplug it, or shut down).
+pub fn start_failure_message(last: InitFailure, firmware: Option<bt_host::FirmwareFailure>) -> Msg {
+    use bt_host::FirmwareFailure;
+    match (last, firmware) {
+        (InitFailure::FirmwareMissing | InitFailure::FirmwareFailed, Some(f)) => match f {
+            FirmwareFailure::Missing { files, folder: true, .. } => {
+                Msg::with("error.firmware_missing", &[&files.join(", ")])
+            }
+            FirmwareFailure::Missing { vendor, .. } => Msg::with("error.firmware_driver_missing", &[&vendor]),
+            FirmwareFailure::Invalid { file, .. } => Msg::with("error.firmware_invalid", &[&file]),
+            FirmwareFailure::Download { .. } => Msg::new("error.firmware_load_failed"),
+        },
+        (InitFailure::FirmwareFailed, None) => Msg::new("error.firmware_load_failed"),
+        (InitFailure::NoAnswer | InitFailure::NeedsReplug, _) => Msg::new("error.btstack_no_answer"),
+        _ => Msg::new("error.btstack_init"),
+    }
 }
 
 /// The saved AFH policy, as a stack runs it: the experimental "blend-*"
@@ -3551,6 +3564,38 @@ fn link_is_fresh(age: Option<Duration>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_firmware_failure_names_its_remedy() {
+        use bt_host::FirmwareFailure;
+        let msg = |last, f| {
+            let m = start_failure_message(last, f);
+            (m.key, m.args)
+        };
+        let missing = |folder| FirmwareFailure::Missing {
+            vendor: "MediaTek".into(),
+            files: vec!["a.sfi".into(), "a.ddc".into()],
+            folder,
+        };
+        assert_eq!(
+            msg(InitFailure::FirmwareMissing, Some(missing(true))),
+            ("error.firmware_missing", vec!["a.sfi, a.ddc".to_string()])
+        );
+        assert_eq!(
+            msg(InitFailure::FirmwareMissing, Some(missing(false))),
+            ("error.firmware_driver_missing", vec!["MediaTek".to_string()])
+        );
+        let invalid = FirmwareFailure::Invalid { vendor: "Qualcomm".into(), file: "x.dfu".into() };
+        assert_eq!(
+            msg(InitFailure::FirmwareMissing, Some(invalid)),
+            ("error.firmware_invalid", vec!["x.dfu".to_string()])
+        );
+        let stopped = FirmwareFailure::Download { vendor: "MediaTek".into(), step: "download".into() };
+        assert_eq!(msg(InitFailure::FirmwareFailed, Some(stopped)).0, "error.firmware_load_failed");
+        assert_eq!(msg(InitFailure::NeedsReplug, None).0, "error.btstack_no_answer");
+        assert_eq!(msg(InitFailure::Failed, None).0, "error.btstack_init");
+        assert_eq!(msg(InitFailure::FirmwareMissing, None).0, "error.btstack_init");
+    }
 
     #[test]
     fn one_thread_at_a_time_changes_the_saved_settings() {

@@ -695,9 +695,14 @@ pub fn fix_for(snap: &Snapshot, code: Option<&str>, key: &str) -> FixAction {
             None => FixAction::Adapter,
         };
     }
-    if key == "firmware.rom_running" {
+    if key == "firmware.rom_running" || FIRMWARE_ERRORS.contains(&key) {
         // The Adapter screen names the files and opens the download page
+        // or the firmware folder
         return FixAction::AdapterFirmware;
+    }
+    if key == "error.firmware_load_failed" {
+        // Unplugged and plugged back in, the chip starts on its ROM again
+        return FixAction::RestartAdapter;
     }
     if code == Some("adapter.firmware_missing") || key.starts_with("firmware.") {
         // The Adapter screen downloads the files where the core can fetch them
@@ -741,10 +746,19 @@ pub fn error_copy_text(message: &Msg, code: Option<&str>) -> String {
     }
 }
 
+/// A firmware loader's errors whose fix is on the Adapter screen's
+/// firmware box: files to put in the firmware folder, a driver to install,
+/// a broken file to replace
+const FIRMWARE_ERRORS: [&str; 3] =
+    ["error.firmware_missing", "error.firmware_driver_missing", "error.firmware_invalid"];
+
 /// Errors with a cause on the user's side (the device off or out of range,
 /// pairing, the adapter's setup, a choice the profile lacks): their fix is
 /// the answer, a bug report would only say "it does not connect"
-const USER_SIDE_ERRORS: [&str; 25] = [
+const USER_SIDE_ERRORS: [&str; 28] = [
+    "error.firmware_missing",
+    "error.firmware_driver_missing",
+    "error.firmware_invalid",
     "error.connect_no_answer",
     "error.connect_link_lost",
     "error.connect_refused",

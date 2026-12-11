@@ -260,6 +260,28 @@ pub fn realtek_own_driver_firmware(fw_stem: &str, vid: u16, pid: u16) -> Option<
     bt_host::realtek_btnic::own_driver_firmware(fw_stem.strip_suffix(".bin").unwrap_or(fw_stem), vid, pid)
 }
 
+/// The USB ID of the adapter a firmware loader of `config` runs for, in the
+/// order bt_host starts them: the first free one of that loader's vendor
+fn firmware_adapter(config: &HostConfig, detected: &[&Adapter]) -> Option<(u16, u16)> {
+    let ar30xx = |a: &Adapter| chips::QUALCOMM_AR30XX.contains(&(a.device.vid, a.device.pid));
+    let first = |test: &dyn Fn(&Adapter) -> bool| {
+        detected.iter().find(|a| !a.device.in_use() && test(a)).map(|a| (a.device.vid, a.device.pid))
+    };
+    if config.intel_loader {
+        first(&|a| a.vendor == ChipVendor::Intel)
+    } else if config.mediatek_loader {
+        first(&|a| a.vendor == ChipVendor::MediaTek)
+    } else if config.qualcomm_loader {
+        first(&|a| a.vendor == ChipVendor::Qualcomm && !ar30xx(a))
+    } else if config.atheros_loader {
+        first(&|a| a.vendor == ChipVendor::Qualcomm && ar30xx(a))
+    } else if config.realtek_driver_chip.is_some() {
+        config.realtek_driver_chip
+    } else {
+        config.broadcom_ids.first().copied()
+    }
+}
+
 /// The adapter of `id` (Settings::adapter_id, any case) among those on
 /// WinUSB, if no other program has it; None for an empty `id`
 fn chosen_adapter<'a>(winusb: &[&'a Adapter], id: &str) -> Option<&'a Adapter> {
@@ -478,6 +500,26 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
                 .find(|a| a.realtek_pid == Some(pid) && !a.device.in_use())
                 .and_then(|a| realtek_own_driver_firmware(fw, a.device.vid, a.device.pid));
             config.realtek_firmware_file = own.or_else(|| realtek_driver_firmware(fw));
+            // Another chip of BTstack's table: the patch of the adapter's
+            // own driver package, by its content, only when the firmware
+            // folder has no usable file (a working folder setup stays)
+            if config.realtek_firmware_file.is_none()
+                && chips::firmware_file_state(&crate::paths::firmware_dir(config_dir).join(format!("{fw}.bin")))
+                    != chips::FileState::Ok
+                && let Some(a) = detected.iter().find(|a| a.realtek_pid == Some(pid) && !a.device.in_use())
+                && let Some(index) = driver_package::this_pc_within(std::time::Duration::from_secs(10))
+            {
+                config.realtek_firmware_file = bt_host::realtek_btnic::own_package_patch_by_content(
+                    &index.packages(a.device.vid, a.device.pid),
+                    fw,
+                );
+                if let Some(p) = &config.realtek_firmware_file {
+                    tracing::info!(
+                        "{fw}.bin missing or not usable in the firmware folder: {} of the adapter's own driver package",
+                        p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+                    );
+                }
+            }
             if config.realtek_firmware_file.is_none() {
                 tracing::info!("no firmware for this chip in Realtek's Windows driver on this PC: the folder's {fw}");
             }
@@ -527,6 +569,12 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
             .map(|a| (a.device.vid, a.device.pid))
             .collect();
         config.broadcom_marks = Some(std::sync::Arc::new(BroadcomPatchMarks { dir: config_dir.to_path_buf() }));
+        // The adapter the loader runs for: its driver packages' files come
+        // first. The packages are read now (the loader never waits for them)
+        config.firmware_adapter = firmware_adapter(config, &detected);
+        if config.firmware_adapter.is_some() {
+            let _ = driver_package::this_pc_within(std::time::Duration::from_secs(10));
+        }
         tracing::debug!(
             "adapter: intel bootloader download {}, mediatek download {}, qualcomm download {}, atheros download {}, realtek driver chip {:04X?}, broadcom patchram ids {:04X?}",
             config.intel_loader,
@@ -914,7 +962,11 @@ pub fn save_company(dir: &Path, vid: u16, pid: u16, address: Option<&str>, compa
 /// that read nothing (the firmware runs already) leaves it as it was.
 pub fn save_loaded_firmware(dir: &Path, vid: u16, pid: u16, address: Option<&str>, loaded: &bt_host::LoadedFirmware) {
     let firmware = if !loaded.driver_files.is_empty() {
-        Some(ipc::DriverFirmware { files: loaded.driver_files.clone(), version: loaded.driver_version.clone() })
+        Some(ipc::DriverFirmware {
+            files: loaded.driver_files.clone(),
+            version: loaded.driver_version.clone(),
+            package: loaded.driver_package.clone(),
+        })
     } else if loaded.folder {
         None
     } else {
@@ -1390,6 +1442,8 @@ mod tests {
             driver_files: vec!["BT_RAM_CODE_MT7925_1_1_hdr.bin".into()],
             driver_version: Some("26.40.3.69".into()),
             folder: false,
+            driver_package: Some("mtkbtfilterx.inf".into()),
+            ..bt_host::LoadedFirmware::default()
         };
         save_loaded_firmware(&dir, 0x0E8D, 0x7925, None, &from_driver);
         let saved = driver_firmware(0x7925).unwrap();

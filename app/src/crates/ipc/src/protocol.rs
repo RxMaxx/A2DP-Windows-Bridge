@@ -163,6 +163,12 @@ pub struct AdapterInfo {
     /// driver firmware, as found now; None if it comes from elsewhere
     #[serde(default)]
     pub driver_firmware: Option<DriverFirmware>,
+    /// Whether the firmware a loader of BlueCaster needs for this adapter is
+    /// on this PC before it starts, and where from (MediaTek, Qualcomm,
+    /// Intel, Broadcom, the Realtek chips of Realtek's driver); None for a
+    /// chip without such a loader
+    #[serde(default)]
+    pub firmware_source: Option<FirmwareSource>,
 }
 
 /// Firmware from a vendor's Windows driver ([`AdapterInfo::driver_firmware`])
@@ -173,6 +179,36 @@ pub struct DriverFirmware {
     /// The driver package's version ("26.40.3.69"), if its INF tells it
     #[serde(default)]
     pub version: Option<String>,
+    /// The driver package's INF ("mtkbtfilterx.inf"), when it is in the
+    /// driver store
+    #[serde(default)]
+    pub package: Option<String>,
+}
+
+/// Where an adapter's firmware comes from, found before it starts
+/// ([`AdapterInfo::firmware_source`])
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct FirmwareSource {
+    /// A usable firmware file is there
+    pub available: bool,
+    /// From the firmware folder (else the vendor's Windows driver)
+    pub folder: bool,
+    /// The firmware file names found
+    pub files: Vec<String>,
+    /// The driver package's INF and version, when from the driver
+    #[serde(default)]
+    pub package: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    /// Files in the firmware folder that are not usable firmware (names)
+    #[serde(default)]
+    pub rejected_in_folder: Vec<String>,
+    /// The chip works without it (Broadcom's patch)
+    #[serde(default)]
+    pub optional: bool,
+    /// One line for reports: the choice and what was skipped and why
+    #[serde(default)]
+    pub summary: String,
 }
 
 /// A Realtek firmware pair found in the settings folder
