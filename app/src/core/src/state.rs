@@ -72,6 +72,11 @@ const IDLE_LISTEN_CHECK: Duration = Duration::from_secs(30);
 /// not there or did not start
 const IDLE_LISTEN_RETRY: Duration = Duration::from_secs(300);
 
+/// How long [`CoreState::resume_last_session`] waits for a USB adapter after
+/// the core started, and how often it looks
+const RESUME_ADAPTER_WAIT: Duration = Duration::from_secs(60);
+const RESUME_ADAPTER_TICK: Duration = Duration::from_secs(2);
+
 /// How long the "connected" balloon waits for the battery: HFP is opened once
 /// the stream is established, so the level often comes just after it
 const BATTERY_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
@@ -238,6 +243,18 @@ fn wants_idle_listen(settings: &CoreSettings, profiles: &[CoreProfile], state: S
         && settings.auto_reconnect
         && matches!(state, StreamState::Idle | StreamState::Error)
         && profiles.iter().any(|p| !p.le_audio)
+}
+
+/// The profile [`CoreState::resume_last_session`] connects: the last one,
+/// when its session was still running as BlueCaster stopped, reconnecting
+/// is on and nothing was started since
+fn session_to_resume(settings: &CoreSettings, profiles: &[CoreProfile], state: StreamState) -> Option<String> {
+    (settings.setup_done
+        && settings.auto_reconnect
+        && settings.resume_session
+        && matches!(state, StreamState::Idle | StreamState::Error)
+        && profiles.iter().any(|p| p.name == settings.last_profile))
+    .then(|| settings.last_profile.clone())
 }
 
 /// What measure.play does with the stream's source: (the source to play,
@@ -4258,6 +4275,8 @@ impl CoreState {
         // The microphone's codec chosen, as the codec: only with Auto-select off
         set_mic_codec(&mut req, p, settings.auto_codec);
         self.set_active_profile_as(Some(name.to_string()), remember);
+        // A shutdown before Disconnect: the next start connects it again
+        self.remember_session(true);
         self.begin_stream(req, Some(name.to_string()));
         Ok(())
     }
@@ -4740,7 +4759,16 @@ impl CoreState {
         r
     }
 
+    /// The user's Disconnect (Home, the tray, stream.stop): the next start
+    /// of the app connects nothing
     pub fn stop(&self) {
+        self.remember_session(false);
+        self.end_stream();
+    }
+
+    /// Ends the stream as Disconnect does, but a later start of the app
+    /// still connects the session again (the console's user changed)
+    pub(crate) fn end_stream(&self) {
         *self.manual_disconnect.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let service = self.service.clone();
         let ticket = service.ticket();
@@ -4805,6 +4833,61 @@ impl CoreState {
             .expect("spawning the idle listen thread");
     }
 
+    /// Settings.resume_session, saved when it changes
+    fn remember_session(&self, running: bool) {
+        let _tx = self.service.settings_tx();
+        let mut s = self.service.settings();
+        if s.resume_session != running {
+            s.resume_session = running;
+            if let Err(e) = s.save(&self.config_dir()) {
+                tracing::warn!("settings: the running session was not saved: {e}");
+            }
+            self.service.set_settings(s);
+        }
+    }
+
+    /// Connects the session that was running when the PC shut down or
+    /// restarted (issue #829): once, a few seconds after the core started
+    /// (service mode: after the user signed in, when the agent connected),
+    /// as soon as an adapter is there. Only with reconnecting on, and not
+    /// after Disconnect or Exit. The headphones are paged this one time;
+    /// after that, idle listening waits for them to connect by themselves.
+    pub fn resume_last_session(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new().name("resume-session".into()).spawn(move || {
+            std::thread::sleep(IDLE_LISTEN_INITIAL_WAIT);
+            let started = Instant::now();
+            loop {
+                let Some(state) = weak.upgrade() else { return };
+                let Some(name) = state.session_to_resume() else { return };
+                if state.service.adapter_available() {
+                    tracing::info!(
+                        "start: connecting {} again, it was in use when BlueCaster last stopped",
+                        bluecaster_core::diag::quoted(&name)
+                    );
+                    if let Err(e) = state.start_profile(&name) {
+                        tracing::warn!("start: the last session does not start: {}", e.message.key);
+                    }
+                    return;
+                }
+                if started.elapsed() >= RESUME_ADAPTER_WAIT {
+                    tracing::info!("start: no adapter, the last session is not connected");
+                    return;
+                }
+                drop(state);
+                std::thread::sleep(RESUME_ADAPTER_TICK);
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("start: cannot spawn the session resume: {e}");
+        }
+    }
+
+    fn session_to_resume(&self) -> Option<String> {
+        let state = self.with_snapshot(|s| s.stream.state);
+        session_to_resume(&self.service.settings(), &profiles::load(&self.config_dir()), state)
+    }
+
     fn wants_idle_listen(&self) -> bool {
         let state = self.with_snapshot(|s| s.stream.state);
         wants_idle_listen(&self.service.settings(), &profiles::load(&self.config_dir()), state)
@@ -4822,7 +4905,10 @@ impl CoreState {
         !s.tray_click_opens_window && !s.flyout_with_quick_settings
     }
 
+    /// Exit (the tray, the window, app.quit): the next start connects
+    /// nothing. Windows shutting down ends the process without it.
     pub fn quit(&self) {
+        self.remember_session(false);
         self.default_input.release_now();
         self.publish(Event::Bye);
         (self.quit)();
@@ -9415,6 +9501,35 @@ mod tests {
         // Falls back to first classic profile when last_profile differs
         assert_eq!(find_classic_profile(&list, "Other", "C8:7B:23:4C:3E:82").as_deref(), Some("Bose | AAC"));
         assert_eq!(find_classic_profile(&list, "Bose | SBC XQ", "00:11:22:33:44:55"), None);
+    }
+
+    #[test]
+    fn the_session_running_at_shutdown_resumes_at_start() {
+        let settings = CoreSettings {
+            setup_done: true,
+            auto_reconnect: true,
+            resume_session: true,
+            last_profile: "PX8 | LE".into(),
+            ..CoreSettings::default()
+        };
+        // An LE Audio profile resumes too: LE devices never connect by
+        // themselves, so idle listening cannot bring them back
+        let le = CoreProfile { name: "PX8 | LE".into(), le_audio: true, ..CoreProfile::default() };
+        let list = std::slice::from_ref(&le);
+        assert_eq!(session_to_resume(&settings, list, StreamState::Idle).as_deref(), Some("PX8 | LE"));
+        assert_eq!(session_to_resume(&settings, list, StreamState::Error).as_deref(), Some("PX8 | LE"));
+        // Something connected meanwhile (the headphones by themselves)
+        assert_eq!(session_to_resume(&settings, list, StreamState::Connecting), None);
+        assert_eq!(session_to_resume(&settings, list, StreamState::Streaming), None);
+        // After Disconnect or Exit, with reconnecting off, before the setup
+        // is done, or with the profile gone
+        let stopped = CoreSettings { resume_session: false, ..settings.clone() };
+        assert_eq!(session_to_resume(&stopped, list, StreamState::Idle), None);
+        let off = CoreSettings { auto_reconnect: false, ..settings.clone() };
+        assert_eq!(session_to_resume(&off, list, StreamState::Idle), None);
+        let new = CoreSettings { setup_done: false, ..settings.clone() };
+        assert_eq!(session_to_resume(&new, list, StreamState::Idle), None);
+        assert_eq!(session_to_resume(&settings, &[], StreamState::Idle), None);
     }
 
     #[test]

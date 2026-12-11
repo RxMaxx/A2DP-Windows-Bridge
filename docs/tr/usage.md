@@ -905,4 +905,5 @@ Günlükte `signaling connection failed (0x66)`, kulaklığın önceki bir eşle
 #### Yeniden bağlanma {#reconnecting}
 
 - BlueCaster kopan bir bağlantıyı en fazla 10 denemeyle ve bilgisayar uykudan uyandıktan sonra otomatik olarak yeniden kurar.
+- Windows'ta oturum açtığınızda BlueCaster, bilgisayar kapatılırken veya yeniden başlatılırken bağlı olan kulaklığa yeniden bağlanır. **Bağlantıyı kes** veya **Çıkış** seçtiyseniz yeniden bağlanmaz.
 - Kulaklığı kapatıp açarak bilgisayar ile telefon arasında geçiş yapıyorsanız **Ses cihazları > Otomatik olarak yeniden bağlan** ayarını kapatın. BlueCaster bu durumda kopan bir bağlantıdan sonra bağdaştırıcıyı serbest bırakır. Giriş ekranındaki **Bağlan** ile yeniden bağlanın.

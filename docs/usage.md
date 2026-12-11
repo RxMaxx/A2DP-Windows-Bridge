@@ -904,4 +904,5 @@ In the log, `signaling connection failed (0x66)` means the headphones kept the k
 #### Reconnecting {#reconnecting}
 
 - BlueCaster reconnects a lost connection automatically, up to 10 attempts, and after the PC wakes from sleep.
+- BlueCaster reconnects the headphones when you sign in to Windows if they were still connected at shutdown or restart. This doesn't happen after **Disconnect** or **Exit**.
 - Turn off **Audio Devices > Reconnect automatically** if you switch the headphones between the PC and a phone by turning them off and on. BlueCaster then releases the adapter after a lost connection. Reconnect with **Connect** on Home.
