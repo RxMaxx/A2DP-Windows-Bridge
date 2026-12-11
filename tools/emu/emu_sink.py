@@ -68,7 +68,7 @@ BLUECASTER_ADDRESS = '00:A2:D0:00:00:01'
 # SIG company id), vendor id, product id. BlueCaster tells the vendors apart
 # by it, never by the name.
 VENDOR_DEVICE_IDS = {'huawei': (1, 0x027D, 0x0001), 'oppo': (1, 0x079A, 0x0001), 'airpods': (1, 0x004C, 0x2014),
-                     'vivo': (1, 0x0837, 0x0001)}
+                     'vivo': (1, 0x0837, 0x0001), 'sony': (1, 0x012D, 0x0001)}
 SINK_ADDRESS = '00:A2:D0:00:00:02'
 # A second BlueCaster on the link (--second-port): the A2DP sink tool's
 # BlueCaster to BlueCaster case
@@ -756,6 +756,144 @@ class VivoEarbuds:
                     dlc.write(vivo_packet(3, 0x001B, 0x8151, bytes([0, self.game])))
 
 
+def sony_frame(kind, seq, payload):
+    """A frame of the headphones' protocol (app/src/crates/core/src/vendor/sony.rs)."""
+    body = bytes([kind, seq]) + struct.pack('>I', len(payload)) + payload
+    body += bytes([sum(body) & 0xFF])
+    escaped = b''.join(bytes([0x3D, b & 0xEF]) if b in (0x3C, 0x3D, 0x3E) else bytes([b]) for b in body)
+    return b'\x3E' + escaped + b'\x3C'
+
+
+def sony_unframe(escaped):
+    """(type, sequence, payload) of what was between the markers, or None."""
+    body, i = bytearray(), 0
+    while i < len(escaped):
+        if escaped[i] == 0x3D:
+            if i + 1 >= len(escaped) or escaped[i + 1] not in (0x2C, 0x2D, 0x2E):
+                return None
+            body.append(escaped[i + 1] | 0x10)
+            i += 2
+        else:
+            body.append(escaped[i])
+            i += 1
+    if len(body) < 7 or sum(body[:-1]) & 0xFF != body[-1]:
+        return None
+    length = struct.unpack('>I', bytes(body[2:6]))[0]
+    payload = bytes(body[6:-1])
+    return (body[0], body[1], payload) if len(payload) == length else None
+
+
+class SonyHeadphones:
+    """The control service of Sony headphones, first (v1) or second (v2)
+    generation: LDAC is listed while the connection mode is sound quality
+    (0). Each command is acknowledged with the other sequence bit, and the
+    host's ACKs are checked. silent: nothing answered, not even an ACK.
+    no_ldac: the mode changes, LDAC is never listed (multipoint on).
+    restart: a mode write raises the alert that asks to confirm it; on yes
+    the mode changes and the headphones drop the link and accept no
+    connection for 5 s."""
+
+    UUIDS = {'v2': '956C7B26-D49A-4BA8-B03F-B17D393CB6E2', 'v1': '96CC203E-5068-46AD-B32D-E316F5E069BA'}
+
+    def __init__(self, device, generation, mode_on, silent, no_ldac, restart):
+        self.device, self.v2 = device, generation == 'v2'
+        self.mode, self.silent, self.no_ldac, self.restart = 0 if mode_on else 1, silent, no_ldac, restart
+        self.connection = None
+        self.buf = b''
+        self.seq = 0          # this side's bit
+        self.host_seq = None  # the bit the host's next command should carry
+        self.pending = None   # a mode write waiting for the alert's answer
+        device.on('connection', self.on_connection)
+        served = Server(device).listen(self.on_dlc, 0)
+        device.sdp_service_records[0x00010008] = make_service_sdp_records(
+            0x00010008, served, UUID(self.UUIDS[generation]))
+
+    @property
+    def ldac(self):
+        return self.mode == 0 and not self.no_ldac
+
+    def on_connection(self, connection):
+        self.connection = connection
+
+    def on_dlc(self, dlc):
+        log.info('Sony control channel open')
+        self.buf, self.host_seq = b'', None
+        dlc.sink = lambda data: self.on_data(dlc, data)
+
+    def send(self, dlc, payload):
+        dlc.write(sony_frame(0x0C, self.seq, payload))
+
+    def on_data(self, dlc, data):
+        self.buf += data
+        while True:
+            start = self.buf.find(b'\x3E')
+            end = self.buf.find(b'\x3C', start + 1)
+            if start < 0 or end < 0:
+                return
+            frame, self.buf = sony_unframe(self.buf[start + 1:end]), self.buf[end + 1:]
+            if frame is None:
+                log.info('Sony control: broken frame')
+                continue
+            kind, seq, payload = frame
+            if kind == 0x01:
+                if seq != 1 - self.seq:
+                    log.info('Sony control: bad ACK %d', seq)
+                else:
+                    log.info('Sony control: ACK')
+                    self.seq = seq
+                continue
+            log.info('Sony control: %02X %s', kind, payload.hex())
+            if self.silent:
+                continue
+            if self.host_seq is not None and seq != self.host_seq:
+                log.info('Sony control: host sequence wrong (%d)', seq)
+            self.host_seq = 1 - seq
+            dlc.write(sony_frame(0x01, 1 - seq, b''))
+            if kind == 0x0C:
+                self.on_command(dlc, payload)
+
+    def on_command(self, dlc, p):
+        mode_type = 0x02 if self.v2 else 0x01
+        if p[:2] == b'\x00\x00':
+            self.send(dlc, b'\x01\x00\x03\x00\x00\x00\x00\x00' if self.v2 else b'\x01\x00\x40\x10')
+            # A notification of its own (the codec in use), which the host must acknowledge
+            asyncio.get_event_loop().call_later(0.2, lambda: self.send(dlc, b'\x15\x02\x01' if self.v2 else b'\x1B\x00\x01'))
+        elif p[:2] == b'\x06\x00':
+            if self.v2:
+                functions = [0x20, 0x12, 0xE3, 0xE2, 0x90, 0x61]
+                self.send(dlc, bytes([0x07, 0x00, len(functions)]) + b''.join(bytes([f, 0]) for f in functions))
+            else:
+                functions = [0x11, 0x13, 0xE1, 0xE2, 0x61]
+                self.send(dlc, bytes([0x07, 0x00, len(functions)]) + bytes(functions))
+        elif p[0] == 0x94:
+            log.info('Sony control: alerts on')
+        elif p[:2] == bytes([0xE2, mode_type]):
+            self.send(dlc, bytes([0xE3, mode_type, 0x00, 0x00]))
+        elif p[:2] == bytes([0xE6, mode_type]):
+            self.send(dlc, bytes([0xE7, mode_type]) + (b'\x00' if not self.v2 else b'') + bytes([self.mode]))
+        elif p[:2] == bytes([0xE8, mode_type]):
+            value = p[-1]
+            if self.restart:
+                self.pending = value
+                self.send(dlc, bytes([0x99, 0x00 if self.v2 else 0x01, 0x00 if self.v2 else 0x01, 0x01]))
+            else:
+                self.mode = value
+                self.send(dlc, bytes([0xE9, mode_type]) + (b'\x00' if not self.v2 else b'') + bytes([self.mode]))
+        elif p[0] == 0x98:
+            if self.pending is not None and p[3] == 0x01:
+                self.mode, self.pending = self.pending, None
+                log.info('Sony control: restarting for connection mode %d', self.mode)
+                asyncio.ensure_future(self.restart_link())
+
+    async def restart_link(self):
+        await asyncio.sleep(0.2)
+        await self.connection.disconnect()
+        await self.device.set_connectable(False)
+        await asyncio.sleep(5)
+        await self.device.set_connectable(True)
+        log.info('Sony control: accepting connections again')
+
+
 class EchoService:
     """An SPP-style service on a test UUID that sends back what it receives,
     for the IPC's RFCOMM passthrough (rfcomm.open / send / close)."""
@@ -1006,6 +1144,10 @@ async def main(args):
                            args.oppo_spatial, args.oppo_codec_write, args.oppo_no_write)
     if args.vivo:
         VivoEarbuds(device, args.vivo == 'on', args.vivo_drop)
+    sony = None
+    if args.sony:
+        sony = SonyHeadphones(device, args.sony_generation, args.sony == 'on', args.sony_silent, args.sony_no_ldac,
+                              args.sony_restart)
     if args.airpods:
         AirPodsEarbuds(device, args.airpods, args.airpods_opens, args.airpods_silent_connect,
                        args.airpods_no_adaptive)
@@ -1174,7 +1316,8 @@ async def main(args):
                                                                          args.aptxad_r2, args.aptxad_rates,
                                                                          oppo is not None and not oppo.unlimited,
                                                                          args.aptxll_ext, args.ssc_flags)):
-            if args.codecs and name not in args.codecs and not (name == 'ldac' and huawei and huawei.ldac):
+            ldac_on = (huawei and huawei.ldac) or (sony and sony.ldac)
+            if args.codecs and name not in args.codecs and not (name == 'ldac' and ldac_on):
                 continue
             # BTstack 1.8.1 keeps at most 10 discovered SEPs (a2dp.c
             # AVDTP_MAX_SEP_NUM) and overflows its array beyond that: aptX
@@ -1599,6 +1742,13 @@ if __name__ == '__main__':
     parser.add_argument('--vivo', choices=['off', 'on'],
                         help='serve the control channel of vivo TWS earbuds, game mode as given')
     parser.add_argument('--vivo-drop', action='store_true', help='end the link at a game mode write')
+    parser.add_argument('--sony', choices=['off', 'on'],
+                        help='serve the control channel of Sony headphones, sound quality mode as given')
+    parser.add_argument('--sony-generation', choices=['v1', 'v2'], default='v2', help='the protocol generation')
+    parser.add_argument('--sony-silent', action='store_true', help='with --sony, answer nothing')
+    parser.add_argument('--sony-no-ldac', action='store_true', help='with --sony, never list LDAC')
+    parser.add_argument('--sony-restart', action='store_true',
+                        help='with --sony, ask to confirm a mode write, then drop the link and refuse connections for 5 s')
     parser.add_argument('--airpods', choices=sorted(AirPodsEarbuds.MODELS),
                         help="serve AirPods' control channel (L2CAP PSM 0x1001) as this model")
     parser.add_argument('--airpods-opens', action='store_true',

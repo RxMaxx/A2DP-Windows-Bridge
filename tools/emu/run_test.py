@@ -318,7 +318,9 @@ OTHER_NAME = ['--name', 'Other Buds']
 OTHER_VENDOR = ['--device-id', '1:000A:0001']
 VIVO_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'vivo TWS 5 Pro']
 VIVO_NAME = ['--device-name', 'vivo TWS 5 Pro']
-OPPO_NAME = ['--device-name', 'OPPO Enco Free4']
+SONY_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'WH-1000XM5']
+SONY_NAME = ['--device-name', 'WH-1000XM5', '--fallback']
+OPPO_NAME =['--device-name', 'OPPO Enco Free4']
 OPPO_TWICE = OPPO_NAME + ['--sessions', '2']
 # AirPods' control channel (issue #595; emu_sink.py AirPodsEarbuds): the
 # battery of each bud and the case, noise control, where the buds are
@@ -502,6 +504,25 @@ NEGOTIATION = {
     'vivo-chip-device-id': ('sbc', VIVO_SINK + ['--vivo', 'off', '--device-id', '1:02B0:0000'], 'sbc', VIVO_NAME),
     # Another maker's Device ID and no vivo service: left alone
     'vivo-not-theirs': ('sbc', ['--codecs', 'sbc', '--log-level', 'INFO'] + OTHER_VENDOR, 'sbc', []),
+    # Sony headphones that list LDAC only in their sound quality mode (the
+    # generic codec switch, vendor::CodecSwitch; developer mode only for now):
+    # LDAC chosen sets it and connects again, on either generation (the
+    # first one told by its control service, without a Device ID), also when
+    # they ask to confirm and restart for it; left alone with the mode on,
+    # when they answer nothing, or with another maker's Device ID; set back
+    # when LDAC still does not come, and not asked again once the mode was
+    # on already. The hint names Sony's app whenever LDAC falls back on them,
+    # also with developer mode off (protocol unused)
+    'sony-ldac': ('ldac', SONY_SINK + ['--sony', 'off'], 'ldac', SONY_NAME),
+    'sony-ldac-v1': ('ldac', SONY_SINK + ['--sony', 'off', '--sony-generation', 'v1', '--device-id', 'none'], 'ldac',
+                     SONY_NAME),
+    'sony-ldac-mode-on': ('ldac', SONY_SINK + ['--sony', 'on'], 'ldac', SONY_NAME),
+    'sony-restart': ('ldac', SONY_SINK + ['--sony', 'off', '--sony-restart'], 'ldac', SONY_NAME),
+    'sony-no-mode': ('ldac', SONY_SINK + ['--sony', 'off', '--sony-silent'], 'aac', SONY_NAME),
+    'sony-no-ldac': ('ldac', SONY_SINK + ['--sony', 'off', '--sony-no-ldac'], 'aac', SONY_NAME),
+    'sony-already-set': ('ldac', SONY_SINK + ['--sony', 'on', '--sony-no-ldac'], 'aac', SONY_NAME + ['--sessions', '2']),
+    'sony-other-vendor': ('ldac', SONY_SINK + ['--sony', 'off'] + OTHER_VENDOR, 'aac', SONY_NAME),
+    'sony-developer-off': ('ldac', SONY_SINK + ['--sony', 'off'], 'aac', SONY_NAME),
     # Renamed, by the user or in the earbuds: the Device ID tells them, never
     # the name
     'oppo-renamed': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'] + OTHER_NAME, 'lhdcv5',
@@ -607,7 +628,18 @@ DEV_SETTINGS = {
     'ctkd-refused': CTKD_ON,
     'ctkd-silent': CTKD_ON,
     'ctkd-developer-off': {'debug_mode': False, 'le_audio_experimental': True},
+    # Sony's protocol is developer mode only until tried with real headphones
+    **{case: {'debug_mode': True} for case in ('sony-ldac', 'sony-ldac-v1', 'sony-ldac-mode-on', 'sony-restart',
+                                                'sony-no-mode', 'sony-no-ldac', 'sony-already-set',
+                                                'sony-other-vendor')},
 }
+SONY_V2_SQ, SONY_V2_STABLE = 'Sony control: 0C e80200', 'Sony control: 0C e80201'
+SONY_V1_SQ = 'Sony control: 0C e8010000'
+SONY_HINT = 'To use LDAC, turn it on in the Sony app.'
+# Every exchange well formed: the host acknowledged each notification with
+# the right bit and kept its own sequence
+SONY_CLEAN = [('sink.log', 'Sony control: bad ACK', False), ('sink.log', 'Sony control: host sequence wrong', False),
+              ('sink.log', 'Sony control: broken frame', False)]
 QUALITY_ON, QUALITY_OFF = 'Huawei control: 2BA2 010101', 'Huawei control: 2BA2 010100'
 HI_RES_ON, HI_RES_OFF, HI_RES_CODEC = 'OPPO control: 0403 1801', 'OPPO control: 0403 1800', 'OPPO control: 041A 080100'
 LL_ASKED = 'LHDC V5: asking for low latency'
@@ -661,6 +693,26 @@ LOG_CHECKS = {
     'vivo-chip-device-id': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1),
                             ('bluecaster.log', "vivo: Device ID 1:02B0:0000 (another maker's, their own service listed)", 1)],
     'vivo-not-theirs': [('bluecaster.log', 'vivo: Device ID 1:000A:0001 (not theirs)', 1)],
+    'sony-ldac': SONY_CLEAN + [('sink.log', SONY_V2_SQ, 1), ('sink.log', SONY_V2_STABLE, False),
+                               ('sink.log', 'Sony control: alerts on', 1), ('sink.log', 'Sony control: ACK', True),
+                               ('bluecaster.log', 'Sony: connection mode set to sound quality', 1),
+                               ('sink.log', 'Sony control: 0C 98', False), ('bluecaster.log', SONY_HINT, False)],
+    'sony-ldac-v1': SONY_CLEAN + [('sink.log', SONY_V1_SQ, 1), ('sink.log', 'Sony control: 0C 940100', 1),
+                                  ('bluecaster.log', 'Sony: no Device ID from the device, their own service listed', 1),
+                                  ('bluecaster.log', 'Sony: protocol V1 0x4010', 1)],
+    'sony-ldac-mode-on': [('sink.log', 'Sony control', False), ('bluecaster.log', SONY_HINT, False)],
+    'sony-restart': SONY_CLEAN + [('sink.log', SONY_V2_SQ, 1), ('sink.log', 'Sony control: 0C 98000001', 1),
+                                  ('sink.log', 'Sony control: restarting for connection mode 0', 1),
+                                  ('bluecaster.log', 'Sony: the headphones ask to confirm the change (alert 00): yes', 1)],
+    'sony-no-mode': [('sink.log', 'Sony control: 0C e8', False), ('bluecaster.log', 'Sony: no answer to the protocol request', 1),
+                     ('bluecaster.log', SONY_HINT, True)],
+    'sony-no-ldac': SONY_CLEAN + [('sink.log', SONY_V2_SQ, 1), ('sink.log', SONY_V2_STABLE, 1),
+                                  ('bluecaster.log', SONY_HINT, True)],
+    'sony-already-set': SONY_CLEAN + [('sink.log', 'Sony control: 0C e602', 1), ('sink.log', 'Sony control: 0C e8', False),
+                                      ('bluecaster.log', SONY_HINT, 4)],
+    'sony-other-vendor': [('sink.log', 'Sony control', False), ('bluecaster.log', SONY_HINT, False)],
+    'sony-developer-off': [('sink.log', 'Sony control', False), ('bluecaster.log', SONY_HINT, True),
+                           ('bluecaster.log', 'Sony: its protocol is used only in developer mode', 1)],
     'oppo-renamed': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2),
                      ('bluecaster.log', 'OPPO: Device ID 1:079A:0001 (theirs)', 1)],
     'airpods': AIRPODS_UP + [('sink.log', 'AirPods: listening mode set to 3', 1),
