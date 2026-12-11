@@ -663,6 +663,23 @@ pub fn used_by_source(devices: &[AudioDevice], looped: &str, id: &str) -> bool {
 /// list names each device by the side apps pick ("CABLE Output").
 pub fn mic_options(devices: &[AudioDevice], shown: &Profile, looped: &str, all: bool) -> Vec<ListOption> {
     let chosen = shown.mic_device_id.as_str();
+    let mut out = mic_cable_options(devices, chosen, &shown.mic_device_name, looped, all);
+    if chosen.is_empty() {
+        out.insert(0, ListOption::new("", t("ui.codec.none")).disabled());
+    }
+    out
+}
+
+/// The outputs a microphone can play into so that apps record it (as
+/// [`mic_options`] lists them), the one `chosen` before first when it is not
+/// there now (by `chosen_name`, else its id); nothing for none chosen
+pub fn mic_cable_options(
+    devices: &[AudioDevice],
+    chosen: &str,
+    chosen_name: &str,
+    looped: &str,
+    all: bool,
+) -> Vec<ListOption> {
     let rank = |d: &AudioDevice| {
         (if d.capture_name.is_some() || d.is_virtual { 0 } else { 2 })
             + u8::from(multichannel_cable(d) || is_hifi_cable(d))
@@ -714,11 +731,8 @@ pub fn mic_options(devices: &[AudioDevice], shown: &Profile, looped: &str, all: 
         .collect();
     // One chosen before and not there now: by its name
     if !chosen.is_empty() && !list.iter().any(|d| d.id == chosen) {
-        let name = if shown.mic_device_name.is_empty() { chosen } else { &shown.mic_device_name };
+        let name = if chosen_name.is_empty() { chosen } else { chosen_name };
         out.insert(0, ListOption::new(chosen, t!("capture.volume_sync_missing", name)));
-    }
-    if chosen.is_empty() {
-        out.insert(0, ListOption::new("", t("ui.codec.none")).disabled());
     }
     out
 }
