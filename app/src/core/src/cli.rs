@@ -273,6 +273,9 @@ PC audio link (developer tool):
                         'pc link: <state>' lines until --duration or Ctrl+C
   --pc-link-port <port> the UDP port: with --pc-link-send the receiving PC's,
                         with -m pc_link the one listened on (default 51210)
+  --pc-link-key <hex>   with --pc-link-send and -m pc_link (needed): a test
+                        pairing, the same 64 hex digits on both PCs, in place
+                        of pairing them
 
 More headphones (developer tool):
   --also <address>[,<address>]
@@ -452,6 +455,8 @@ struct Args {
     pc_link_send: Option<String>,
     /// --pc-link-port (None: ipc::PC_LINK_PORT)
     pc_link_port: Option<u16>,
+    /// --pc-link-key: the test pairing's key
+    pc_link_key: Option<[u8; 32]>,
 }
 
 /// More headphones (developer tool) options
@@ -658,6 +663,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         also: AlsoArgs::default(),
         pc_link_send: None,
         pc_link_port: None,
+        pc_link_key: None,
     };
     let mut it = args.iter().peekable();
     let value = |it: &mut std::iter::Peekable<std::slice::Iter<String>>, name: &str| {
@@ -853,6 +859,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             "--hci-tcp" => a.hci_tcp = Some(value(&mut it, "--hci-tcp")?),
             "--pc-link-send" => a.pc_link_send = Some(value(&mut it, "--pc-link-send")?),
+            "--pc-link-key" => {
+                let v = value(&mut it, "--pc-link-key")?;
+                a.pc_link_key = Some(parse_key(&v).ok_or("--pc-link-key takes 64 hex digits")?);
+            }
             "--pc-link-port" => {
                 let v = value(&mut it, "--pc-link-port")?;
                 a.pc_link_port = Some(v.parse().map_err(|_| "--pc-link-port takes a port (0 to 65535)")?);
@@ -1065,6 +1075,13 @@ fn parse(args: &[String]) -> Result<Args, String> {
     }
     if a.pc_link_send.as_deref().is_some_and(|h| h.trim().is_empty()) {
         return Err("--pc-link-send needs the receiving PC's address".into());
+    }
+    let pc_link = a.pc_link_send.is_some() || a.mode == "pc_link";
+    if pc_link && a.pc_link_key.is_none() {
+        return Err("--pc-link-send and -m pc_link need --pc-link-key (the same on both PCs)".into());
+    }
+    if !pc_link && a.pc_link_key.is_some() {
+        return Err("--pc-link-key needs --pc-link-send or -m pc_link".into());
     }
     if a.asha.aids.is_empty() && (a.asha.delay_ms != 0 || a.asha.volume.is_some()) {
         return Err("--asha-delay and --asha-volume need --asha".into());
@@ -2071,11 +2088,26 @@ fn sink_run(a: &Args, service: &Service, running: &AtomicBool) -> i32 {
     0
 }
 
+/// --pc-link-key: 64 hex digits (either case) as 32 bytes
+fn parse_key(text: &str) -> Option<[u8; 32]> {
+    let text = text.trim().as_bytes();
+    if text.len() != 64 {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    for (out, pair) in key.iter_mut().zip(text.as_chunks::<2>().0) {
+        let digit = |c: u8| (c as char).to_digit(16);
+        *out = (digit(pair[0])? << 4 | digit(pair[1])?) as u8;
+    }
+    Some(key)
+}
+
 /// -m pc_link: the PC audio link receives on --pc-link-port for the
 /// stream's source, whatever the settings say
 fn pc_link_receive(a: &Args, service: &Service) {
     let port = a.pc_link_port.unwrap_or(ipc::PC_LINK_PORT);
-    service.pc_link_force(bluecaster_core::pc_link::Config::Receive { port });
+    let (me, pairings) = bluecaster_core::pc_link::test_receive(a.pc_link_key.unwrap_or_default());
+    service.pc_link_force(bluecaster_core::pc_link::Config::Receive { port, me, pairings });
     // Bound within moments, or the error shows in the state
     let until = Instant::now() + Duration::from_secs(2);
     while service.pc_link_port().is_none() && Instant::now() < until {
@@ -2097,7 +2129,10 @@ fn pc_link_send(a: &Args, host: &str, running: &AtomicBool) -> i32 {
     let port = a.pc_link_port.unwrap_or(ipc::PC_LINK_PORT);
     let (tx, rx) = mpsc::channel();
     let link = PcLink::default();
-    link.force(Config::Send { host: host.trim().to_string(), port, source }, &tx);
+    let (me, pairing) = bluecaster_core::pc_link::test_send(a.pc_link_key.unwrap_or_default());
+    let config =
+        Config::Send { host: host.trim().to_string(), port, source, me, pairing: Some(pairing), want_mic: false };
+    link.force(config, &tx);
     outln!("pc link: sending {} to port {port}", if a.test_tone { "the test tone" } else { "this PC's audio" });
     let started = Instant::now();
     let mut last = String::new();
@@ -3200,6 +3235,17 @@ mod tests {
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn the_pc_link_needs_its_test_key_on_both_sides() {
+        let key = "00112233445566778899aabbccddeeff00112233445566778899AABBCCDDEEFF";
+        let a = parse(&args(&format!("--cli --pc-link-send 127.0.0.1 --pc-link-key {key} --test-tone"))).unwrap();
+        assert_eq!(a.pc_link_key.map(|k| (k[0], k[15], k[31])), Some((0x00, 0xff, 0xff)));
+        assert!(parse(&args("--cli --pc-link-send 127.0.0.1 --test-tone")).is_err(), "no key");
+        assert!(parse(&args(&format!("--cli --pc-link-key {key} --test-tone"))).is_err(), "a key alone");
+        assert!(parse(&args("--cli --pc-link-send 127.0.0.1 --pc-link-key 0011")).is_err(), "too short");
+        assert_eq!(parse_key(&"g".repeat(64)), None);
     }
 
     #[test]

@@ -612,15 +612,17 @@ def run_pc_link(rt, args, out, port):
     """PC audio link: a second core sends the test tone over UDP (no
     Bluetooth), the first streams what it receives to the virtual headset"""
     udp = free_udp_port()
+    # The cores' test pairing in place of pairing them: the same key on both
+    key = os.urandom(32).hex()
     name = 'sink-pc-link'
     # The sending core runs from before the headset's stream to after it
     duration = args.duration + 4
     env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config-sender'),
                BLUECASTER_INSTANCE=f'emu-pc-link-{port}')
     sender, sender_log = start_core(rt, args, out, env, [
-        '--cli', '--pc-link-send', '127.0.0.1', '--pc-link-port', str(udp), '--test-tone',
+        '--cli', '--pc-link-send', '127.0.0.1', '--pc-link-port', str(udp), '--pc-link-key', key, '--test-tone',
         '--duration', str(duration + 20)], name='sender')
-    rt.NEGOTIATION[name] = ('sbc', [], 'sbc', ['-m', 'pc_link', '--pc-link-port', str(udp)])
+    rt.NEGOTIATION[name] = ('sbc', [], 'sbc', ['-m', 'pc_link', '--pc-link-port', str(udp), '--pc-link-key', key])
     rt.OWN_INSTANCE.add(name)
     case_args = copy.copy(args)
     case_args.out = os.path.join(args.out, 'sink-pc-link-run')

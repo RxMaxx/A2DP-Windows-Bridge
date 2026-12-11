@@ -6301,6 +6301,18 @@ impl CoreState {
                 .await
             }
             Method::SinkStatus => Ok(json(&self.service.sink_status())),
+            // PC link v2: core agent: scan (lan_audio::discover / probe),
+            // pairing on the receiving PC (Receiver::open_pairing,
+            // close_pairing), pairing from the sending PC (lan_audio::pair
+            // on a worker thread, the key stored with DPAPI) and forget
+            Method::PcLinkScan { .. }
+            | Method::PcLinkPairingOpen
+            | Method::PcLinkPairingClose
+            | Method::PcLinkPair { .. }
+            | Method::PcLinkForget { .. } => {
+                self.developer_only()?;
+                Err(err("pc_link.unavailable", "ipc.error.failed"))
+            }
             Method::OutputsAdd { address } => {
                 self.developer_only()?;
                 if !self.service.settings().multi_output() {

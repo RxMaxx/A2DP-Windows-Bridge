@@ -57,7 +57,10 @@ fn tone_share(xs: &[f32], rate: f64, hz: f64) -> f64 {
 fn the_test_tone_arrives_in_the_stream() {
     let (tx, _rx) = mpsc::channel();
     let link = PcLink::default();
-    link.force(Config::Receive { port: 0 }, &tx);
+    // Paired by the command line's test pairing
+    let key = [0x5A; 32];
+    let (me, pairings) = bluecaster_core::pc_link::test_receive(key);
+    link.force(Config::Receive { port: 0, me, pairings }, &tx);
     let until = Instant::now() + Duration::from_secs(5);
     let port = loop {
         if let Some(p) = link.local_port() {
@@ -74,7 +77,10 @@ fn the_test_tone_arrives_in_the_stream() {
 
     // The sending PC: the test tone into a lan-audio sender
     let target = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let (sender, sink) = lan_audio::Sender::start(lan_audio::SenderConfig { target, name: "Test PC".into() }).unwrap();
+    let (mut me, pairing) = bluecaster_core::pc_link::test_send(key);
+    me.name = "Test PC".into();
+    let config = lan_audio::SenderConfig { target, me, pairing, want_mic: false };
+    let (sender, sink) = lan_audio::Sender::start(config, None).unwrap();
     let tone = Capture::open(&Source::TestTone, &options).unwrap().start(Box::new(sink)).unwrap();
 
     // Primed within a second, then 2 s of audio

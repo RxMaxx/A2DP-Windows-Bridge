@@ -59,10 +59,38 @@ const CLOSE_WAIT: Duration = Duration::from_millis(200);
 /// What a run does
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Config {
-    /// This PC's audio to `host` (an address or a name) at `port`
-    Send { host: String, port: u16, source: SendSource },
-    /// Other PCs' audio, on UDP `port` (0: any free port, for tests)
-    Receive { port: u16 },
+    /// This PC (`me`) sends its audio to `host` (an address or a name) at
+    /// `port`: to the receiving PC of `pairing` (None: not paired, nothing
+    /// is sent)
+    Send {
+        host: String,
+        port: u16,
+        source: SendSource,
+        me: lan_audio::Identity,
+        pairing: Option<lan_audio::Pairing>,
+        want_mic: bool,
+    },
+    /// Other PCs' audio, on UDP `port` (0: any free port, for tests): of
+    /// the PCs in `pairings` only
+    Receive { port: u16, me: lan_audio::Identity, pairings: Vec<lan_audio::Pairing> },
+}
+
+/// The command line's test pairing (--pc-link-key): both cores take these
+/// install ids and the key given on both command lines, so that two cores
+/// link without pairing (the tests, the emulator)
+pub const TEST_SENDER_ID: lan_audio::PeerId = *b"bc-test-sender\0\0";
+pub const TEST_RECEIVER_ID: lan_audio::PeerId = *b"bc-test-receiver";
+
+/// The sending side of the test pairing: this PC and its receiving PC
+pub fn test_send(key: [u8; 32]) -> (lan_audio::Identity, lan_audio::Pairing) {
+    let me = lan_audio::Identity { id: TEST_SENDER_ID, name: computer_name() };
+    (me, lan_audio::Pairing { peer_id: TEST_RECEIVER_ID, name: String::new(), key })
+}
+
+/// The receiving side of the test pairing: this PC and its sending PC
+pub fn test_receive(key: [u8; 32]) -> (lan_audio::Identity, Vec<lan_audio::Pairing>) {
+    let me = lan_audio::Identity { id: TEST_RECEIVER_ID, name: computer_name() };
+    (me, vec![lan_audio::Pairing { peer_id: TEST_SENDER_ID, name: String::new(), key }])
 }
 
 /// What the sending PC sends
@@ -77,13 +105,20 @@ pub enum SendSource {
 impl Config {
     /// The run the settings ask for; None while the link is off
     pub fn from_settings(s: &Settings) -> Option<Config> {
+        // PC link v2: core agent: this install's id (made once, kept), and
+        // the pairings of PcLinkSettings::paired with their keys (DPAPI,
+        // win_sys::dpapi); `send_to` picks the send role's pairing
+        let me = lan_audio::Identity { id: [0; 16], name: computer_name() };
         match s.pc_link()? {
             "send" => Some(Config::Send {
                 host: s.pc_link.host.trim().to_string(),
                 port: s.pc_link.port,
                 source: SendSource::Loopback,
+                me,
+                pairing: None,
+                want_mic: s.pc_link.mic,
             }),
-            "receive" => Some(Config::Receive { port: s.pc_link.port }),
+            "receive" => Some(Config::Receive { port: s.pc_link.port, me, pairings: Vec::new() }),
             _ => None,
         }
     }
@@ -188,8 +223,10 @@ fn start(config: Config, events: mpsc::Sender<ServiceEvent>) -> std::io::Result<
         let config = config.clone();
         let port = port.clone();
         std::thread::Builder::new().name("pc-link".into()).spawn(move || match config {
-            Config::Send { host, port, source } => send_loop(&host, port, source, ctx),
-            Config::Receive { port: wanted } => receive_loop(wanted, &port, ctx),
+            Config::Send { host, port, source, me, pairing, want_mic } => {
+                send_loop(&host, port, source, Link { me, pairing, want_mic }, ctx)
+            }
+            Config::Receive { port: wanted, me, pairings } => receive_loop(wanted, me, pairings, &port, ctx),
         })?
     };
     Ok(Run { config, stop, report, port, thread: Some(thread) })
@@ -267,7 +304,20 @@ pub(crate) fn send_state(stats: Option<SenderStats>, error: Option<ipc::Msg>) ->
         answered: stats.answered,
         packets: stats.packets,
         lost: stats.lost,
+        connected: stats.connected,
+        mic_arriving: stats.mic_arriving,
+        mic_packets: stats.mic_packets,
+        mic_lost: stats.mic_lost,
         ..ipc::PcLinkState::default()
+    }
+}
+
+/// Reports `key` until the run stops (nothing else to do)
+fn idle(ctx: &mut Ctx, key: &str) {
+    ctx.publish(send_state(None, error(key)));
+    while !ctx.stopping() {
+        ctx.wait(REPORT_EVERY);
+        ctx.publish(send_state(None, error(key)));
     }
 }
 
@@ -351,10 +401,9 @@ struct Captured {
 
 fn open_capture(
     source: SendSource,
-    sink: lan_audio::CaptureSink,
+    mut sink: lan_audio::CaptureSink,
     back: &mpsc::Sender<lan_audio::CaptureSink>,
 ) -> Option<Captured> {
-    let lent = Box::new(Lent { sink: Some(sink), back: back.clone() });
     let (what, default) = match source {
         SendSource::Loopback => (Source::SystemLoopback, session_host::devices::default_render_device()),
         SendSource::TestTone => (crate::measure::tone_source(), None),
@@ -372,9 +421,13 @@ fn open_capture(
         Ok(c) => c,
         Err(e) => {
             tracing::debug!("PC audio link: the capture did not open ({e})");
+            let _ = back.send(sink);
             return None;
         }
     };
+    // More than two channels are mixed down by their speakers
+    sink.set_channel_mask(capture.channel_mask());
+    let lent = Box::new(Lent { sink: Some(sink), back: back.clone() });
     let f = capture.format();
     match capture.start(lent) {
         Ok(running) => {
@@ -388,13 +441,23 @@ fn open_capture(
     }
 }
 
-fn send_loop(host: &str, port: u16, source: SendSource, mut ctx: Ctx) {
+/// The send role's identity and pairing
+struct Link {
+    me: lan_audio::Identity,
+    pairing: Option<lan_audio::Pairing>,
+    want_mic: bool,
+}
+
+fn send_loop(host: &str, port: u16, source: SendSource, link: Link, mut ctx: Ctx) {
+    // PC link v2: core agent: an empty host finds the paired PC by
+    // lan_audio::find (and again when it stops answering, Sender::set_target);
+    // the microphone into PcLinkSettings::mic_output through a MicHandler
+    let Some(pairing) = link.pairing else {
+        idle(&mut ctx, "error.pc_link_not_paired");
+        return;
+    };
     if host.is_empty() {
-        ctx.publish(send_state(None, error("error.pc_link_no_host")));
-        while !ctx.stopping() {
-            ctx.wait(REPORT_EVERY);
-            ctx.publish(send_state(None, error("error.pc_link_no_host")));
-        }
+        idle(&mut ctx, "error.pc_link_no_host");
         return;
     }
     let target = loop {
@@ -410,7 +473,6 @@ fn send_loop(host: &str, port: u16, source: SendSource, mut ctx: Ctx) {
         }
     };
     tracing::info!("PC audio link: sending ({})", if target.is_ipv4() { "IPv4" } else { "IPv6" });
-    let name = computer_name();
     let (back_tx, back_rx) = mpsc::channel();
     let mut sender: Option<lan_audio::Sender> = None;
     let mut sink: Option<lan_audio::CaptureSink> = None;
@@ -422,7 +484,9 @@ fn send_loop(host: &str, port: u16, source: SendSource, mut ctx: Ctx) {
     while !ctx.stopping() {
         let now = Instant::now();
         if sender.is_none() && now >= next_sender {
-            match lan_audio::Sender::start(SenderConfig { target, name: name.clone() }) {
+            let config =
+                SenderConfig { target, me: link.me.clone(), pairing: pairing.clone(), want_mic: link.want_mic };
+            match lan_audio::Sender::start(config, None) {
                 Ok((s, k)) => {
                     sender = Some(s);
                     sink = Some(k);
@@ -797,10 +861,12 @@ pub(crate) fn receive_state(
         peers: peers
             .into_iter()
             .map(|p| ipc::PcLinkPeer {
+                id: lan_audio::id_to_hex(&p.id),
                 name: p.name.clone(),
                 packets: p.packets,
                 lost: p.lost,
                 playing: playing[p.slot],
+                mic: p.wants_mic && p.mic_packets > 0,
             })
             .collect(),
         ..ipc::PcLinkState::default()
@@ -853,7 +919,16 @@ fn serve(
     }
 }
 
-fn receive_loop(wanted: u16, bound: &AtomicU16, mut ctx: Ctx) {
+fn receive_loop(
+    wanted: u16,
+    me: lan_audio::Identity,
+    pairings: Vec<lan_audio::Pairing>,
+    bound: &AtomicU16,
+    mut ctx: Ctx,
+) {
+    // PC link v2: core agent: pairing (Receiver::open_pairing, its events
+    // stored), the headset microphone into Receiver::mic_feed while
+    // MicFeed::wanted
     let playing = Arc::new(Playing::default());
     let (to_run_tx, to_run_rx) = mpsc::channel::<ToRun>();
     let mut receiver: Option<Receiver> = None;
@@ -865,7 +940,8 @@ fn receive_loop(wanted: u16, bound: &AtomicU16, mut ctx: Ctx) {
         if receiver.is_none() && now >= next_bind {
             let (tx, rx) = mpsc::channel();
             let handler = Handler::new(Box::new(LinkFeed), to_run_tx.clone(), rx, playing.clone(), REOPEN_EVERY);
-            match Receiver::start(wanted, Box::new(handler)) {
+            let config = lan_audio::ReceiverConfig { port: wanted, me: me.clone(), pairings: pairings.clone() };
+            match Receiver::start(config, Box::new(handler)) {
                 Ok(r) => {
                     bound.store(r.local_port(), Ordering::Release);
                     receiver = Some(r);
@@ -912,13 +988,11 @@ mod tests {
         assert_eq!(Config::from_settings(&s), None);
         s.pc_link.role = "send".into();
         s.pc_link.host = " pc2 ".into();
-        assert_eq!(
-            Config::from_settings(&s),
-            Some(Config::Send { host: "pc2".into(), port: ipc::PC_LINK_PORT, source: SendSource::Loopback })
-        );
+        let Some(Config::Send { host, port, source, .. }) = Config::from_settings(&s) else { panic!("not send") };
+        assert_eq!((host.as_str(), port, source), ("pc2", ipc::PC_LINK_PORT, SendSource::Loopback));
         s.pc_link.role = "receive".into();
         s.pc_link.port = 50_000;
-        assert_eq!(Config::from_settings(&s), Some(Config::Receive { port: 50_000 }));
+        assert!(matches!(Config::from_settings(&s), Some(Config::Receive { port: 50_000, .. })));
         s.debug_mode = false;
         assert_eq!(Config::from_settings(&s), None);
     }
@@ -947,7 +1021,14 @@ mod tests {
 
     #[test]
     fn the_receive_state_lists_the_senders_in_slot_order() {
-        let peer = |slot, name: &str, packets| PeerInfo { slot, name: name.into(), rate: 48_000, packets, lost: 1 };
+        let peer = |slot, name: &str, packets| PeerInfo {
+            slot,
+            name: name.into(),
+            rate: 48_000,
+            packets,
+            lost: 1,
+            ..PeerInfo::default()
+        };
         let peers = [peer(2, "C", 30), peer(0, "A", 10), peer(1, "", 20)];
         let s = receive_state(&peers, [true, false, true, false], true, None);
         assert_eq!(s.role, "receive");
@@ -1270,7 +1351,7 @@ mod tests {
             events: tx,
             last: None,
         };
-        let peer = |packets| ipc::PcLinkPeer { name: "A".into(), packets, lost: 0, playing: true };
+        let peer = |packets| ipc::PcLinkPeer { name: "A".into(), packets, playing: true, ..Default::default() };
         let state = |packets, error| ipc::PcLinkState {
             role: "receive".into(),
             error,

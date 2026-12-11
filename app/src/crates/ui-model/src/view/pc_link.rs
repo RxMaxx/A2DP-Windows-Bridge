@@ -99,7 +99,7 @@ mod tests {
     }
 
     fn peer(name: &str, playing: bool) -> PcLinkPeer {
-        PcLinkPeer { name: name.into(), packets: 100, lost: 1, playing }
+        PcLinkPeer { name: name.into(), packets: 100, lost: 1, playing, ..Default::default() }
     }
 
     #[test]
