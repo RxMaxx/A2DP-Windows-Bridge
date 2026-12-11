@@ -211,11 +211,6 @@ pub fn radios(
     in_use: Option<&str>,
     windows_on: Option<bool>,
 ) -> Radios {
-    let virtual_controller = |r: &win_sys::bt_radios::WindowsRadio| {
-        r.instance_ids.iter().any(|id| {
-            win_sys::usb_adapters::parse_vid_pid(id) == Some(hci_transport::shared::VIRTUAL_CONTROLLER_USB_ID)
-        })
-    };
     let usb: Vec<RadioIn> = adapters
         .iter()
         .map(|a| {
@@ -237,12 +232,21 @@ pub fn radios(
         .collect();
     let other_bus = windows
         .iter()
-        .filter(|r| !virtual_controller(r))
+        .filter(|r| !shared_radio_controller(r))
         .filter(|r| !adapters.iter().any(|a| r.on_device(&a.device.instance_id)))
         .filter(|r| !r.instance_ids.iter().any(|id| id.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(r"USB\"))))
         .map(|r| r.manufacturer)
         .collect();
     Radios { usb, other_bus, windows_on }
+}
+
+/// The virtual controller Windows is given while the adapter is shared
+/// (hci_transport::shared): a radio of Windows' stack on BlueCaster's own
+/// adapter, not another one
+pub fn shared_radio_controller(r: &win_sys::bt_radios::WindowsRadio) -> bool {
+    r.instance_ids
+        .iter()
+        .any(|id| win_sys::usb_adapters::parse_vid_pid(id) == Some(hci_transport::shared::VIRTUAL_CONTROLLER_USB_ID))
 }
 
 fn company(id: Option<u16>) -> Option<String> {

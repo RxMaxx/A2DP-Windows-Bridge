@@ -1077,22 +1077,15 @@ fn other_radio(adapters: &[AdapterInfo]) -> Option<OtherRadio> {
     if !adapters.iter().any(|a| a.driver == DriverKind::Winusb) {
         return None;
     }
-    let radio = win_sys::bt_radios::radios().into_iter().find(|r| !r.name.is_empty() && !shared_radio_controller(r))?;
+    let radio = win_sys::bt_radios::radios()
+        .into_iter()
+        .find(|r| !r.name.is_empty() && !bluecaster_core::environment::shared_radio_controller(r))?;
     if win_sys::bt_radios::switched_on() == Some(false) {
         return None;
     }
     let paired =
         win_sys::bt_paired::paired_devices().is_ok_and(|list| list.iter().any(|d| d.remembered || d.authenticated));
     Some(OtherRadio { name: radio.name, paired })
-}
-
-/// The virtual controller Windows is given while the adapter is shared
-/// (hci_transport::shared): a radio of Windows' stack on BlueCaster's own
-/// adapter
-fn shared_radio_controller(r: &win_sys::bt_radios::WindowsRadio) -> bool {
-    r.instance_ids
-        .iter()
-        .any(|id| win_sys::usb_adapters::parse_vid_pid(id) == Some(hci_transport::shared::VIRTUAL_CONTROLLER_USB_ID))
 }
 
 /// The WinUSB adapters that share a USB hub with a 2.4 GHz receiver
