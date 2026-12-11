@@ -74,7 +74,9 @@ Usage: bluecaster-core --cli [-d XX:XX:XX:XX:XX:XX] [options]
   --force-codec         a codec -c the device does not offer is asked for anyway
   --unlisted-options    the codec's settings beyond what the device lists
   -m <mode>             capture: loopback (default), virtual, app, bluetooth (with
-                        --a2dp-sink: what the sink receives; in place of --test-tone)
+                        --a2dp-sink: what the sink receives; in place of --test-tone),
+                        pc_link (what another PC sends over the PC audio link, on
+                        --pc-link-port; in place of --test-tone)
   --audio-device <id>   render device for -m virtual
   --app <exe>           executable for -m app
   --rate <hz>           capture sample rate (default: 48 kHz, or the best the device lists)
@@ -264,6 +266,14 @@ A2DP sink (developer tool):
                         aptx, aptxhd, aptxll, faststream, opus, opus05, ssc;
                         SBC always). Default: all but opus
 
+PC audio link (developer tool):
+  --pc-link-send <host> send this PC's audio (the test tone with --test-tone) to
+                        the PC at <host> (an address or a name, optionally with
+                        :<port>) and nothing else: no Bluetooth. Prints
+                        'pc link: <state>' lines until --duration or Ctrl+C
+  --pc-link-port <port> the UDP port: with --pc-link-send the receiving PC's,
+                        with -m pc_link the one listened on (default 51210)
+
 More headphones (developer tool):
   --also <address>[,<address>]
                         with -d: these headphones (up to 3) play the same
@@ -438,6 +448,10 @@ struct Args {
     /// --sink-codecs: the codecs the tool offers (None: the default ones)
     sink_codecs: Option<Vec<CodecKind>>,
     also: AlsoArgs,
+    /// --pc-link-send: only the PC audio link's send role, to this host
+    pc_link_send: Option<String>,
+    /// --pc-link-port (None: ipc::PC_LINK_PORT)
+    pc_link_port: Option<u16>,
 }
 
 /// More headphones (developer tool) options
@@ -642,6 +656,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
         sink_hci_tcp: None,
         sink_codecs: None,
         also: AlsoArgs::default(),
+        pc_link_send: None,
+        pc_link_port: None,
     };
     let mut it = args.iter().peekable();
     let value = |it: &mut std::iter::Peekable<std::slice::Iter<String>>, name: &str| {
@@ -836,6 +852,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 );
             }
             "--hci-tcp" => a.hci_tcp = Some(value(&mut it, "--hci-tcp")?),
+            "--pc-link-send" => a.pc_link_send = Some(value(&mut it, "--pc-link-send")?),
+            "--pc-link-port" => {
+                let v = value(&mut it, "--pc-link-port")?;
+                a.pc_link_port = Some(v.parse().map_err(|_| "--pc-link-port takes a port (0 to 65535)")?);
+            }
             "--hci-capture" => a.hci_capture = Some(value(&mut it, "--hci-capture")?.into()),
             "--hci-capture-keep" => {
                 a.hci_capture_keep = match value(&mut it, "--hci-capture-keep")?.as_str() {
@@ -1039,6 +1060,12 @@ fn parse(args: &[String]) -> Result<Args, String> {
     if !a.also.devices.is_empty() && (a.device.is_none() || a.le.on) {
         return Err("--also needs -d (an A2DP stream)".into());
     }
+    if a.pc_link_port.is_some() && a.pc_link_send.is_none() && a.mode != "pc_link" {
+        return Err("--pc-link-port needs --pc-link-send or -m pc_link".into());
+    }
+    if a.pc_link_send.as_deref().is_some_and(|h| h.trim().is_empty()) {
+        return Err("--pc-link-send needs the receiving PC's address".into());
+    }
     if a.asha.aids.is_empty() && (a.asha.delay_ms != 0 || a.asha.volume.is_some()) {
         return Err("--asha-delay and --asha-volume need --asha".into());
     }
@@ -1111,6 +1138,11 @@ pub fn run(args: &[String]) -> i32 {
     {
         let running = running.clone();
         let _ = ctrlc::set_handler(move || running.store(false, Ordering::Release));
+    }
+
+    // Only the PC audio link's sending side: no service, no Bluetooth
+    if let Some(host) = &a.pc_link_send {
+        return pc_link_send(&a, host, &running);
     }
 
     match (&a.hci_tcp, &a.usb) {
@@ -1411,6 +1443,9 @@ pub fn run(args: &[String]) -> i32 {
     bluecaster_core::measure::set_signal(a.test_signal);
     let source = if a.mode == "bluetooth" {
         SourceRequest::Received
+    } else if a.mode == "pc_link" {
+        pc_link_receive(&a, &service);
+        SourceRequest::PcLink
     } else if a.test_tone {
         SourceRequest::TestTone
     } else {
@@ -1787,7 +1822,8 @@ fn stream_session(
                 | ServiceEvent::HidCheck
                 | ServiceEvent::HidHealth
                 | ServiceEvent::Sink
-                | ServiceEvent::Outputs,
+                | ServiceEvent::Outputs
+                | ServiceEvent::PcLink,
             ) => {}
             // --ipc: the clients get the button
             Ok(ServiceEvent::Button(b)) => {
@@ -2032,6 +2068,66 @@ fn sink_run(a: &Args, service: &Service, running: &AtomicBool) -> i32 {
     }
     print_sink_totals(status.as_ref());
     service.sink_stop();
+    0
+}
+
+/// -m pc_link: the PC audio link receives on --pc-link-port for the
+/// stream's source, whatever the settings say
+fn pc_link_receive(a: &Args, service: &Service) {
+    let port = a.pc_link_port.unwrap_or(ipc::PC_LINK_PORT);
+    service.pc_link_force(bluecaster_core::pc_link::Config::Receive { port });
+    // Bound within moments, or the error shows in the state
+    let until = Instant::now() + Duration::from_secs(2);
+    while service.pc_link_port().is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    match (service.pc_link_port(), service.pc_link_status().and_then(|s| s.error)) {
+        (Some(p), _) => outln!("pc link: listening on UDP port {p}"),
+        (None, Some(e)) => eoutln!("pc link: {}", e.key),
+        (None, None) => eoutln!("pc link: not listening yet"),
+    }
+}
+
+/// --pc-link-send: this PC's audio (or the test tone) to another PC until
+/// --duration or Ctrl+C, without a service or Bluetooth; the exit code
+fn pc_link_send(a: &Args, host: &str, running: &AtomicBool) -> i32 {
+    use bluecaster_core::pc_link::{Config, PcLink, SendSource};
+    bluecaster_core::measure::set_signal(a.test_signal);
+    let source = if a.test_tone { SendSource::TestTone } else { SendSource::Loopback };
+    let port = a.pc_link_port.unwrap_or(ipc::PC_LINK_PORT);
+    let (tx, rx) = mpsc::channel();
+    let link = PcLink::default();
+    link.force(Config::Send { host: host.trim().to_string(), port, source }, &tx);
+    outln!("pc link: sending {} to port {port}", if a.test_tone { "the test tone" } else { "this PC's audio" });
+    let started = Instant::now();
+    let mut last = String::new();
+    let mut last_stats: Option<Instant> = None;
+    let mut status = None;
+    while running.load(Ordering::Acquire) {
+        let _ = rx.recv_timeout(Duration::from_millis(100));
+        status = link.status();
+        let Some(s) = status.as_ref() else { break };
+        let line = match &s.error {
+            Some(e) => format!("error {}", e.key),
+            None => format!("sending, answered {}", s.answered),
+        };
+        if line != last {
+            outln!("pc link: {line}");
+            last = line;
+        }
+        if s.error.is_none() && last_stats.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
+            last_stats = Some(Instant::now());
+            outln!("pc link: stats: {} packets, {} lost", s.packets, s.lost);
+        }
+        if a.duration.is_some_and(|d| started.elapsed() >= Duration::from_secs(d)) {
+            outln!("\n--duration {} s reached", a.duration.unwrap_or_default());
+            break;
+        }
+    }
+    link.stop();
+    if let Some(s) = status {
+        outln!("pc link: totals: {} packets, {} lost, answered {}", s.packets, s.lost, s.answered);
+    }
     0
 }
 
@@ -2592,6 +2688,8 @@ fn le_source(a: &Args) -> SourceRequest {
     }
     if a.mode == "bluetooth" {
         SourceRequest::Received
+    } else if a.mode == "pc_link" {
+        SourceRequest::PcLink
     } else if a.test_tone {
         SourceRequest::TestTone
     } else if a.mode == "virtual" && !a.audio_device.is_empty() {

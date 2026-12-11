@@ -106,6 +106,10 @@ Plays a phone or another PC through this PC, as a Bluetooth speaker does (see [A
 
 Plays the stream on more headphones at the same time (see [More Headphones](#more-headphones)).
 
+### PC audio link {#developer-pc-link}
+
+Plays other PCs' audio on this PC's headphones over your home network (see [PC Audio Link](#pc-audio-link)).
+
 ### Chip {#developer-chip}
 
 - Runs a chip script on an adapter with WinUSB: requests to the chip, typed in or loaded from a file.
@@ -478,6 +482,23 @@ Windows audio plays on up to 3 more headphones at once, alongside the stream's o
 - Doesn't work with LE Audio streams. Headset mode (the voice link) pauses the added headphones along with the stream.
 
 From the command line: `bluecaster-core.exe --cli -d <address> --also <address>[,<address>]`, with `--also-at`, `--also-for`, `--also-offset`, `--also-codec` and `--also-codec-at` (see `--help`).
+
+## PC Audio Link {#pc-audio-link}
+
+Hear other PCs on the headphones connected to this PC. Each PC sends what it plays over your home network. Up to 4 PCs can send to one PC.
+
+- On every PC, turn on **Settings > Developer mode**, then **Developer > Features > PC audio link**.
+- On the PC with the headphones, choose **Play other PCs' audio** in **Tools > PC audio link**. When Windows asks, allow BlueCaster through Windows Firewall.
+- On each other PC, choose **Send this PC's audio**, then enter the receiving PC's IP address or PC name under **Receiving PC**. The tool shows **Connected to the receiving PC** once that PC answers.
+- All PCs use port 51210 unless you change **Port**. Use the same port on every PC.
+- On the receiving PC, the other PCs' audio plays on the Windows default output and mixes with that PC's own sound. With the usual Output Source, the headphones play both.
+- To send one PC's audio straight to the headphones, choose **Received from another PC** as the device's Output Source on **Audio Devices**. Then only the first PC to send audio plays.
+- The sending PC keeps playing through its own speakers, unless its default output is muted or is a virtual device.
+- The audio arrives about 50 to 100 ms later than the sending PC's own sound.
+- The sending PC shows the packets sent and lost. The receiving PC lists each sending PC with its packet counts and whether that PC is playing.
+
+{: .warning }
+The audio is not encrypted, and any PC on the network can send to the receiving PC. Use the PC audio link only on your home network.
 
 ## Services and Pairing Keys {#shared-pairing}
 

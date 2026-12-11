@@ -48,6 +48,8 @@ time = { version = "0.3", features = ["local-offset"] }
 if-addrs = "0.15"
 # firmware.rs: checks the Realtek files fetched from linux-firmware
 sha2 = "0.10"
+# pc_link.rs: the PC audio link's sender and receiver
+lan-audio.workspace = true
 
 [dev-dependencies]
 # le_stream.rs tests: a microphone ring without a stack

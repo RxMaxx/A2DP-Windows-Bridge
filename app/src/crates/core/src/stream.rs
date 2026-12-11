@@ -165,7 +165,13 @@ impl StreamRequest {
     /// nothing it plays is the stream's)
     pub fn mutes_output(&self, source: &SourceRequest) -> bool {
         self.mute_output
-            && !matches!(source, SourceRequest::TestTone | SourceRequest::InputDevice { .. } | SourceRequest::Received)
+            && !matches!(
+                source,
+                SourceRequest::TestTone
+                    | SourceRequest::InputDevice { .. }
+                    | SourceRequest::Received
+                    | SourceRequest::PcLink
+            )
     }
 }
 
@@ -174,7 +180,8 @@ impl StreamRequest {
 /// the Windows default output while the session runs (issue #86).
 /// InputDevice: a recording device (microphone, line in), recorded as it is
 /// (developer mode, the Auracast tab). Received: what the A2DP sink tool
-/// receives from a phone or another PC (developer mode).
+/// receives from a phone or another PC (developer mode). PcLink: what
+/// another PC sends over the PC audio link (developer mode, crate::pc_link).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceRequest {
     SystemLoopback,
@@ -184,6 +191,7 @@ pub enum SourceRequest {
     Application { exe: String },
     TestTone,
     Received,
+    PcLink,
 }
 
 impl SourceRequest {
@@ -216,6 +224,7 @@ impl SourceRequest {
             SourceRequest::Application { exe } => ("app", exe.clone()),
             SourceRequest::TestTone => ("tone", String::new()),
             SourceRequest::Received => ("bluetooth", String::new()),
+            SourceRequest::PcLink => ("pc_link", String::new()),
         };
         SourceInfo { kind, name, waiting: false }
     }
@@ -231,6 +240,7 @@ impl std::fmt::Display for SourceRequest {
             SourceRequest::Application { exe } => write!(f, "app {exe}"),
             SourceRequest::TestTone => f.write_str("test tone"),
             SourceRequest::Received => f.write_str("Bluetooth receive"),
+            SourceRequest::PcLink => f.write_str("PC audio link"),
         }
     }
 }
@@ -871,6 +881,7 @@ fn open_source(request: &SourceRequest, rate: u32) -> Result<Option<(DeviceSourc
     let source = match request {
         SourceRequest::TestTone => crate::measure::tone_source(),
         SourceRequest::Received => Source::Received,
+        SourceRequest::PcLink => Source::PcLink,
         SourceRequest::SystemLoopback => Source::SystemLoopback,
         SourceRequest::VirtualDevice { id, .. } => {
             if id.is_empty() {

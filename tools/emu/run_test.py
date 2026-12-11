@@ -668,6 +668,8 @@ AGENT_STARTED = re.compile(r'session agent: started \(process (\d+)\)')
 # The agent cases with an agent started by hand before the core (its
 # output: agent.log); it is the one killed in AGENT_KILL
 AGENT_FIRST = {'sbc-agent-first', 'sbc-agent-replaced'}
+# Cases whose core gets an instance of its own (sink_tests.py adds to it)
+OWN_INSTANCE = set()
 AGENT_ON = [('bluecaster.log', 'audio capture: through a capture agent', 1),
             ('bluecaster.log', 'session agent: started (process', 1),
             ('bluecaster.log', 'session agent: connected (process', 1),
@@ -1426,7 +1428,7 @@ def run_codec(args, codec, port):
     hand_agent = None
     try:
         env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'))  # isolated link keys
-        if any(a in bluecaster_args for a in ('--session-agent', '--capture-agent')):
+        if any(a in bluecaster_args for a in ('--session-agent', '--capture-agent')) or codec in OWN_INSTANCE:
             env['BLUECASTER_INSTANCE'] = f'emu-{codec}-{port}'  # its own agent pipe
         if codec in AGENT_FIRST:
             agent_log = open(os.path.join(out, 'agent.log'), 'w', encoding='utf-8', errors='replace')

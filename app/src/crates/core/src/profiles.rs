@@ -581,6 +581,9 @@ impl Profile {
             // What the A2DP sink tool receives (developer mode; System
             // Loopback without it, Settings::source_in_force)
             "bluetooth" => SourceRequest::Received,
+            // What the PC audio link receives (developer mode, its role
+            // "receive"; System Loopback without it)
+            "pc_link" => SourceRequest::PcLink,
             // "loopback", "output" without a device (none chosen: the
             // default output), and v1's legacy "apo"
             _ => SourceRequest::SystemLoopback,
@@ -1618,6 +1621,17 @@ mod tests {
         let p = Profile { capture_mode: "bluetooth".into(), ..Profile::default() };
         assert_eq!(p.source(), SourceRequest::Received);
         assert_eq!(p.source().info().kind, "bluetooth");
+    }
+
+    #[test]
+    fn the_pc_link_mode_is_the_pc_audio_link() {
+        let p = Profile { capture_mode: "pc_link".into(), ..Profile::default() };
+        assert_eq!(p.source(), SourceRequest::PcLink);
+        assert_eq!(p.source().info().kind, "pc_link");
+        // Saved and read back as it was
+        let back: Profile = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.capture_mode, "pc_link");
+        assert_eq!(back.source(), SourceRequest::PcLink);
     }
 
     #[test]

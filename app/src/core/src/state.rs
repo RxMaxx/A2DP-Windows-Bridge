@@ -554,6 +554,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         all_audio_devices: s.all_audio_devices,
         developer_mode: s.debug_mode,
         dev_features: s.dev_features,
+        pc_link: s.pc_link.clone(),
         shared_radio_enabled: s.shared_radio_enabled,
         shared_radio_adapter: s.shared_radio_adapter.clone(),
         shared_radio_peers: s
@@ -822,6 +823,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.all_audio_devices = s.all_audio_devices;
     c.debug_mode = s.developer_mode;
     c.dev_features = s.dev_features;
+    c.pc_link.clone_from(&s.pc_link);
     c.shared_radio_enabled = s.shared_radio_enabled;
     c.shared_radio_adapter.clone_from(&s.shared_radio_adapter);
     c.shared_radio_peers = shared_radio_peers(&s.shared_radio_peers);
@@ -1905,7 +1907,8 @@ pub struct BroadcastStream {
 /// The source of a broadcast (stream.start_broadcast, auracast.set_source):
 /// "tone", "loopback" (also empty), "output" / "virtual" (the loopback of
 /// the output device `id`), "input" (the recording device `id`) or
-/// "bluetooth" (what the A2DP sink tool receives). None:
+/// "bluetooth" (what the A2DP sink tool receives) or "pc_link" (what the PC
+/// audio link receives). None:
 /// "app", which the broadcast refuses itself (error.le_audio_capture).
 pub fn broadcast_source(
     kind: &str,
@@ -1926,6 +1929,7 @@ pub fn broadcast_source(
     Ok(Some(match kind.as_str() {
         "tone" => SourceRequest::TestTone,
         "bluetooth" => SourceRequest::Received,
+        "pc_link" => SourceRequest::PcLink,
         "" | "loopback" => SourceRequest::SystemLoopback,
         "output" | "virtual" => {
             device("output device")?;
@@ -3024,6 +3028,7 @@ impl CoreState {
             service_mode,
             sink: None,
             outputs: Vec::new(),
+            pc_link: service.pc_link_status(),
             capture: None,
             // Set by logging::init, first thing in main
             clock_ms: crate::logging::hub().clock(),
@@ -3199,6 +3204,7 @@ impl CoreState {
                 Event::HidHealth(h) => s.hid_health = h.clone(),
                 Event::Sink(v) => s.sink = v.clone(),
                 Event::Outputs(v) => s.outputs = v.clone(),
+                Event::PcLink(v) => s.pc_link = v.clone(),
                 // Not state: no revision
                 Event::Link(_)
                 | Event::Log(_)
@@ -3691,6 +3697,14 @@ impl CoreState {
                 let v = to_ipc_outputs(&self.service);
                 if v != s.outputs {
                     self.publish(Event::Outputs(v));
+                }
+                return;
+            }
+            // PC audio link (developer mode)
+            ServiceEvent::PcLink => {
+                let v = self.service.pc_link_status();
+                if v != s.pc_link {
+                    self.publish(Event::PcLink(v));
                 }
                 return;
             }
@@ -6868,6 +6882,7 @@ mod tests {
         assert_eq!(source("loopback", None, None).unwrap(), SourceRequest::SystemLoopback);
         assert_eq!(source("", None, None).unwrap(), SourceRequest::SystemLoopback);
         assert_eq!(source("bluetooth", None, None).unwrap(), SourceRequest::Received);
+        assert_eq!(source("pc_link", None, None).unwrap(), SourceRequest::PcLink);
         let output = SourceRequest::OutputDevice { id: "{spk}".into(), name: "Speakers".into(), auto_switch: false };
         assert_eq!(source("output", Some("{spk}"), Some("Speakers")).unwrap(), output);
         // An older client's virtual device: the same loopback, the default output left alone
