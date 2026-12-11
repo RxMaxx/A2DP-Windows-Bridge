@@ -281,6 +281,7 @@ mod tests {
             Method::DevCompareWindowsKeys { adapter: addr() },
             Method::AdapterAssignWinusb { instance_id: "x".into() },
             Method::AdapterRestoreDriver { instance_id: "x".into() },
+            Method::AdapterRepair { instance_id: "x".into(), action: ipc::RepairAction::Restart },
             Method::AdapterProbe { instance_id: "x".into() },
             Method::AdapterRunScript { instance_id: "x".into(), script: String::new(), allow_writes: false },
             Method::AudioInstallVbCable,

@@ -358,6 +358,60 @@ pub fn last_opened_instance() -> Option<String> {
     LAST_OPENED_INSTANCE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// How Windows refused to open an adapter or its interface (nusb's kind of
+/// error)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenRefusal {
+    /// Another program (or driver) holds it
+    Busy,
+    /// It went away
+    Disconnected,
+    PermissionDenied,
+    Other,
+}
+
+impl From<nusb::ErrorKind> for OpenRefusal {
+    fn from(kind: nusb::ErrorKind) -> Self {
+        match kind {
+            nusb::ErrorKind::Busy => OpenRefusal::Busy,
+            nusb::ErrorKind::Disconnected => OpenRefusal::Disconnected,
+            nusb::ErrorKind::PermissionDenied => OpenRefusal::PermissionDenied,
+            _ => OpenRefusal::Other,
+        }
+    }
+}
+
+/// Why the last open of a [`UsbTransport`] found no adapter it could use:
+/// what the core looks into to tell the user the cause. The instance IDs
+/// name the device for that lookup only (never logged).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenFailure {
+    /// No USB device the selector takes
+    NoneFound,
+    /// The adapter is not on WinUSB (its driver's service, if any)
+    WrongDriver { instance_id: String, driver: Option<String> },
+    /// Windows refused to open the device (the Win32 error, if any)
+    Open { instance_id: String, refusal: OpenRefusal, code: Option<u32> },
+    /// The device opened, but WinUSB could not take interface 0: right
+    /// after an assignment Windows still runs the old driver (issue #81,
+    /// error 50)
+    Claim { instance_id: String, refusal: OpenRefusal, code: Option<u32> },
+    /// Interface 0 lacks the HCI event and ACL endpoints: not the
+    /// Bluetooth interface
+    NoHciEndpoints { instance_id: String },
+}
+
+static LAST_FAILURE: Mutex<Option<OpenFailure>> = Mutex::new(None);
+
+/// Why the last open failed; None after an open that worked (or before any)
+pub fn last_open_failure() -> Option<OpenFailure> {
+    LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn set_open_failure(failure: Option<OpenFailure>) {
+    *LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = failure;
+}
+
 /// Which adapter to open
 #[derive(Debug, Clone, Default)]
 pub struct UsbSelector {
@@ -1084,6 +1138,10 @@ impl UsbTransport {
             }
             return Ok(found);
         }
+        set_open_failure(Some(match &wrong_driver {
+            Some(c) => OpenFailure::WrongDriver { instance_id: c.instance_id.clone(), driver: c.driver.clone() },
+            None => OpenFailure::NoneFound,
+        }));
         Err(match wrong_driver {
             Some(c) => format!(
                 "adapter {:04X}:{:04X} uses driver {} instead of WinUSB",
@@ -1271,32 +1329,52 @@ impl HciBackend for UsbTransport {
         // skipped, as v1's usb_open tried every device
         let mut last_error = String::new();
         let mut opened = None;
+        set_open_failure(None);
         tracing::debug!("USB: opening an adapter ({:?})", self.selector);
-        for info in self.find()? {
+        let found = self.find().inspect_err(|_| {
+            if last_open_failure().is_none() {
+                set_open_failure(Some(OpenFailure::NoneFound));
+            }
+        })?;
+        for info in found {
             let (vid, pid) = (info.vendor_id(), info.product_id());
+            let instance_id = info.instance_id().to_string_lossy().into_owned();
             tracing::debug!(
-                "USB: trying {vid:04X}:{pid:04X} {} (bus {:?}, port chain {:?}, driver {:?})",
-                info.instance_id().to_string_lossy(),
+                "USB: trying {vid:04X}:{pid:04X} {instance_id} (bus {:?}, port chain {:?}, driver {:?})",
                 info.bus_id(),
                 info.port_chain(),
                 info.driver()
             );
-            let attempt =
-                info.open().wait().map_err(|e| format!("cannot open {vid:04X}:{pid:04X}: {e}")).and_then(|device| {
+            let failure = |make: fn(String, OpenRefusal, Option<u32>) -> OpenFailure, e: &nusb::Error| {
+                make(instance_id.clone(), e.kind().into(), e.os_error())
+            };
+            let attempt = info
+                .open()
+                .wait()
+                .map_err(|e| {
+                    let f = failure(|i, r, c| OpenFailure::Open { instance_id: i, refusal: r, code: c }, &e);
+                    (format!("cannot open {vid:04X}:{pid:04X}: {e}"), f)
+                })
+                .and_then(|device| {
                     log_layout(&device);
-                    let interface = device
-                        .claim_interface(0)
-                        .wait()
-                        .map_err(|e| {
-                            // Seen right after WinUSB was assigned while
-                            // Windows still had the old driver loaded (issue
-                            // #81: "failed to initialize WinUSB (error 50)")
+                    let interface = device.claim_interface(0).wait().map_err(|e| {
+                        // Seen right after WinUSB was assigned while
+                        // Windows still had the old driver loaded (issue
+                        // #81: "failed to initialize WinUSB (error 50)")
+                        let f = failure(|i, r, c| OpenFailure::Claim { instance_id: i, refusal: r, code: c }, &e);
+                        (
                             format!(
                                 "cannot claim interface 0 of {vid:04X}:{pid:04X}: {e} (if WinUSB was just assigned: replug the adapter or restart Windows)"
-                            )
-                        })?;
-                    let endpoints = hci_endpoints(&interface)
-                        .ok_or_else(|| format!("{vid:04X}:{pid:04X} lacks the HCI event / ACL endpoints"))?;
+                            ),
+                            f,
+                        )
+                    })?;
+                    let endpoints = hci_endpoints(&interface).ok_or_else(|| {
+                        (
+                            format!("{vid:04X}:{pid:04X} lacks the HCI event / ACL endpoints"),
+                            OpenFailure::NoHciEndpoints { instance_id: instance_id.clone() },
+                        )
+                    })?;
                     Ok((device, interface, endpoints))
                 });
             match attempt {
@@ -1304,15 +1382,17 @@ impl HciBackend for UsbTransport {
                     opened = Some((info, o));
                     break;
                 }
-                Err(e) => {
+                Err((e, failure)) => {
                     tracing::warn!(target: "hci", "USB: {e}; trying the next adapter, if any");
                     last_error = e;
+                    set_open_failure(Some(failure));
                 }
             }
         }
         let Some((info, (device, interface, (event_addr, acl_in_addr, acl_out_addr)))) = opened else {
             return Err(last_error);
         };
+        set_open_failure(None);
         let (vid, pid) = (info.vendor_id(), info.product_id());
         *LAST_OPENED.lock().unwrap_or_else(|e| e.into_inner()) = Some((vid, pid));
         *LAST_OPENED_INSTANCE.lock().unwrap_or_else(|e| e.into_inner()) =

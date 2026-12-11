@@ -31,8 +31,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// events (after 3.0.2), "tool_controls" for profile.set_headset_mic,
 /// profile.set_mic_muted, profile.set_media_eq and stream.volume_step
 /// (after 3.0.3), "hid-host" for the hid.* methods and the
-/// [`Event::HidDevices`] events (experimental, issue #413)
-pub const FEATURES: &[&str] = &["rfcomm", "media_button", "tool_controls", "hid-host", "stream_resync"];
+/// [`Event::HidDevices`] events (experimental, issue #413), "adapter_repair"
+/// for adapter.repair
+pub const FEATURES: &[&str] =
+    &["rfcomm", "media_button", "tool_controls", "hid-host", "stream_resync", "adapter_repair"];
 
 /// The largest step of `stream.volume_step`, either way: the whole AVRCP
 /// range (0..127)
@@ -163,6 +165,62 @@ pub struct AdapterInfo {
     /// driver firmware, as found now; None if it comes from elsewhere
     #[serde(default)]
     pub driver_firmware: Option<DriverFirmware>,
+    /// Device Manager's problem code of the adapter (10, 22, 31, 43, ...);
+    /// None while it has none
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub problem_code: Option<u32>,
+    /// What keeps the adapter from working as its driver says, and its fix;
+    /// None while nothing does (also from a core that does not tell)
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub health: Option<AdapterHealth>,
+}
+
+/// What keeps an adapter from working ([`AdapterInfo::health`])
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct AdapterHealth {
+    pub issue: AdapterIssue,
+    /// What to tell the user (`error.adapter_*`): the same text a failed
+    /// start of the stack shows for it
+    pub message: Msg,
+    /// What adapter.repair can do about it; None: only the user can (or
+    /// a repair was tried and did not help)
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub fix: Option<RepairAction>,
+}
+
+/// The kind of [`AdapterHealth`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterIssue {
+    /// Disabled in Windows (problem code 22)
+    Disabled,
+    /// A driver change waits for a restart of the device or of Windows
+    /// (problem code 14, or Windows' restart flag)
+    RestartPending,
+    /// Windows could not start it (problem codes 10, 31, 43)
+    StartFailed,
+    /// Another problem code
+    Problem,
+    /// A function of the composite adapter has WinUSB instead of the
+    /// adapter itself (issue #674)
+    WrongNode,
+}
+
+/// What adapter.repair does (administrator prompt)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum RepairAction {
+    /// Enables the disabled adapter
+    Enable,
+    /// Restarts it, has Windows retry its installation, then resets its USB
+    /// port, each once, until it runs; its driver stays
+    Restart,
+    /// Gives the function's WinUSB back to Windows and assigns WinUSB to
+    /// the adapter itself
+    MoveDriver,
 }
 
 /// Firmware from a vendor's Windows driver ([`AdapterInfo::driver_firmware`])
@@ -3221,6 +3279,10 @@ pub enum Method {
     /// Back to the previous driver (UAC prompt) -> AdapterInfo[]
     #[serde(rename = "adapter.restore_driver")]
     AdapterRestoreDriver { instance_id: String },
+    /// Repairs what AdapterInfo::health names (UAC prompt) -> AdapterInfo[]
+    /// (feature "adapter_repair")
+    #[serde(rename = "adapter.repair")]
+    AdapterRepair { instance_id: String, action: RepairAction },
     /// -> WindowsPairedDevice[]: every device Windows' Bluetooth paired
     /// through the adapter with this instance ID (classic and LE, audio or
     /// not, each once; the ones that are not audio first): what stops

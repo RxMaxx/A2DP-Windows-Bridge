@@ -997,9 +997,6 @@ fn vendor_note(vendor: ChipVendor, vid: u16, pid: u16) -> Option<Msg> {
     Some(Msg::new(key))
 }
 
-/// Device Manager's "Windows cannot start this device until it restarts"
-const CM_PROB_NEED_RESTART: u32 = 14;
-
 /// LE Audio of the adapter BlueCaster uses (AdapterState::le_audio): the
 /// running stack's, else what a stack found out on the first WinUSB adapter
 fn le_audio_now(running: Option<bool>, adapters: &[AdapterInfo]) -> Option<bool> {
@@ -1114,12 +1111,68 @@ fn windows_radio(
         .or_else(|| win_sys::bt_radios::device_radio(instance_id))
 }
 
+/// What keeps a listed adapter from working (AdapterInfo::health), with
+/// what the core knows besides Device Manager's state: another radio
+/// Windows runs, the stack refused its interface, a repair that did not
+/// help. An adapter that works ends what a repair left.
+fn adapter_health(
+    d: &win_sys::usb_adapters::UsbDevice,
+    radios: &[win_sys::bt_radios::WindowsRadio],
+) -> Option<ipc::AdapterHealth> {
+    use bluecaster_core::adapter_health::Facts;
+    let id = d.instance_id.as_str();
+    let claim_failed = matches!(
+        hci_transport::usb::last_open_failure(),
+        Some(hci_transport::usb::OpenFailure::Claim { instance_id, refusal, .. })
+            if instance_id.eq_ignore_ascii_case(id) && refusal != hci_transport::usb::OpenRefusal::Busy
+    );
+    let memo = crate::driver::repair_memo(id);
+    let facts = Facts {
+        other_radio: radios.iter().any(|r| !r.on_device(id)),
+        claim_failed,
+        repair_failed: memo.is_some(),
+        ..Facts::of(d)
+    };
+    let (health, over) = with_memo(memo, &facts, d.driver_kind == win_sys::driver::DriverKind::WinUsb);
+    if over {
+        crate::driver::forget_repair(id);
+    }
+    health
+}
+
+/// [`adapter_health`]'s rule for what a repair left: the health to show and
+/// whether the memo is over. An assignment that needs Windows restarted (or
+/// the adapter replugged) says so, whatever Device Manager shows
+/// meanwhile, until the adapter runs on WinUSB; a repair that did not help
+/// is over once the adapter runs.
+fn with_memo(
+    memo: Option<crate::driver::RepairMemo>,
+    facts: &bluecaster_core::adapter_health::Facts,
+    on_winusb: bool,
+) -> (Option<ipc::AdapterHealth>, bool) {
+    use crate::driver::RepairMemo;
+    use bluecaster_core::adapter_health::assess;
+    let runs = facts.status.working() && facts.winusb_function.is_none() && !facts.claim_failed;
+    let forced =
+        |key: &str| ipc::AdapterHealth { issue: ipc::AdapterIssue::RestartPending, message: Msg::new(key), fix: None };
+    match memo {
+        None => (assess(facts), false),
+        Some(RepairMemo::Reboot | RepairMemo::Replug) if runs && on_winusb => (None, true),
+        Some(RepairMemo::Reboot) => (Some(forced("error.adapter_reboot")), false),
+        Some(RepairMemo::Replug) => (Some(forced("error.adapter_replug")), false),
+        Some(RepairMemo::Failed) if runs => (None, true),
+        Some(RepairMemo::Failed) => (assess(facts), false),
+    }
+}
+
 /// The adapters, and whether one seems hung (AdapterState::hung). `busy`:
 /// the adapters a stack has open (Service::adapters_in_use)
 fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: &[String]) -> (Vec<AdapterInfo>, bool) {
     use bluecaster_core::adapter::Known;
     let radios = win_sys::bt_radios::radios();
     let (adapters, unreadable) = bluecaster_core::adapter::scan(false, settings.adapter_filter_on());
+    // What keeps each adapter from working, before `radios` is taken apart
+    let health: Vec<Option<ipc::AdapterHealth>> = adapters.iter().map(|a| adapter_health(&a.device, &radios)).collect();
     // An adapter nothing has open tells its address itself (issue #786)
     bluecaster_core::adapter::read_free_addresses(config_dir, &adapters, busy);
     // Two of one model: the address an earlier version kept per VID:PID
@@ -1157,7 +1210,8 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: &[String]) ->
     let list: Vec<AdapterInfo> = adapters
         .iter()
         .zip(radios)
-        .map(|(a, radio)| {
+        .zip(health)
+        .map(|((a, radio), health)| {
             let (vid, pid) = (a.device.vid, a.device.pid);
             // What Windows' radio of this very device reads now, else what
             // it, a stack of BlueCaster or the adapter itself told before
@@ -1228,7 +1282,8 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: &[String]) ->
                 firmware_driver: driver_fw.is_some(),
                 firmware_invalid: check.and_then(|c| c.invalid_file),
                 vendor_note: vendor_note(vendor, vid, pid),
-                restart_needed: a.device.problem_code == Some(CM_PROB_NEED_RESTART),
+                restart_needed: a.device.status.restart_pending()
+                    || health.as_ref().is_some_and(|h| h.issue == ipc::AdapterIssue::RestartPending),
                 le_audio: remembered.le_audio,
                 address: remembered.address,
                 // The running firmware's: on WinUSB BlueCaster's own read
@@ -1249,6 +1304,8 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: &[String]) ->
                     a.device.bus_reported_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned)
                 }),
                 driver_firmware,
+                problem_code: a.device.status.problem,
+                health,
             }
         })
         .collect();
@@ -5140,7 +5197,10 @@ impl CoreState {
                         me.publish(Event::LeScanning(false));
                     }
                     me.publish(Event::Scanning(false));
-                    let found = r.map_err(|m| ErrorInfo { code: "adapter.init_failed".into(), message: msg(&m) })?;
+                    let found = r.map_err(|m| {
+                        let message = msg(&m);
+                        ErrorInfo { code: bluecaster_core::adapter_health::init_error_code(&message).into(), message }
+                    })?;
                     let (scanned, hid) = split_scan(&found);
                     let list = saved_devices(&me.config_dir(), &scanned, &me.service.device_codecs());
                     me.publish(Event::Devices(list.clone()));
@@ -5733,6 +5793,9 @@ impl CoreState {
             }
             Method::AdapterRestoreDriver { instance_id } => {
                 blocking(Box::new(move |me| crate::driver::restore(me, &instance_id))).await
+            }
+            Method::AdapterRepair { instance_id, action } => {
+                blocking(Box::new(move |me| crate::driver::repair(me, &instance_id, action))).await
             }
             Method::AdapterWindowsDevices { instance_id } => {
                 // Only the adapters listed: the ID names a device node to walk
@@ -6468,6 +6531,8 @@ mod tests {
             bt_version: None,
             windows_name: None,
             driver_firmware: None,
+            problem_code: None,
+            health: None,
         }
     }
 
@@ -6644,6 +6709,37 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_a_repair_left_shows_until_the_adapter_runs() {
+        use crate::driver::RepairMemo;
+        use bluecaster_core::adapter_health::Facts;
+        use win_sys::device_health::DevNodeStatus;
+        let runs = DevNodeStatus { present: true, started: true, driver_loaded: true, ..Default::default() };
+        let pending = DevNodeStatus { need_restart: true, ..runs };
+        let facts = |status| Facts { driver: Some(win_sys::driver::DriverKind::WinUsb), status, ..Facts::default() };
+        let key = |h: &Option<ipc::AdapterHealth>| h.as_ref().map(|h| (h.message.key.clone(), h.fix));
+        // Nothing left: the rules alone
+        assert_eq!(with_memo(None, &facts(runs), true), (None, false));
+        assert_eq!(
+            key(&with_memo(None, &facts(pending), true).0),
+            Some(("error.adapter_restart_pending".into(), Some(ipc::RepairAction::Restart)))
+        );
+        // The install never finished: a restart of Windows, even while
+        // Windows' old driver still runs the adapter
+        let (h, over) = with_memo(Some(RepairMemo::Reboot), &facts(runs), false);
+        assert_eq!((key(&h), over), (Some(("error.adapter_reboot".into(), None)), false));
+        let (h, over) = with_memo(Some(RepairMemo::Replug), &facts(pending), true);
+        assert_eq!((key(&h), over), (Some(("error.adapter_replug".into(), None)), false));
+        // ... until it runs on WinUSB
+        assert_eq!(with_memo(Some(RepairMemo::Reboot), &facts(runs), true), (None, true));
+        // A repair that did not help offers no repair again
+        let failed = Facts { repair_failed: true, ..facts(pending) };
+        let (h, over) = with_memo(Some(RepairMemo::Failed), &failed, true);
+        assert_eq!((key(&h), over), (Some(("error.adapter_replug".into(), None)), false));
+        // ... and is over once the adapter runs
+        assert_eq!(with_memo(Some(RepairMemo::Failed), &facts(runs), true), (None, true));
     }
 
     #[test]

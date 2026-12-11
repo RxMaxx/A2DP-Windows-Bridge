@@ -1420,7 +1420,44 @@ impl Inner {
         {
             return Err(Msg::with("error.firmware_missing", &[&files]));
         }
+        // The adapter did not open: its state now names the cause (not on
+        // WinUSB, in use, disabled, a problem code, a driver change not in
+        // effect, unplugged) in place of the general advice
+        if last == InitFailure::Failed
+            && self.opts.hci_tcp.is_none()
+            && let Some(m) = self.start_diagnosis()
+        {
+            return Err(m);
+        }
         Err(Msg::new(if needs_replug { "error.btstack_no_answer" } else { "error.btstack_init" }))
+    }
+
+    /// Why the USB adapter did not open (crate::adapter_health)
+    fn start_diagnosis(&self) -> Option<Msg> {
+        let failure = hci_transport::usb::last_open_failure()?;
+        let filter = self.settings.lock().unwrap_or_else(|e| e.into_inner()).adapter_filter_on();
+        let adapters = crate::adapter::adapters(false, filter);
+        let radios = win_sys::bt_radios::radios();
+        let listed: Vec<crate::adapter_health::Listed> = adapters
+            .iter()
+            .map(|a| {
+                let id = a.device.instance_id.as_str();
+                crate::adapter_health::Listed {
+                    instance_id: id,
+                    facts: crate::adapter_health::Facts {
+                        other_radio: radios.iter().any(|r| !r.on_device(id)),
+                        ..crate::adapter_health::Facts::of(&a.device)
+                    },
+                }
+            })
+            .collect();
+        let m = crate::adapter_health::diagnose_start(Some(&failure), &listed);
+        tracing::info!(
+            "adapter: did not open: {} -> {}",
+            crate::adapter_health::failure_summary(&failure),
+            m.as_ref().map_or("no more to tell", |m| m.key.as_str())
+        );
+        m.as_ref().map(crate::adapter_health::core_msg)
     }
 
     /// The state's adapter in use: the one the stack opened (`running`), or

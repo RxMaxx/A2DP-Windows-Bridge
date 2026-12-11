@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adapter;
+pub mod adapter_health;
 pub mod asha;
 mod asha_stream;
 pub mod auracast_assist;
