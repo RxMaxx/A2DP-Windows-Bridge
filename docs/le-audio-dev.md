@@ -947,7 +947,24 @@ A case runs `bluecaster-core.exe --cli --hci-tcp 127.0.0.1:<port> --le-audio
   preset with Conversational (`le_stream::manual_game_duplex`, the same as
   the CLI's `--le-preset` with `--le-game-mic`). If a sink lacks Game or
   refuses the combination, the usual configuration follows. Emulator case:
-  `mic-manual-game` (CLI).
+  `mic-manual-game` (CLI). The profile switch `le_call_game` applies
+  whenever the profile's two presets are used
+  (`le_stream::profile_game_duplex`). LC3 LL keeps the duplex sinks that
+  this switch requests (`game_duplex_open`).
+- **A profile's presets that fail with the microphone**
+  (`le_stream::automatic_call_request`): when the Game attempt and the
+  usual configuration both fail with the profile's presets, BlueCaster
+  retries once with the automatic presets and the microphone ("trying the
+  automatic ones"). Only if that also fails does the stream continue
+  without the microphone. An EchoBeatz on an Intel adapter refuses
+  48_5_1 + 32_1_1 over 2 CIS (Create CIS 0x0D) and streams
+  32_2_2 + 32_2_2.
+- **A silent microphone with the Game context**
+  (`le_stream::game_mic_silent`): with duplex sinks planned, BlueCaster
+  sets the stream up again the usual way, once, if 150 microphone SDUs
+  arrive without one decoded frame. A WH-1000XM6 sends every microphone
+  SDU with a bad status while its sink ASE has Game. The microphone works
+  with Conversational.
 - **Game context next to the microphone without low latency** (issue #799):
   single-device Qualcomm headsets play only the left channel when the
   2-channel sink ASE has the Conversational context. With low latency off
