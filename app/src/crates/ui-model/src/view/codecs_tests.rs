@@ -117,6 +117,7 @@ fn snapshot() -> Snapshot {
         hid_health: None,
         sink: None,
         outputs: Vec::new(),
+        pc_link: None,
         service_mode: false,
     }
 }

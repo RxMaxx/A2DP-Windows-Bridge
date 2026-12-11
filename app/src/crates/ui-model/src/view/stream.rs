@@ -348,6 +348,8 @@ pub fn source_text(src: &SourceInfo, profile: Option<&Profile>) -> SourceText {
         "input" => plain(SourceIcon::Mic, or(&src.name, "capture.input")),
         // What the A2DP sink tool receives (developer mode)
         "bluetooth" => plain(SourceIcon::Bluetooth, t("capture.bluetooth")),
+        // What other PCs send over the PC audio link (developer mode)
+        "pc_link" => plain(SourceIcon::DesktopSpeaker, t("capture.pc_link")),
         "app" => {
             let known = profile
                 .filter(|p| !p.app_exe.is_empty() && p.app_exe.to_lowercase() == src.name.to_lowercase())
