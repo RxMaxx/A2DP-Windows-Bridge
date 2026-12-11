@@ -420,12 +420,17 @@ pub fn device_report_url(r: &DeviceReport) -> String {
 /// The driver details of the adapter `vid`:`pid` in the diagnostic info:
 /// what its line ("RTL8761BU [2357:0604], original driver (BTHUSB); driver
 /// oem12.inf ...; vendor package ...") has after the first "; ", one item
-/// per line. None when the info has no such line or no details.
+/// per line, then the lines of its block indented below it ("State: ...",
+/// "Firmware: ...", bluecaster_core::diag::adapter_block). None when the
+/// info has no such line or nothing to tell.
 fn driver_text(info: &str, vid: u16, pid: u16) -> Option<String> {
     let id = format!("[{vid:04X}:{pid:04X}]");
-    let line = info.lines().find(|l| l.contains(&id))?;
-    let (_, details) = line.split_once("; ")?;
-    Some(details.split("; ").collect::<Vec<_>>().join("\n"))
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let mut lines = info.lines().skip_while(|l| !l.contains(&id));
+    let line = lines.next()?;
+    let mut out: Vec<&str> = line.split_once("; ").map(|(_, d)| d.split("; ").collect()).unwrap_or_default();
+    out.extend(lines.take_while(|l| indent(l) > indent(line) && !l.trim().is_empty()).map(str::trim));
+    (!out.is_empty()).then(|| out.join("\n"))
 }
 
 /// Valid JSON laid out as JSON.stringify(value, null, 1) (`pretty`) or
@@ -684,6 +689,39 @@ mod tests {
         // An adapter without details, or not in the info
         assert_eq!(driver_text(info, 0x0BDA, 0xA729), None);
         assert_eq!(driver_text(info, 0x1234, 0x5678), None);
+    }
+
+    #[test]
+    fn a_chip_report_has_the_drivers_windows_and_the_probe_together() {
+        // An adapter's block of Copy Diagnostics: its line, its state and
+        // firmware below it, then the next adapter
+        let info = "[Adapter]\n  \
+                    0x33FA:0x0012 [33FA:0012], WinUSB driver; generated packages oem14.inf (libwdi WinUSB)\n    \
+                    State: used by BlueCaster\n    \
+                    Firmware: none needed\n  \
+                    Intel [8087:0033], original driver (BTHUSB)\n    \
+                    State: enabled\n\n[Environment]\n  \
+                    Windows: Windows 11 Pro 24H2, build 26100.2605 on x64\n";
+        let windows = Some("Windows 11 Pro 24H2 (build 26100.2605, x64)".to_string());
+        let r = ChipReport { info: info.into(), windows: windows.clone(), ..chip_base(r#"{"a":1}"#.into()) };
+        let link = chip_report_url(&r);
+        assert_eq!(
+            get(&link.url, "driver").as_deref(),
+            Some("generated packages oem14.inf (libwdi WinUSB)\nState: used by BlueCaster\nFirmware: none needed")
+        );
+        assert_eq!(get(&link.url, "windows"), windows);
+        assert!(get(&link.url, "probe").unwrap().contains("\"a\": 1"));
+        assert!(!link.attach && !link.paste);
+        // The probe too long for the link: the driver and Windows fields
+        // stay, the probe goes on the clipboard and the notes say so
+        let big = ChipReport { report: format!(r#"{{"x":"{}"}}"#, "0".repeat(8000)), ..r };
+        let link = chip_report_url(&big);
+        assert!(link.attach && link.paste && link.url.len() < 8000);
+        assert!(get(&link.url, "driver").unwrap().starts_with("generated packages"));
+        assert_eq!(get(&link.url, "windows"), windows);
+        assert_eq!(get(&link.url, "notes").as_deref(), Some(CHIP_PROBE_PASTE_NOTE));
+        // No driver details on its line: its block's lines alone
+        assert_eq!(driver_text(info, 0x8087, 0x0033).as_deref(), Some("State: enabled"));
     }
 
     #[test]
