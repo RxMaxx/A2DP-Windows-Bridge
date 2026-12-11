@@ -386,6 +386,7 @@ fn uplink_source(source: &SourceRequest) -> Option<(Source, bool)> {
         SourceRequest::TestTone => (crate::measure::tone_source(), false),
         // Paced on its own, silence while nothing is received
         SourceRequest::Received => (Source::Received, false),
+        SourceRequest::PcLink => (Source::PcLink, false),
         SourceRequest::SystemLoopback => (Source::SystemLoopback, true),
         SourceRequest::VirtualDevice { id, .. } | SourceRequest::OutputDevice { id, .. } if !id.is_empty() => {
             (Source::RenderDevice { id: id.clone() }, true)

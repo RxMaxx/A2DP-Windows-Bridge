@@ -587,6 +587,9 @@ pub enum ServiceEvent {
     /// More headphones (developer mode): one was added or removed, or its
     /// state changed ([`Service::outputs_status`])
     Outputs,
+    /// PC audio link (developer mode): turned on or off, its state changed,
+    /// or a second passed while it is on ([`Service::pc_link_status`])
+    PcLink,
 }
 
 /// Headset mode switched for the running classic stream
@@ -860,6 +863,8 @@ pub(crate) struct Inner {
     pub(crate) sink: crate::sink::SinkTool,
     /// More headphones (developer mode)
     pub(crate) multi_out: crate::multi_out::MultiOut,
+    /// PC audio link (developer mode)
+    pub(crate) pc_link: crate::pc_link::PcLink,
     /// The emulator's second virtual controller for the tool's own process
     /// (--sink-hci-tcp)
     sink_tcp: Mutex<Option<String>>,
@@ -2306,6 +2311,7 @@ impl Service {
             apple: Mutex::new(None),
             sink: Default::default(),
             multi_out: Default::default(),
+            pc_link: Default::default(),
             sink_tcp: Mutex::new(None),
             le_support: Mutex::new(None),
             streamed: AtomicBool::new(false),
@@ -2361,14 +2367,17 @@ impl Service {
         // start
         inner.hid_remove_unconfirmed();
         inner.hid_keep();
-        Service {
+        let service = Service {
             inner,
             worker: Mutex::new(None),
             control: Mutex::new(()),
             latest: AtomicU64::new(0),
             last_request: Mutex::new(None),
             _power: power,
-        }
+        };
+        // PC audio link: in force from the start (no adapter needed)
+        service.apply_pc_link();
+        service
     }
 
     pub fn stats(&self) -> Arc<LinkStats> {
@@ -2450,6 +2459,29 @@ impl Service {
             }
         }
         self.hid_setting_changed(old.hid_host());
+        self.apply_pc_link();
+    }
+
+    /// PC audio link: runs as the settings say now (started, stopped, or
+    /// started again with another role, address or port)
+    fn apply_pc_link(&self) {
+        let config = crate::pc_link::Config::from_settings(&self.settings());
+        self.inner.pc_link.apply(config, &self.inner.event_sender());
+    }
+
+    /// PC audio link: `config` in place of the settings' (the command line)
+    pub fn pc_link_force(&self, config: crate::pc_link::Config) {
+        self.inner.pc_link.force(config, &self.inner.event_sender());
+    }
+
+    /// PC audio link's state; None while it is off
+    pub fn pc_link_status(&self) -> Option<ipc::PcLinkState> {
+        self.inner.pc_link.status()
+    }
+
+    /// PC audio link, receive: the UDP port it listens on, once bound
+    pub fn pc_link_port(&self) -> Option<u16> {
+        self.inner.pc_link.local_port()
     }
 
     /// Service mode, after the one-time move put the user's files into the
@@ -3639,6 +3671,7 @@ impl Service {
 
 impl Drop for Service {
     fn drop(&mut self) {
+        self.inner.pc_link.stop();
         self.shutdown();
     }
 }

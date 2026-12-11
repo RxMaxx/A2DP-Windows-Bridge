@@ -4048,8 +4048,7 @@ pub struct PcLinkState {
     #[ts(type = "number")]
     #[serde(default)]
     pub lost: u64,
-    /// receive: the PCs sending now (at most PC_LINK_MAX_PEERS), in the
-    /// order they started
+    /// receive: the PCs sending now (at most PC_LINK_MAX_PEERS)
     #[serde(default)]
     pub peers: Vec<PcLinkPeer>,
     /// receive: the stream's source is the PC audio link, so the first
@@ -4069,7 +4068,8 @@ pub struct PcLinkPeer {
     pub packets: u64,
     #[ts(type = "number")]
     pub lost: u64,
-    /// Its audio is playing (not the peers beyond the first while `direct`)
+    /// Its audio is playing: in the stream (the first peer while `direct`)
+    /// or on Windows' default output
     pub playing: bool,
 }
 
@@ -4980,6 +4980,7 @@ mod tests {
             hid_health: None,
             sink: None,
             outputs: Vec::new(),
+            pc_link: None,
             service_mode: false,
         })
         .unwrap();

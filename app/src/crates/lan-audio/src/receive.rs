@@ -33,6 +33,9 @@ const RECV_TIMEOUT: Duration = Duration::from_millis(100);
 const TICK: Duration = Duration::from_millis(200);
 /// Dropped-datagram counts are logged at most this often
 const LOG_EVERY: Duration = Duration::from_secs(10);
+/// Joins and restarts are logged at most this often (a sender restarting on
+/// every packet does not fill the log)
+const JOIN_LOG_EVERY: Duration = Duration::from_secs(5);
 
 /// What the receiver does with the senders' audio. Called on the receive
 /// thread.
@@ -42,6 +45,9 @@ pub trait PeerHandler: Send + 'static {
     /// One audio packet of that sender, in order; called on the receive thread.
     fn audio(&mut self, slot: usize, rate: u32, pcm: &[i16]);
     fn left(&mut self, slot: usize);
+    /// A few times a second, after senders without audio left: for work
+    /// that must not wait for the next packet
+    fn tick(&mut self) {}
 }
 
 /// A sender, for the status display
@@ -89,6 +95,9 @@ pub(crate) struct Peers {
     slots: [Slot; MAX_PEERS],
     ignored: u64,
     late: u64,
+    /// The last join or restart logged, and those not logged since
+    join_logged: Option<Instant>,
+    joins_quiet: u64,
 }
 
 impl Peers {
@@ -108,7 +117,19 @@ impl Peers {
             }),
             ignored: 0,
             late: 0,
+            join_logged: None,
+            joins_quiet: 0,
         }
+    }
+
+    /// Whether a join or restart may be logged now; counts the others
+    fn may_log_join(&mut self, now: Instant) -> bool {
+        if self.join_logged.is_some_and(|t| now.saturating_duration_since(t) < JOIN_LOG_EVERY) {
+            self.joins_quiet += 1;
+            return false;
+        }
+        self.join_logged = Some(now);
+        true
     }
 
     fn find(&self, addr: SocketAddr) -> Option<usize> {
@@ -144,7 +165,10 @@ impl Peers {
             }
             Some(i) => {
                 handler.left(i);
-                tracing::info!(slot = i, "PC audio link: sender restarted");
+                if self.may_log_join(now) {
+                    tracing::info!(slot = i, not_logged = self.joins_quiet, "PC audio link: sender restarted");
+                    self.joins_quiet = 0;
+                }
                 self.take(i, addr, session, rate, now, handler);
                 i
             }
@@ -187,7 +211,10 @@ impl Peers {
         slot.last_audio = now;
         slot.last_report = None;
         handler.joined(index, rate);
-        tracing::info!(slot = index, rate, "PC audio link: sender joined");
+        if self.may_log_join(now) {
+            tracing::info!(slot = index, rate, not_logged = self.joins_quiet, "PC audio link: sender joined");
+            self.joins_quiet = 0;
+        }
     }
 
     /// A hello names a sender whose audio already arrived; others are ignored
@@ -383,6 +410,7 @@ impl ReceiveLoop {
             }
             next_tick = now + TICK;
             self.peers.expire(now, self.handler.as_mut());
+            self.handler.tick();
             let socket = &self.socket;
             self.peers.due_reports(now, |addr, session, received, lost| {
                 let len = wire::encode_report(&mut report, session, received, lost);
@@ -562,6 +590,17 @@ mod tests {
         // The old session's packets are not audio of the new one
         f.audio(1, 7, 1, 6);
         assert_eq!(f.take_log(), ["left 0", "join 0 48000", "audio 0 1"]);
+    }
+
+    #[test]
+    fn joins_are_logged_at_most_every_few_seconds() {
+        let mut f = Fixture::new();
+        // A sender restarting on every packet
+        for n in 0..100u32 {
+            f.audio(1, n + 1, 0, u64::from(n));
+        }
+        assert_eq!(f.peers.joins_quiet, 198);
+        assert!(f.peers.may_log_join(f.t0 + JOIN_LOG_EVERY + Duration::from_millis(100)));
     }
 
     #[test]

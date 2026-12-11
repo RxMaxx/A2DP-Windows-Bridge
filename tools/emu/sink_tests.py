@@ -33,6 +33,11 @@ Cases:
                  a phone that prefers Google's Opus, then aptX HD: the tool
                  does not offer Opus by default, the phone streams aptX HD
   opus-chosen    the same phone with Opus chosen (--sink-codecs): Opus
+  pc-link        PC audio link (developer mode): a second core sends the
+                 test tone over UDP on 127.0.0.1 (--pc-link-send, no
+                 Bluetooth), BlueCaster streams what it receives (-m
+                 pc_link) as SBC to the virtual headset: the tone at the
+                 headset for the whole stream
 Cases with Google's Opus pass --sink-codecs with it (not offered by default).
 
 The tool on a second adapter (a process of its own on a second virtual
@@ -70,6 +75,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import time
@@ -129,7 +135,8 @@ ADAPTER2_CASES = ['adapter2', 'adapter2-cycles', 'adapter2-kill', 'adapter2-exit
 # Link samples Diagnostics' check reads while the phone sends (4 a second)
 DIAG_SECONDS = 5
 CASES = (list(CODEC_CASES) + ['volume', 'concurrent'] + list(B2B_CASES) + list(CLOCK_CASES) + ADAPTER2_CASES
-         + list(RELAY_CASES) + ['relay-auracast', 'relay-auracast-adapter2'] + list(PREFER_OPUS_CASES))
+         + list(RELAY_CASES) + ['relay-auracast', 'relay-auracast-adapter2'] + list(PREFER_OPUS_CASES)
+         + ['pc-link'])
 # The core's line once the tool runs on the second adapter, with its process
 CHILD_LINE = re.compile(r'^sink: on, discoverable, second adapter process (\d+)$', re.M)
 # How long the second adapter's process may take to end after a stop
@@ -217,6 +224,8 @@ def run_sink_case(rt, args, case, port):
         return run_relay(rt, args, case, out, port)
     if case in ('relay-auracast', 'relay-auracast-adapter2'):
         return run_relay_auracast(rt, args, out, port, adapter2=case.endswith('-adapter2'))
+    if case == 'pc-link':
+        return run_pc_link(rt, args, out, port)
     core_extra, fallback = [], None
     if case in PREFER_OPUS_CASES:
         core_extra, expected, falls_back = PREFER_OPUS_CASES[case]
@@ -588,6 +597,71 @@ def run_b2b(rt, args, case, out, port):
     sink_log = 'phone: done\nphone: found BlueCaster, class of device 0x240414\n'
     more, detail = check_sink(rt, out, log_text, sink_log, expected, packets, wav)
     return failures + more, detail
+
+
+PC_LINK_STOPPED = re.compile(r'audio source: PC audio link stopped: (\d+) underruns, (\d+) frames dropped')
+
+
+def free_udp_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+def run_pc_link(rt, args, out, port):
+    """PC audio link: a second core sends the test tone over UDP (no
+    Bluetooth), the first streams what it receives to the virtual headset"""
+    udp = free_udp_port()
+    name = 'sink-pc-link'
+    # The sending core runs from before the headset's stream to after it
+    duration = args.duration + 4
+    env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config-sender'),
+               BLUECASTER_INSTANCE=f'emu-pc-link-{port}')
+    sender, sender_log = start_core(rt, args, out, env, [
+        '--cli', '--pc-link-send', '127.0.0.1', '--pc-link-port', str(udp), '--test-tone',
+        '--duration', str(duration + 20)], name='sender')
+    rt.NEGOTIATION[name] = ('sbc', [], 'sbc', ['-m', 'pc_link', '--pc-link-port', str(udp)])
+    rt.OWN_INSTANCE.add(name)
+    case_args = copy.copy(args)
+    case_args.out = os.path.join(args.out, 'sink-pc-link-run')
+    try:
+        failures, detail = rt.run_codec(case_args, name, port)
+    finally:
+        del rt.NEGOTIATION[name]
+        rt.OWN_INSTANCE.discard(name)
+        # Ctrl+C is not for a child here: ended by its id once the stream is checked
+        if sender.poll() is None:
+            sender.kill()
+        sender.wait(10)
+        sender_log.close()
+    run_out = os.path.join(case_args.out, name)
+    failures = [f'headset: {f}' for f in failures if not f.startswith('test tone not found')]
+    wavs = sorted(glob.glob(os.path.join(run_out, 'received*.wav')))
+    if wavs:
+        # The stream's start waits for the link's buffer (80 ms)
+        more, notes = tone_while_sent(rt, wavs[0], args.duration - 0.5)
+        failures += [f'headset: {f}' for f in more]
+        detail = f'headset: {detail.split(" | ")[0]} | {notes}'
+    else:
+        failures.append('headset: no decoded WAV of the received side')
+    log_text = rt.read_text(os.path.join(run_out, 'bluecaster.log'))
+    if 'pc link: listening on UDP port' not in log_text:
+        failures.append('the receiving core did not listen')
+    if 'audio source: PC audio link at' not in log_text:
+        failures.append('the stream did not open the PC audio link source')
+    r = PC_LINK_STOPPED.search(log_text)
+    if r:
+        detail += f' || link: {r.group(1)} underruns, {r.group(2)} frames dropped'
+        if int(r.group(1)) > 0:
+            failures.append(f'the link ran dry {r.group(1)} times while the sender sent')
+    else:
+        failures.append('no "PC audio link stopped" line')
+    sent = rt.read_text(os.path.join(out, 'sender.log'))
+    if 'pc link: sending, answered true' not in sent:
+        failures.append('sender: the receiving core never answered')
+    if 'error' in ''.join(re.findall(r'^pc link: .*$', sent, re.M)):
+        failures.append('sender: an error state')
+    return failures, detail
 
 
 # ---- The tool on a second adapter --------------------------------------------

@@ -778,6 +778,18 @@ impl Settings {
         self.debug_mode && self.dev_features.multi_output
     }
 
+    /// The PC audio link's role in force (Developer > Tools): "send" or
+    /// "receive"; None while it is off, or developer mode or its feature is
+    pub fn pc_link(&self) -> Option<&str> {
+        let role = self.pc_link.role.as_str();
+        (self.debug_mode && self.dev_features.pc_link && matches!(role, "send" | "receive")).then_some(role)
+    }
+
+    /// The PC audio link receives here: its audio may be a stream's source
+    pub fn pc_link_receives(&self) -> bool {
+        self.pc_link() == Some("receive")
+    }
+
     /// A Realtek chip of BTstack's table other than the RTL8761B may take
     /// the patch of the adapter's own driver package without a config file
     /// (Developer > Features); the RTL8761B always may
@@ -806,11 +818,13 @@ impl Settings {
 
     /// A profile's source with the default output switch in force
     /// ([`Settings::default_device_switch`]); the received audio only in
-    /// developer mode (System Loopback without it)
+    /// developer mode, the PC audio link only while it receives here (System
+    /// Loopback without it)
     pub fn source_in_force(&self, source: crate::stream::SourceRequest) -> crate::stream::SourceRequest {
-        use crate::stream::SourceRequest::{OutputDevice, Received, SystemLoopback, VirtualDevice};
+        use crate::stream::SourceRequest::{OutputDevice, PcLink, Received, SystemLoopback, VirtualDevice};
         match source {
             Received if !self.debug_mode => SystemLoopback,
+            PcLink if !self.pc_link_receives() => SystemLoopback,
             VirtualDevice { id, name, auto_switch } => {
                 VirtualDevice { id, name, auto_switch: self.default_device_switch(auto_switch) }
             }
@@ -1001,6 +1015,44 @@ mod tests {
         assert_eq!(s.source_in_force(SourceRequest::Received), SourceRequest::SystemLoopback);
         s.debug_mode = true;
         assert_eq!(s.source_in_force(SourceRequest::Received), SourceRequest::Received);
+    }
+
+    #[test]
+    fn the_pc_link_is_in_force_only_in_developer_mode_with_its_feature() {
+        let mut s = Settings::default();
+        assert_eq!(s.pc_link.role, "off");
+        s.pc_link.role = "send".into();
+        assert_eq!(s.pc_link(), None);
+        s.debug_mode = true;
+        s.dev_features.pc_link = false;
+        assert_eq!(s.pc_link(), None);
+        s.dev_features.pc_link = true;
+        assert_eq!(s.pc_link(), Some("send"));
+        assert!(!s.pc_link_receives());
+        s.pc_link.role = "receive".into();
+        assert_eq!(s.pc_link(), Some("receive"));
+        assert!(s.pc_link_receives());
+        for role in ["off", "", "other"] {
+            s.pc_link.role = role.into();
+            assert_eq!(s.pc_link(), None, "{role}");
+        }
+    }
+
+    #[test]
+    fn the_pc_link_is_a_source_only_while_it_receives() {
+        use crate::stream::SourceRequest;
+        let mut s = Settings::default();
+        s.pc_link.role = "receive".into();
+        assert_eq!(s.source_in_force(SourceRequest::PcLink), SourceRequest::SystemLoopback);
+        s.debug_mode = true;
+        assert_eq!(s.source_in_force(SourceRequest::PcLink), SourceRequest::SystemLoopback);
+        s.dev_features.pc_link = true;
+        assert_eq!(s.source_in_force(SourceRequest::PcLink), SourceRequest::PcLink);
+        s.pc_link.role = "send".into();
+        assert_eq!(s.source_in_force(SourceRequest::PcLink), SourceRequest::SystemLoopback);
+        s.pc_link.role = "receive".into();
+        s.dev_features.pc_link = false;
+        assert_eq!(s.source_in_force(SourceRequest::PcLink), SourceRequest::SystemLoopback);
     }
 
     #[test]
