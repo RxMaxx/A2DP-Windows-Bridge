@@ -110,6 +110,14 @@ fn main() {
     if let Some(note) = bluecaster_core::paths::take_folder_note() {
         tracing::info!("{note}");
     }
+    // The driver packages tell unlisted adapters' chips and every adapter's
+    // driver facts: read from the start, on their own thread (the first
+    // read after Windows started takes a while; the kept list of the
+    // store's USB INFs shortens it while the store is unchanged)
+    if !cli_mode {
+        bt_host::driver_package::set_kept_file(bluecaster_core::paths::driver_packages_file(&config));
+        bt_host::driver_package::start_reading();
+    }
     let code = if cli_mode {
         cli::run(&args)
     } else if args.iter().any(|a| a == headless::HEADLESS_ARG) {

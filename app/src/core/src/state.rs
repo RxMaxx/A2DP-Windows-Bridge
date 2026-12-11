@@ -1376,6 +1376,24 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
     (list, hung)
 }
 
+/// Whether `new` tells more of the adapters than `old` by what the driver
+/// packages give: another adapter, a chip named by its package (vendor,
+/// name, Realtek chip, note), the driver facts, the firmware's source
+fn packages_changed_list(old: &[AdapterInfo], new: &[AdapterInfo]) -> bool {
+    let facts = |a: &AdapterInfo| {
+        (
+            a.instance_id.to_ascii_lowercase(),
+            a.vendor.clone(),
+            a.display_name.clone(),
+            a.realtek_chip.clone(),
+            a.vendor_note.clone(),
+            a.driver_packages.clone(),
+            a.firmware_source.clone(),
+        )
+    };
+    old.len() != new.len() || old.iter().zip(new).any(|(a, b)| facts(a) != facts(b))
+}
+
 // What a new adapter list tells about the firmware against the last one
 #[derive(Debug, Default, PartialEq, Eq)]
 struct FirmwareChange {
@@ -3033,7 +3051,33 @@ impl CoreState {
             balloon,
         });
         state.update_tray();
+        // A read of the driver packages that ends later (the first after
+        // Windows started takes a while) can name unlisted adapters' chips:
+        // the list anew then, through the state's own events
+        let weak = Arc::downgrade(&state);
+        bt_host::driver_package::on_read(move || {
+            if let Some(state) = weak.upgrade() {
+                state.driver_packages_read();
+            }
+        });
+        // ... also one that ended before the listener was there
+        if bt_host::driver_package::this_pc_if_ready().is_some() {
+            state.driver_packages_read();
+        }
         state
+    }
+
+    /// The driver packages were read (bt_host::driver_package::on_read):
+    /// the adapters anew when that changed what the list tells (a chip
+    /// named by its package, the driver facts, the firmware's source).
+    /// Compared without opening an adapter; published as any refresh.
+    fn driver_packages_read(&self) {
+        let (_, s) = self.snapshot();
+        let (list, _) = adapter_infos(&self.config_dir(), &self.service.settings(), None);
+        if packages_changed_list(&s.adapter.adapters, &list) {
+            tracing::info!("driver packages read: the adapter list tells more now");
+            self.refresh_adapters();
+        }
     }
 
     pub fn config_dir(&self) -> PathBuf {
@@ -6802,6 +6846,22 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_read_of_the_driver_packages_lists_the_adapters_anew_when_it_tells_more() {
+        let unknown =
+            AdapterInfo { vendor: "Unknown".into(), display_name: "0x1234:0x0001".into(), ..rtl("a", None, None) };
+        let named =
+            AdapterInfo { vendor: "Realtek".into(), display_name: "Realtek RTL8852BU".into(), ..unknown.clone() };
+        assert!(packages_changed_list(std::slice::from_ref(&unknown), std::slice::from_ref(&named)));
+        // The driver facts once read
+        let facts = AdapterInfo { driver_packages: Some(ipc::AdapterDriverPackages::default()), ..unknown.clone() };
+        assert!(packages_changed_list(std::slice::from_ref(&unknown), std::slice::from_ref(&facts)));
+        // Nothing new (an address read meanwhile is not the packages')
+        let address = AdapterInfo { address: Some("00E04C000001".into()), ..unknown.clone() };
+        assert!(!packages_changed_list(std::slice::from_ref(&unknown), std::slice::from_ref(&address)));
+        assert!(packages_changed_list(&[], std::slice::from_ref(&unknown)));
     }
 
     /// The [Adapter] blocks and the [Environment] section of Copy

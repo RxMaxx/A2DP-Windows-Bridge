@@ -359,6 +359,12 @@ pub fn adapter_for(settings: &Settings, broadcast: bool) -> &str {
     if broadcast && settings.debug_mode && !auracast.is_empty() { auracast } else { settings.adapter_id.trim() }
 }
 
+/// How long a stack's start waits for a read of the driver packages that
+/// runs when an adapter no table knows is present: the first read after
+/// Windows started measured 16 s on a cold disk; the start waits rather
+/// than leave the adapter unknown
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+
 /// Fills the chipset part of `config` from the settings and the present
 /// adapters
 pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path) {
@@ -372,12 +378,17 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
     // v1 did before opening one, and tells one another program holds
     let mut present = adapters(true, settings.adapter_filter_on());
     // An adapter no table knows takes the chip its driver package tells
-    // before a loader is chosen: the read is waited for here
-    if present.iter().any(|a| a.from_driver.is_none() && a.unknown_to_tables())
-        && let Some(index) = driver_package::this_pc()
-    {
-        for a in &mut present {
-            from_driver_package(a, &index);
+    // before a loader is chosen: the read is waited for here, while the
+    // Connect shows the stack starting (the core starts the read when it
+    // starts; only the first after Windows started takes long)
+    if present.iter().any(|a| a.from_driver.is_none() && a.unknown_to_tables()) {
+        if driver_package::reading() {
+            tracing::info!("adapter: one no table knows: waiting for the driver packages before the start");
+        }
+        if let Some(index) = driver_package::this_pc_within(START_WAIT) {
+            for a in &mut present {
+                from_driver_package(a, &index);
+            }
         }
     }
     // The A2DP sink tool's own adapter (developer mode) is not this stack's:

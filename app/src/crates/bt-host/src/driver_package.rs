@@ -11,7 +11,11 @@
 //!
 //! Reading every INF takes a moment, so the result is kept
 //! ([`this_pc`]): it is read again only when the driver store or the INF
-//! folder changed, and checked for that at most every [`RECHECK`].
+//! folder changed, and checked for that at most every [`RECHECK`]. The
+//! first read after Windows started is the slow one (every INF from a cold
+//! disk): which INFs list USB IDs is kept on disk as well
+//! ([`set_kept_file`]), so that read takes those few files only while the
+//! driver store has not changed since.
 //!
 //! Everything here comes from the INFs on the user's own Windows and
 //! Microsoft's public INF documentation (crate::inf).
@@ -193,6 +197,39 @@ impl Index {
         index
     }
 
+    /// Reads the INFs a kept list names (an earlier scan of the same
+    /// driver store, [`Kept`]); None if one of them is gone or no longer
+    /// lists USB IDs: the whole store is read then
+    fn scan_kept(windows: &Path, kept: &Kept) -> Option<Index> {
+        let store = windows.join("System32").join("DriverStore").join("FileRepository");
+        let mut index = Index::default();
+        for e in &kept.listed {
+            let folder = e.folder.as_ref().map(|f| store.join(f));
+            let path = folder.as_ref().map_or_else(|| windows.join("INF"), Clone::clone).join(&e.name);
+            let (mut listed, _) = index.read(&path, folder)?;
+            listed.published.clone_from(&e.published);
+            index.add(listed);
+        }
+        index.infs = kept.infs;
+        index.published = kept.published;
+        index.unread.clone_from(&kept.unread);
+        Some(index)
+    }
+
+    /// What [`Index::scan_kept`] needs to read this index again
+    fn kept(&self, at: Stamp) -> Kept {
+        let listed = self
+            .listed
+            .iter()
+            .map(|l| KeptInf {
+                name: l.name.clone(),
+                published: l.published.clone(),
+                folder: l.folder.as_ref().and_then(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()),
+            })
+            .collect();
+        Kept { stamp: at, infs: self.infs, published: self.published, unread: self.unread.clone(), listed }
+    }
+
     /// Reads one INF; Some when it lists USB IDs (with its content key)
     fn read(&mut self, path: &Path, folder: Option<PathBuf>) -> Option<(Listed, (u64, usize))> {
         let name = crate::driver_files::file_name(path);
@@ -347,6 +384,158 @@ fn version_key(v: &Option<String>) -> Vec<u32> {
     v.as_deref().map(|v| v.split('.').map(|p| p.parse().unwrap_or(0)).collect()).unwrap_or_default()
 }
 
+/// The INFs of a scan that list USB IDs, kept on disk ([`set_kept_file`]):
+/// file names of the driver store's package folders and of the INF folder
+/// only, nothing of the user's
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Kept {
+    /// The driver store's and the INF folder's stamp at that scan
+    stamp: Stamp,
+    infs: usize,
+    published: usize,
+    unread: Vec<Unread>,
+    listed: Vec<KeptInf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeptInf {
+    name: String,
+    published: Option<String>,
+    /// Its package folder's name in the driver store; None: the INF folder
+    folder: Option<String>,
+}
+
+/// The kept list's format: another one (an older app's) is not used
+const KEPT_FORMAT: u64 = 1;
+
+fn time_json(t: Option<SystemTime>) -> serde_json::Value {
+    match t.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()) {
+        Some(d) => serde_json::json!([d.as_secs(), d.subsec_nanos()]),
+        None => serde_json::Value::Null,
+    }
+}
+
+fn json_time(v: &serde_json::Value) -> Option<Option<SystemTime>> {
+    if v.is_null() {
+        return Some(None);
+    }
+    let a = v.as_array().filter(|a| a.len() == 2)?;
+    let (secs, nanos) = (a[0].as_u64()?, u32::try_from(a[1].as_u64()?).ok()?);
+    Some(SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, nanos)))
+}
+
+impl Kept {
+    fn to_json(&self) -> String {
+        let text = |s: &Option<String>| s.as_deref().map_or(serde_json::Value::Null, |s| s.into());
+        serde_json::json!({
+            "format": KEPT_FORMAT,
+            "arch": inf::this_arch(),
+            "driver_store": time_json(self.stamp.0),
+            "inf_folder": time_json(self.stamp.1),
+            "infs": self.infs,
+            "published": self.published,
+            "unread": self.unread.iter().map(|u| serde_json::json!({ "inf": u.inf, "why": u.why })).collect::<Vec<_>>(),
+            "listed": self.listed.iter().map(|l| serde_json::json!({
+                "name": l.name,
+                "published": text(&l.published),
+                "folder": text(&l.folder),
+            })).collect::<Vec<_>>(),
+        })
+        .to_string()
+    }
+
+    /// A kept list of this format and architecture; None for anything else
+    /// (a damaged or foreign file is read as none)
+    fn from_json(text: &str) -> Option<Kept> {
+        let v: serde_json::Value = serde_json::from_str(text).ok()?;
+        if v.get("format")?.as_u64()? != KEPT_FORMAT || v.get("arch")?.as_str()? != inf::this_arch() {
+            return None;
+        }
+        let name_ok = |s: &str| !s.is_empty() && !s.contains(['\\', '/', ':']) && s != "..";
+        let text = |v: &serde_json::Value| -> Option<Option<String>> {
+            match v {
+                serde_json::Value::Null => Some(None),
+                serde_json::Value::String(s) if name_ok(s) => Some(Some(s.clone())),
+                _ => None,
+            }
+        };
+        let count = |k: &str| v.get(k)?.as_u64().and_then(|n| usize::try_from(n).ok());
+        let mut listed = Vec::new();
+        for l in v.get("listed")?.as_array()? {
+            let name = l.get("name")?.as_str().filter(|s| name_ok(s))?.to_owned();
+            listed.push(KeptInf { name, published: text(l.get("published")?)?, folder: text(l.get("folder")?)? });
+        }
+        let mut unread = Vec::new();
+        for u in v.get("unread")?.as_array()? {
+            unread.push(Unread { inf: u.get("inf")?.as_str()?.to_owned(), why: u.get("why")?.as_str()?.to_owned() });
+        }
+        Some(Kept {
+            stamp: (json_time(v.get("driver_store")?)?, json_time(v.get("inf_folder")?)?),
+            infs: count("infs")?,
+            published: count("published")?,
+            unread,
+            listed,
+        })
+    }
+}
+
+/// Where the kept list is (the app's settings area); None: not kept
+static KEPT_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Keeps the list of the driver store's INFs that list USB IDs in `path`,
+/// read by the first read of this run when the store has not changed since
+/// it was written. Deleting the file only makes that read slow again.
+pub fn set_kept_file(path: PathBuf) {
+    *KEPT_FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+}
+
+/// The index of `windows` as of `at`: from the kept list when it was made
+/// at the same stamp, else the whole driver store (and the list is kept
+/// anew)
+fn read_index(windows: &Path, at: Stamp) -> (Index, &'static str) {
+    let file = KEPT_FILE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let kept = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| Kept::from_json(&t));
+    if let Some(kept) = kept.filter(|k| k.stamp == at && at != (None, None))
+        && let Some(index) = Index::scan_kept(windows, &kept)
+    {
+        return (index, "the kept list");
+    }
+    let index = Index::scan(windows);
+    if let Some(file) = file {
+        let tmp = file.with_extension("tmp");
+        let written = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| {
+            std::fs::write(&tmp, index.kept(at).to_json())?;
+            std::fs::rename(&tmp, &file)
+        });
+        if let Err(e) = written {
+            tracing::debug!("driver packages: the list was not kept ({})", e.kind());
+        }
+    }
+    (index, "the driver store")
+}
+
+type ReadListener = Arc<dyn Fn() + Send + Sync>;
+static ON_READ: Mutex<Option<ReadListener>> = Mutex::new(None);
+
+/// Calls `f` on the reading thread after each read of the driver packages
+/// ended (the first one, and one after the driver store changed): what
+/// lists the adapters takes the new index then. One listener; a new one
+/// replaces it.
+pub fn on_read(f: impl Fn() + Send + Sync + 'static) {
+    *ON_READ.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
+}
+
+/// Starts reading the driver packages now, on their own thread (the core
+/// at its start: the adapter list and a stack's start then find them read)
+pub fn start_reading() {
+    let _ = this_pc_if_ready();
+}
+
+/// Whether a read of the driver packages runs now
+pub fn reading() -> bool {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).reading
+}
+
 /// How often the kept index is checked against the driver store
 pub const RECHECK: Duration = Duration::from_secs(30);
 /// How long [`this_pc`] waits for a read of the driver store: the first
@@ -400,17 +589,26 @@ fn refresh(cache: &mut Cache, windows: &Path) {
     let read = move || {
         let started = Instant::now();
         let at = stamp(&windows);
-        let index = Arc::new(Index::scan(&windows));
+        let (index, from) = read_index(&windows, at);
+        let index = Arc::new(index);
         tracing::debug!(
-            "driver packages: {} INFs read, {} list USB IDs, {} not read, in {} ms",
+            "driver packages: {} INFs, {} list USB IDs, {} not read; from {from} in {} ms",
             index.infs,
             index.usb_infs,
             index.unread.len(),
             started.elapsed().as_millis()
         );
-        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        *cache = Cache { latest: Some(index), stamp: at, checked: Some(Instant::now()), reading: false };
-        READ_DONE.notify_all();
+        {
+            let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            *cache = Cache { latest: Some(index), stamp: at, checked: Some(Instant::now()), reading: false };
+            READ_DONE.notify_all();
+        }
+        // Outside the lock: the listener lists the adapters, which asks
+        // for the index again
+        let listener = ON_READ.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(f) = listener {
+            f();
+        }
     };
     if let Err(e) = std::thread::Builder::new().name("driver-packages".into()).spawn(read) {
         tracing::debug!("driver packages: no thread for the read ({e})");
@@ -769,6 +967,50 @@ mod tests {
         assert_eq!((index.usb_infs, index.published), (4, 1));
     }
 
+    /// The kept list reads the same index from the INFs that list USB IDs
+    /// alone, and is refused when one of them is gone or the list is not
+    /// this format's
+    #[test]
+    fn the_kept_list_reads_the_same_index() {
+        let windows = std::env::temp_dir().join(format!("bc-drvpkg-kept-{}", std::process::id()));
+        let store = windows.join("System32").join("DriverStore").join("FileRepository");
+        let inf_dir = windows.join("INF");
+        let bt = b"[Version]\nClass=Bluetooth\nProvider=Maker\nDriverVer=01/02/2025,1.2.3.4\n[Manufacturer]\nM\n\
+                   [M]\nX=Inst,USB\\VID_1234&PID_ABCD\n[Inst]\nCopyFiles=F\n[F]\nfw.bin\n";
+        for (dir, name, data) in [
+            ("bt.inf_amd64_1", "bt.inf", &bt[..]),
+            ("net.inf_amd64_2", "net.inf", b"[Version]\nClass=Net\n[Manufacturer]\nM\n[M]\nX=I,PCI\\VEN_1\n"),
+        ] {
+            std::fs::create_dir_all(store.join(dir)).unwrap();
+            std::fs::write(store.join(dir).join(name), data).unwrap();
+        }
+        std::fs::create_dir_all(&inf_dir).unwrap();
+        std::fs::write(inf_dir.join("oem3.inf"), bt).unwrap();
+        std::fs::write(inf_dir.join("oem4.inf"), b"[Manufacturer]\nM\n[M]\nX=I,USB\\VID_5555&PID_0001\n").unwrap();
+        let at = stamp(&windows);
+        let full = Index::scan(&windows);
+        let text = full.kept(at).to_json();
+        // Names only: no folder path
+        assert!(!text.contains("System32") && !text.contains("bc-drvpkg-kept"), "{text}");
+        let kept = Kept::from_json(&text).unwrap();
+        assert_eq!(kept.stamp, at);
+        let again = Index::scan_kept(&windows, &kept).unwrap();
+        for id in [(0x1234, 0xABCD), (0x5555, 0x0001)] {
+            assert_eq!(again.packages(id.0, id.1), full.packages(id.0, id.1), "{id:04X?}");
+        }
+        assert_eq!((again.infs, again.usb_infs, again.published), (full.infs, full.usb_infs, full.published));
+        assert_eq!(again.original_name("oem3.inf"), Some("bt.inf"));
+        // A listed INF gone: the store is read again
+        std::fs::remove_file(inf_dir.join("oem4.inf")).unwrap();
+        assert!(Index::scan_kept(&windows, &kept).is_none());
+        let _ = std::fs::remove_dir_all(&windows);
+        // Another format, another architecture, a path for a name: not used
+        assert!(Kept::from_json(&text.replace("\"format\":1", "\"format\":2")).is_none());
+        assert!(Kept::from_json(&text.replace(inf::this_arch(), "mips")).is_none());
+        assert!(Kept::from_json(&text.replace("\"bt.inf\"", "\"..\\\\bt.inf\"")).is_none());
+        assert!(Kept::from_json("not json").is_none());
+    }
+
     /// A package Zadig generated is indexed by the ID its DeviceID string
     /// names, with its published name; a vendor's package of the same ID is
     /// not taken for one
@@ -890,5 +1132,23 @@ mod tests {
         let t = Instant::now();
         let _ = this_pc();
         println!("this_pc: first {} ms, cached {} us", first.as_millis(), t.elapsed().as_micros());
+        // The kept list of this store: the same index from its USB INFs
+        let windows = windows_dir().unwrap();
+        let at = stamp(&windows);
+        let full = Index::scan(&windows);
+        let kept = Kept::from_json(&full.kept(at).to_json()).unwrap();
+        let t = Instant::now();
+        let again = Index::scan_kept(&windows, &kept).expect("the kept list reads");
+        println!(
+            "kept list: {} of {} INFs in {} ms, {} bytes",
+            kept.listed.len(),
+            full.infs,
+            t.elapsed().as_millis(),
+            full.kept(at).to_json().len()
+        );
+        for (vid, pid) in full.usb_ids() {
+            assert_eq!(again.packages(vid, pid), full.packages(vid, pid), "{vid:04X}:{pid:04X}");
+            assert_eq!(again.generated(vid, pid), full.generated(vid, pid), "{vid:04X}:{pid:04X}");
+        }
     }
 }
