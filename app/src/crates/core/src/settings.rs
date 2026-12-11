@@ -319,6 +319,10 @@ pub struct Settings {
     /// Developer > Features: the experimental features developer mode shows
     /// and runs (each only while debug_mode is on)
     pub dev_features: ipc::DevFeatures,
+    /// PC audio link (in force only while debug_mode and
+    /// dev_features.pc_link are on)
+    #[serde(default)]
+    pub pc_link: ipc::PcLinkSettings,
 
     /// Realtek chip for the firmware download: 0 = auto; a Realtek PID for
     /// OEM adapters whose VID is not Realtek's
@@ -603,6 +607,7 @@ impl Default for Settings {
             dev_log: DevLog::default(),
             dev_debug: DevDebug::default(),
             dev_features: ipc::DevFeatures::default(),
+            pc_link: ipc::PcLinkSettings::default(),
             bt_chip_pid: 0,
             bt_chip_fw_stem: String::new(),
             realtek_custom_firmware: false,

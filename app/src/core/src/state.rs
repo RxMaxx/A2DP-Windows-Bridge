@@ -537,6 +537,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         all_audio_devices: s.all_audio_devices,
         developer_mode: s.debug_mode,
         dev_features: s.dev_features,
+        pc_link: s.pc_link.clone(),
         shared_radio_enabled: s.shared_radio_enabled,
         shared_radio_adapter: s.shared_radio_adapter.clone(),
         shared_radio_peers: s
@@ -805,6 +806,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.all_audio_devices = s.all_audio_devices;
     c.debug_mode = s.developer_mode;
     c.dev_features = s.dev_features;
+    c.pc_link.clone_from(&s.pc_link);
     c.shared_radio_enabled = s.shared_radio_enabled;
     c.shared_radio_adapter.clone_from(&s.shared_radio_adapter);
     c.shared_radio_peers = shared_radio_peers(&s.shared_radio_peers);
@@ -3007,6 +3009,7 @@ impl CoreState {
             service_mode,
             sink: None,
             outputs: Vec::new(),
+            pc_link: None,
             capture: None,
             // Set by logging::init, first thing in main
             clock_ms: crate::logging::hub().clock(),
@@ -3182,6 +3185,7 @@ impl CoreState {
                 Event::HidHealth(h) => s.hid_health = h.clone(),
                 Event::Sink(v) => s.sink = v.clone(),
                 Event::Outputs(v) => s.outputs = v.clone(),
+                Event::PcLink(v) => s.pc_link = v.clone(),
                 // Not state: no revision
                 Event::Link(_)
                 | Event::Log(_)

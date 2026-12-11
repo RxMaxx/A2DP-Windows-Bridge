@@ -1991,6 +1991,9 @@ pub struct DevFeatures {
     /// folder has no usable file (proven on the RTL8761B only; off: the
     /// folder, else the download offer, as before)
     pub realtek_package_patch: bool,
+    /// Developer > Tools > PC audio link: another PC's audio plays through
+    /// this PC's headphones, sent over the local network
+    pub pc_link: bool,
 }
 
 impl DevFeatures {
@@ -2011,6 +2014,7 @@ impl DevFeatures {
         multi_output: true,
         tray_battery: true,
         realtek_package_patch: true,
+        pc_link: true,
     };
 }
 
@@ -2151,6 +2155,9 @@ pub struct Settings {
     /// Developer > Features: the experimental features developer mode shows
     #[serde(default)]
     pub dev_features: DevFeatures,
+    /// PC audio link (developer mode, DevFeatures::pc_link)
+    #[serde(default)]
+    pub pc_link: PcLinkSettings,
     /// 0 = auto, a Realtek PID, 0xFFFE = not Realtek
     pub bt_chip_pid: u16,
     pub bt_chip_fw_stem: String,
@@ -2326,6 +2333,9 @@ pub struct Snapshot {
     /// More headphones (developer mode): the ones added, in order
     #[serde(default)]
     pub outputs: Vec<OutputState>,
+    /// PC audio link (developer mode), while its role is not "off"
+    #[serde(default)]
+    pub pc_link: Option<PcLinkState>,
     /// The core runs as a Windows service: its data folder is protected.
     /// `config_dir` and `log_dir` are empty, results name files in the
     /// user's folder (handed over through the session agent), and
@@ -2978,6 +2988,9 @@ pub enum Event {
     /// More headphones: one was added or removed, or its state changed
     /// (state, outputs)
     Outputs(Vec<OutputState>),
+    /// PC audio link turned on or off, or its state changed; about once a
+    /// second while on (state, pc_link)
+    PcLink(Option<PcLinkState>),
     /// The core is shutting down
     Bye,
     /// Service mode: the user chose Exit (app.close, the tray). The UI
@@ -3979,6 +3992,85 @@ pub struct FlowStepView {
     #[ts(optional = nullable, type = "number | null")]
     #[serde(default)]
     pub time_ms: Option<u64>,
+}
+
+// ---------------------------------------------------------------------------
+// PC audio link
+// ---------------------------------------------------------------------------
+
+/// The UDP port of the PC audio link unless the user sets another
+pub const PC_LINK_PORT: u16 = 51210;
+
+/// The most PCs that send to one receiving PC at a time
+pub const PC_LINK_MAX_PEERS: usize = 4;
+
+/// PC audio link (developer mode): one PC sends what it plays to another PC
+/// over the local network, and that PC plays it through its headphones.
+/// Not encrypted and not authenticated: for a network the user trusts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct PcLinkSettings {
+    /// "off"; "send": this PC's audio goes to `host`; "receive": the audio
+    /// other PCs send plays on this PC
+    pub role: String,
+    /// send: the receiving PC's address (IPv4 or IPv6) or name
+    pub host: String,
+    /// The UDP port: send: the receiving PC's, receive: the one listened on
+    pub port: u16,
+}
+
+impl Default for PcLinkSettings {
+    fn default() -> Self {
+        PcLinkSettings { role: "off".into(), host: String::new(), port: PC_LINK_PORT }
+    }
+}
+
+/// PC audio link while its role is "send" or "receive" (Snapshot::pc_link,
+/// Event::PcLink)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct PcLinkState {
+    /// "send" or "receive"
+    pub role: String,
+    /// Why it does not run (error.pc_link_*: no address set, the port is
+    /// taken, the address does not resolve, no audio to capture); None:
+    /// it runs
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub error: Option<Msg>,
+    /// send: the receiving PC answered within the last 3 seconds
+    #[serde(default)]
+    pub answered: bool,
+    /// send: packets sent, and those of them the receiving PC reported as
+    /// not arrived
+    #[ts(type = "number")]
+    #[serde(default)]
+    pub packets: u64,
+    #[ts(type = "number")]
+    #[serde(default)]
+    pub lost: u64,
+    /// receive: the PCs sending now (at most PC_LINK_MAX_PEERS), in the
+    /// order they started
+    #[serde(default)]
+    pub peers: Vec<PcLinkPeer>,
+    /// receive: the stream's source is the PC audio link, so the first
+    /// peer's audio goes straight into the stream; false: every peer plays
+    /// on Windows' default output
+    #[serde(default)]
+    pub direct: bool,
+}
+
+/// A PC that sends its audio to this one (PcLinkState::peers)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct PcLinkPeer {
+    /// The name the sending PC gave (its computer name), "" before it did
+    pub name: String,
+    /// Audio packets arrived, and lost on the way (sequence gaps)
+    #[ts(type = "number")]
+    pub packets: u64,
+    #[ts(type = "number")]
+    pub lost: u64,
+    /// Its audio is playing (not the peers beyond the first while `direct`)
+    pub playing: bool,
 }
 
 // ---------------------------------------------------------------------------
