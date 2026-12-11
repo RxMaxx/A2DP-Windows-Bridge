@@ -2106,6 +2106,13 @@ pub fn start_error(
     start_failure_message(last, firmware)
 }
 
+/// A message [`start_error`] may give: the stack did not start, so the
+/// adapter's state is an error (the general advice, the adapter's state,
+/// a firmware loader's remedy), not a stream's
+pub fn is_start_error(key: &str) -> bool {
+    key.starts_with("error.btstack") || key.starts_with("error.firmware_") || crate::adapter_health::KEYS.contains(&key)
+}
+
 /// The error of a stack that did not start. A firmware loader's failure
 /// names its remedy, for every vendor: Intel's files to download (issue
 /// #602), the vendor's driver to install, a broken file in the firmware
@@ -3724,6 +3731,11 @@ mod tests {
             assert_ne!(start_error(last, None, in_use).key, "error.adapter_in_use", "{last:?}");
         }
         assert_eq!(start_error(InitFailure::FirmwareFailed, None, in_use).key, "error.firmware_load_failed");
+        // Whichever path: the adapter's state shows it as the stack's
+        for key in ["error.btstack_init", "error.adapter_in_use", "error.firmware_not_in_driver"] {
+            assert!(is_start_error(key), "{key}");
+        }
+        assert!(!is_start_error("error.connect_no_answer"));
     }
 
     #[test]

@@ -3486,7 +3486,7 @@ impl CoreState {
                 }
                 // The stack runs once anything connected
                 let adapter_status = match state {
-                    CoreStreamState::Error if m.key.starts_with("error.btstack") => Some(AdapterStatus::Error),
+                    CoreStreamState::Error if bluecaster_core::is_start_error(m.key) => Some(AdapterStatus::Error),
                     CoreStreamState::Streaming => Some(AdapterStatus::Ready),
                     _ => None,
                 };
@@ -4123,7 +4123,7 @@ impl CoreState {
         if s.adapter.status == AdapterStatus::Error {
             self.publish(Event::Adapter(AdapterState { status: AdapterStatus::Stopped, error: None, ..s.adapter }));
         }
-        if s.stream.state == StreamState::Error && s.stream.message.key.starts_with("error.btstack") {
+        if s.stream.state == StreamState::Error && bluecaster_core::is_start_error(&s.stream.message.key) {
             self.publish(Event::Stream(StreamStatus {
                 message: Msg::new("status.ready"),
                 profile: s.stream.profile,
