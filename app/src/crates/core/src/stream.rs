@@ -493,8 +493,11 @@ pub struct KnownCodecs {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hi_res_asked: bool,
     /// Looked at once whether vivo's game mode brings LE Audio, or found not
-    /// to be vivo earbuds: not again until this record is cleared (issue #814)
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// to be vivo earbuds: not again until this record is cleared (issue #814).
+    /// Kept under a key of its own: 3.1.5-beta.2's "le_audio_asked" took the
+    /// TWS 5 Pro for another maker's earbuds (their Device ID names their
+    /// chip's maker), and is not read, so such earbuds are looked at again.
+    #[serde(default, rename = "vivo_checked", skip_serializing_if = "std::ops::Not::not")]
     pub le_audio_asked: bool,
     /// The vendor of its Device ID record ([`vendor::Vendor::id`]), when
     /// one of [`vendor::VENDORS`]
@@ -1546,15 +1549,24 @@ fn vendor_made(host: &BtHost, req: &StreamRequest, records: &mut Records, id: &s
         return own;
     };
     let made = v.made(d);
+    // Earbuds whose Device ID names their chip's maker (vivo TWS 5 Pro:
+    // Bestechnic, issue #814) are theirs by their own service
+    let own = !made && v.service_over_device_id && listed.is_some_and(|r| v.lists_own_service(r));
     tracing::info!(
         "{}: Device ID {}:{:04X}:{:04X} ({})",
         v.name,
         d.source,
         d.vendor,
         d.product,
-        if made { "theirs" } else { "not theirs" }
+        if made {
+            "theirs"
+        } else if own {
+            "another maker's, their own service listed"
+        } else {
+            "not theirs"
+        }
     );
-    made
+    made || own
 }
 
 /// Whether the device lists a codec AirPods never offer (they list SBC and AAC)
@@ -3879,6 +3891,17 @@ mod tests {
         assert!(!asks(&request(false), ad, &remote).aptxad_source_timed);
         // Its own: not another codec's
         assert!(!asks(&request(true), CodecKind::Aac, &remote).aptxad_source_timed);
+    }
+
+    #[test]
+    fn vivo_earbuds_marked_by_beta_2_are_looked_at_again() {
+        // 3.1.5-beta.2 marked the TWS 5 Pro as not vivo's (issue #814)
+        let old: KnownCodecs = serde_json::from_str(r#"{"keys":["sbc"],"le_audio_asked":true}"#).unwrap();
+        assert!(!old.le_audio_asked);
+        let now = KnownCodecs { le_audio_asked: true, ..KnownCodecs::default() };
+        let text = serde_json::to_string(&now).unwrap();
+        assert!(text.contains(r#""vivo_checked":true"#), "{text}");
+        assert!(serde_json::from_str::<KnownCodecs>(&text).unwrap().le_audio_asked);
     }
 
     #[test]

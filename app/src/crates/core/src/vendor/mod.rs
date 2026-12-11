@@ -32,6 +32,10 @@ pub struct Vendor {
     /// Service classes only its earbuds list (128-bit, lowercase): they
     /// tell them apart when there is no Device ID record
     pub services: &'static [&'static str],
+    /// Its own service counts also when a Device ID record names another
+    /// maker: earbuds whose record gives their chip's maker (vivo TWS 5 Pro:
+    /// Bestechnic, issue #814)
+    pub service_over_device_id: bool,
     /// Developer mode's switches of its own (ids; the UI labels them)
     pub options: &'static [&'static str],
 }
@@ -52,6 +56,7 @@ pub const VENDORS: &[Vendor] = &[
         name: "AirPods",
         ids: &[(ID_SOURCE_BLUETOOTH, 0x004C), (ID_SOURCE_USB, 0x05AC)],
         services: &[],
+        service_over_device_id: false,
         options: &[],
     },
     // Huawei, and Honor (the same protocol)
@@ -60,6 +65,7 @@ pub const VENDORS: &[Vendor] = &[
         name: "Huawei",
         ids: &[(ID_SOURCE_BLUETOOTH, 0x027D), (ID_SOURCE_BLUETOOTH, 0x09C6), (ID_SOURCE_USB, 0x12D1)],
         services: &[],
+        service_over_device_id: false,
         options: &[],
     },
     Vendor {
@@ -69,6 +75,7 @@ pub const VENDORS: &[Vendor] = &[
         // HeyMelody's own service, named after OPPO's company id: OnePlus
         // Buds 4 list it and no Device ID record (issue #663)
         services: &[oppo::OWN_SERVICE],
+        service_over_device_id: false,
         options: &[OPPO_EVERY_CONNECTION],
     },
     // vivo, and iQOO (the same protocol)
@@ -76,8 +83,10 @@ pub const VENDORS: &[Vendor] = &[
         id: VIVO,
         name: "vivo",
         ids: &[(ID_SOURCE_BLUETOOTH, 0x0837)],
-        // The service of vivo's protocol, named after vivo's company id
+        // The service of vivo's protocol, named after vivo's company id;
+        // the TWS 5 Pro's Device ID names Bestechnic (issue #814)
         services: &[vivo::OWN_SERVICE],
+        service_over_device_id: true,
         options: &[VIVO_EVERY_CONNECTION],
     },
 ];
@@ -194,6 +203,10 @@ mod tests {
         let vivo = vendor(VIVO).unwrap();
         assert!(vivo.lists_own_service(&[record("00000837-D102-11E1-9B23-00025B00A5A5")]));
         assert!(!vivo.lists_own_service(&[record(oppo::OWN_SERVICE)]));
+        // Only vivo's service counts over another maker's Device ID: the
+        // TWS 5 Pro's names Bestechnic (issue #814)
+        let over: Vec<&str> = VENDORS.iter().filter(|v| v.service_over_device_id).map(|v| v.id).collect();
+        assert_eq!(over, [VIVO]);
     }
 
     #[test]

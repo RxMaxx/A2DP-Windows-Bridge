@@ -363,7 +363,7 @@ Some earbuds offer a codec or bit rate only after the vendor's app switches on a
 |:-------|:----------|:---------------------|
 | **Huawei / Honor** | A profile asks for LDAC and the earbuds do not list it. Never for Auto | Turns on the earbuds' "sound quality first" mode and connects again. If LDAC still does not appear, the module turns the mode off again on earbuds that had it off |
 | **OPPO** | LHDC V5 streams (chosen or by Auto) | Asks the earbuds for Hi-Res once and reconnects once to read what they then list. The result is recorded with the device's codecs (`device_codecs.json`) until `device.forget_codecs` clears it |
-| **vivo / iQOO** | Once per device, on a classic connection, when the adapter can stream LE Audio | Turns on game mode, then checks whether the earbuds advertise LE Audio or list PACS / ASCS / CAS in their GATT services. If not, the module turns game mode off again on earbuds that had it off. A device that turns out not to be vivo's is not checked again. Both results (checked, not a vivo device) are recorded in `device_codecs.json` |
+| **vivo / iQOO** | Once per device, on a classic connection, when the adapter can stream LE Audio. vivo's own service counts even when the Device ID names another maker (the TWS 5 Pro's names its chip maker, Bestechnic) | Turns on game mode, then checks whether the earbuds advertise LE Audio or list PACS / ASCS / CAS in their GATT services. If not, the module turns game mode off again on earbuds that had it off. A device that turns out not to be vivo's is not checked again. Both results (checked, not a vivo device) are recorded in `device_codecs.json` |
 
 Developer mode's Vendors tab sets when each module runs (Auto, Always, Never) and offers the vendor's own options.
 
