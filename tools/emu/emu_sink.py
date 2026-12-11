@@ -1689,6 +1689,10 @@ async def main(args):
 
     # Links whose A2DP connection the sink opened and the PC closed
     replaced_a2dp = set()
+    # --opens-stream-on-discover: set when the headphones are back on, and
+    # when the PC's A2DP connection has been taken for it
+    turned_on = asyncio.Event()
+    stream_on_discover = asyncio.Event()
     # --ends-link-on-reopen / --ends-link-after-reopen: links (not handles,
     # which come back) whose A2DP connection the PC released
     released_a2dp = set()
@@ -1710,6 +1714,16 @@ async def main(args):
         if args.ends_link_on_reopen or args.ends_link_after_reopen:
             server.l2cap_channel.once('close', lambda c=connection: released_a2dp.add(c))
         on_avdtp_connection(server)
+        if turned_on.is_set() and not stream_on_discover.is_set():
+            # --opens-stream-on-discover: as headphones turned back on (EDIFIER
+            # W830NB, issue #775), the stream is set up while the PC discovers
+            stream_on_discover.set()
+            answer_discover = server.on_discover_command
+
+            async def on_discover_command(command):
+                await open_last_stream(server)
+                return await answer_discover(command)
+            server.on_discover_command = on_discover_command
 
     listener = Listener.for_device(device)
     listener.on('connection', on_pc_avdtp_connection)
@@ -1740,6 +1754,8 @@ async def main(args):
             bluecaster_controller.auth_collision_from = hci.Address(SINK_ADDRESS, hci.Address.PUBLIC_DEVICE_ADDRESS)
         connection = await device.connect(BLUECASTER_ADDRESS, transport=BT_BR_EDR_TRANSPORT)
         print('turned on', flush=True)
+        if args.opens_stream_on_discover:
+            turned_on.set()
         if args.auth_collision:
             def on_disconnection(reason):
                 bluecaster_controller.auth_collision_from = None
@@ -1970,6 +1986,9 @@ if __name__ == '__main__':
                         help="with --turn-off-after, BlueCaster's authentication on the sink's own link collides (0x2A)")
     parser.add_argument('--opens-stream', action='store_true',
                         help='with --opens-a2dp, also configure and open the last stream')
+    parser.add_argument('--opens-stream-on-discover', action='store_true',
+                        help="with --turn-off-after, configure and open the last stream on the PC's next A2DP "
+                             "connection before answering its DISCOVER")
     parser.add_argument('--pages-first', type=float, metavar='S',
                         help='S seconds after starting, page the PC until it answers (headphones turned on)')
     parser.add_argument('--pages-after-disconnect', type=float, metavar='S',
