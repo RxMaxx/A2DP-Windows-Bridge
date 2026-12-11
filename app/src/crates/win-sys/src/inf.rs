@@ -285,6 +285,36 @@ impl Inf {
         ids
     }
 
+    /// Every hardware and compatible ID of every models section (all
+    /// architectures), upper case, each once
+    pub fn hardware_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        for (section, _) in self.models(this_arch()) {
+            for e in self.entries(&section) {
+                if e.key.is_none() {
+                    continue;
+                }
+                for id in e.fields.iter().skip(1).map(|f| f.trim().to_ascii_uppercase()).filter(|f| !f.is_empty()) {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    /// The [Version] section names a catalog (`CatalogFile`, also
+    /// decorated: `CatalogFile.NTamd64`)
+    pub fn has_catalog(&self) -> bool {
+        self.entries("Version").iter().any(|e| {
+            e.key.as_deref().is_some_and(|k| {
+                let k = k.to_ascii_lowercase();
+                k == "catalogfile" || k.starts_with("catalogfile.")
+            }) && e.fields.iter().any(|f| !f.trim().is_empty())
+        })
+    }
+
     /// What the INF installs for USB `vid`:`pid` on `arch`: the first
     /// models line that lists it (best models section first). Its files and
     /// services may be empty: the install section then copies nothing of

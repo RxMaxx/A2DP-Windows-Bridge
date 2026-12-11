@@ -55,6 +55,22 @@ impl Package {
         self.folder.as_deref()
     }
 
+    /// A package for other modules' tests: one service, no files
+    #[cfg(test)]
+    pub(crate) fn for_test(inf: &str, published: &str, class: &str, services: &[&str], version: &str) -> Package {
+        Package {
+            inf: inf.into(),
+            published: (!published.is_empty()).then(|| published.into()),
+            provider: Some("Vendor".into()),
+            class: Some(class.into()),
+            version: Some(version.into()),
+            services: services.iter().map(|s| s.to_string()).collect(),
+            files: Vec::new(),
+            per_id: true,
+            folder: None,
+        }
+    }
+
     /// A Bluetooth driver (setup class Bluetooth)
     pub fn bluetooth(&self) -> bool {
         self.class.as_deref().is_some_and(|c| c.eq_ignore_ascii_case("Bluetooth"))
@@ -189,13 +205,18 @@ impl Index {
             }
         };
         let text = inf::text(&data);
-        // Most INFs name no USB device: those are not parsed
-        if !text.to_ascii_uppercase().contains("USB\\VID_") {
+        // Most INFs name no USB device: those are not parsed. A generated
+        // package (Zadig's) writes its one ID as `USB\%DeviceID%`.
+        let upper = text.to_ascii_uppercase();
+        let names_usb_id = upper.contains("USB\\VID_");
+        if !names_usb_id && !upper.contains("USB\\%") {
             return None;
         }
         let parsed = Inf::parse(&text);
         if parsed.usb_ids().is_empty() {
-            self.unread.push(Unread { inf: name, why: "no USB ID in its models sections".into() });
+            if names_usb_id {
+                self.unread.push(Unread { inf: name, why: "no USB ID in its models sections".into() });
+            }
             return None;
         }
         self.usb_infs += 1;
@@ -258,10 +279,47 @@ impl Index {
             .map(|l| l.name.as_str())
     }
 
+    /// The packages a tool generated for USB `vid`:`pid` alone (Zadig's
+    /// WinUSB package, win_sys::generated_package), installed ones only
+    /// (they have their oemNN.inf name), sorted by that name
+    pub fn generated(&self, vid: u16, pid: u16) -> Vec<GeneratedPackage> {
+        let mut out: Vec<GeneratedPackage> = self
+            .by_id
+            .get(&(vid, pid))
+            .into_iter()
+            .flatten()
+            .filter_map(|&i| {
+                let l = &self.listed[i];
+                let published = l.published.clone()?;
+                let generated = win_sys::generated_package::classify(&l.inf)?;
+                Some(GeneratedPackage { published, original: l.name.clone(), generated })
+            })
+            .collect();
+        out.sort_by_key(|g| inf_number(&g.published));
+        out.dedup_by(|a, b| a.published.eq_ignore_ascii_case(&b.published));
+        out
+    }
+
     /// Every USB VID:PID some INF lists
     pub fn usb_ids(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
         self.by_id.keys().copied()
     }
+}
+
+/// A package a tool generated for one USB ID ([`Index::generated`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedPackage {
+    /// "oem14.inf"
+    pub published: String,
+    /// The name it came with ("tp-link_ub500_adapter.inf"); the published
+    /// name for one no longer in the driver store
+    pub original: String,
+    pub generated: win_sys::generated_package::Generated,
+}
+
+/// 14 of "oem14.inf", for sorting
+fn inf_number(name: &str) -> u32 {
+    name.to_ascii_lowercase().trim_start_matches("oem").trim_end_matches(".inf").parse().unwrap_or(u32::MAX)
 }
 
 fn infs_in(folder: &Path) -> Vec<PathBuf> {
@@ -358,6 +416,12 @@ fn refresh(cache: &mut Cache, windows: &Path) {
         tracing::debug!("driver packages: no thread for the read ({e})");
         cache.reading = false;
     }
+}
+
+/// After BlueCaster changed the driver store (removed a package): the next
+/// look at the index checks the store at once instead of after [`RECHECK`]
+pub fn recheck_soon() {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).checked = None;
 }
 
 /// The driver packages of this PC as far as read: never waits. The first
@@ -705,6 +769,44 @@ mod tests {
         assert_eq!((index.usb_infs, index.published), (4, 1));
     }
 
+    /// A package Zadig generated is indexed by the ID its DeviceID string
+    /// names, with its published name; a vendor's package of the same ID is
+    /// not taken for one
+    #[test]
+    fn generated_packages_are_found_by_their_device_id() {
+        let windows = std::env::temp_dir().join(format!("bc-drvpkg-gen-{}", std::process::id()));
+        let store = windows.join("System32").join("DriverStore").join("FileRepository");
+        let zadig = "[Strings]\r\nDeviceID = \"VID_2357&PID_0604\"\r\nV = \"Maker\"\r\n\
+                     [Version]\r\nClass = \"USBDevice\"\r\nProvider = \"libwdi\"\r\nCatalogFile = a.cat\r\n\
+                     [Manufacturer]\r\n%V% = D,NTamd64,NTarm64\r\n\
+                     [D.NTamd64]\r\n\"A\" = I, USB\\%DeviceID%\r\n[D.NTarm64]\r\n\"A\" = I, USB\\%DeviceID%\r\n\
+                     [I]\r\nInclude = winusb.inf\r\n[I.Services]\r\nAddService = WinUSB,2,S\r\n";
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend(zadig.encode_utf16().flat_map(u16::to_le_bytes));
+        let vendor = zadig.replace("\"libwdi\"", "\"Maker Inc.\"").replace("a.cat", "b.cat");
+        for (dir, name, data) in [
+            ("adapter.inf_amd64_1", "adapter.inf", utf16.clone()),
+            ("maker.inf_amd64_2", "maker.inf", vendor.clone().into_bytes()),
+        ] {
+            std::fs::create_dir_all(store.join(dir)).unwrap();
+            std::fs::write(store.join(dir).join(name), data).unwrap();
+        }
+        let inf_dir = windows.join("INF");
+        std::fs::create_dir_all(&inf_dir).unwrap();
+        std::fs::write(inf_dir.join("oem14.inf"), &utf16).unwrap();
+        std::fs::write(inf_dir.join("oem3.inf"), vendor.as_bytes()).unwrap();
+        let index = Index::scan(&windows);
+        let _ = std::fs::remove_dir_all(&windows);
+        let found = index.generated(0x2357, 0x0604);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].published.as_str(), found[0].original.as_str()), ("oem14.inf", "adapter.inf"));
+        assert_eq!(found[0].generated.provider, "libwdi");
+        assert_eq!(index.packages(0x2357, 0x0604).len(), 2);
+        assert!(index.generated(0x2357, 0x0605).is_empty());
+        // Neither names "USB\VID_" literally: not counted as unread
+        assert!(index.unread.is_empty(), "{:?}", index.unread);
+    }
+
     /// Reads this PC's driver store and prints what it found: how many
     /// INFs, which could not be read and why, and the vendors told for the
     /// Bluetooth USB IDs. No paths or device IDs are printed.
@@ -728,6 +830,21 @@ mod tests {
         }
         let mut ids: Vec<(u16, u16)> = index.usb_ids().collect();
         ids.sort();
+        let generated: Vec<GeneratedPackage> = ids.iter().flat_map(|&(v, p)| index.generated(v, p)).collect();
+        println!("{} generated packages:", generated.len());
+        for g in &generated {
+            let x = &g.generated;
+            println!(
+                "  {:04X}:{:04X}{} {} ({}, {} {})",
+                x.vid,
+                x.pid,
+                x.interface.map(|i| format!("&MI_{i:02X}")).unwrap_or_default(),
+                g.published,
+                g.original,
+                x.provider,
+                x.service.as_str()
+            );
+        }
         let mut by_vendor: std::collections::BTreeMap<String, (usize, std::collections::BTreeSet<String>)> =
             Default::default();
         let mut bluetooth = 0;

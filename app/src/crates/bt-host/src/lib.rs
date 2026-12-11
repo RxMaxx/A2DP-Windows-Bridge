@@ -17,12 +17,14 @@ pub mod broadcom;
 pub mod capture;
 pub mod chips;
 pub mod debug_command;
+pub mod driver_facts;
 mod driver_files;
 pub mod driver_package;
 pub mod esco_watch;
 pub mod events;
 pub mod hid;
-pub mod inf;
+/// Windows driver package INFs (in win-sys: the elevated helper reads them too)
+pub use win_sys::inf;
 pub mod intel;
 pub mod l2cap;
 mod l2cap_closes;
