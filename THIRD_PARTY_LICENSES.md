@@ -36,6 +36,7 @@ repository. The Rust crates are pinned in `Cargo.lock`.
 | HFreebuds (protocol description, packet cutting and test vectors) | commit `dab1f7e` | MIT | N2K02 | Huawei earbuds' sound quality mode (`app/src/crates/core/src/vendor/huawei.rs`), §20 | `bluecaster-core.exe` |
 | LHDC-Switch (protocol use, packet cutting and test vector) | commit `b33a758` | MIT | LHDC Switch contributors | OPPO earbuds' Hi-Res mode (`app/src/crates/core/src/vendor/oppo.rs`), §21 | `bluecaster-core.exe` |
 | vivo-tws (protocol description and packet cutting) | commit `1394938` | MIT | ex1side | vivo earbuds' game mode (`app/src/crates/core/src/vendor/vivo.rs`), §25 | `bluecaster-core.exe` |
+| SonyHeadphonesClient (protocol description) | branch `v1-compat` (December 2026) | MIT | mos9527, Amr Satrio and other contributors | Sony headphones' connection mode (`app/src/crates/core/src/vendor/sony.rs`), §26 | `bluecaster-core.exe` |
 | SpanDSP G.722 encoder, ported to Rust | `g722_encode.c` 1.14 (2006) | Public domain | Steve Underwood; CMU (Chengxiang Lu, Alex Hauptmann) | G.722 encoding for ASHA hearing aids (proof of concept, `app/src/crates/codec/src/g722.rs`), §23 | `bluecaster-core.exe` |
 | Rust crates (GPUI, tokio, serde, windows, nusb, wasapi, tray-icon, ...) | `Cargo.lock` | Apache-2.0, MIT and other permissive licenses; MPL-2.0 for one (§9) | their authors | Everything written in Rust that is not BlueCaster's own | all three programs |
 | Fluent UI System Icons | as copied into `app/src/ui/src/ui/icons.rs` | MIT | Microsoft Corporation | Icons of the window | `bluecaster.exe` |
@@ -1151,6 +1152,39 @@ is an interoperability feature.
   from its protocol description. The rest is written in Rust for BlueCaster
 - **License**: MIT
 - **Copyright**: Copyright (c) 2026 ex1side
+
+```text
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## 26. SonyHeadphonesClient (Sony headphones protocol)
+
+- **Source**: <https://github.com/mos9527/SonyHeadphonesClient>
+- **Version**: branch `v1-compat` (December 2026), its `libmdr` protocol description
+- **Path in project**: `app/src/crates/core/src/vendor/sony.rs`: the control services, the
+  frame layout, escaping, checksum and acknowledgement rules, the two protocol generations,
+  the function list and the connection mode and alert commands come from its protocol
+  description. The code is written in Rust for BlueCaster
+- **License**: MIT
+- **Copyright**: Copyright (c) 2026 mos9527, Amr Satrio and other contributors
 
 ```text
 Permission is hereby granted, free of charge, to any person obtaining a copy
