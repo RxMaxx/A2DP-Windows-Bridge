@@ -25,7 +25,7 @@ use ipc::{
 };
 use ui_model::chips::{
     AdapterFirmware, ChipLabels, ChipStatus, LoaderOutcome, TagStatus, VendorFirmware, adapter_firmware_tag,
-    build_chip_options, chip_status, loader_outcome, vendor_firmware,
+    build_chip_options, chip_status, loader_outcome, source_missing, vendor_firmware,
 };
 use ui_model::i18n::{Arg, t, tf, tm};
 use ui_model::links::{ChipReport, LINKS, chip_report_url, vendor_firmware_url};
@@ -789,15 +789,21 @@ impl Adapter {
                 box_heading(t("ui.adapter.firmware"))
                     .child(tag(key_id("firmware", id), fw_text, Some(fw.status), None, cx))
                     // The running stack found it on its ROM code (issue #81)
-                    .when(adapter.rom_firmware && a.realtek_chip.is_some() && a.driver == DriverKind::Winusb, |d| {
-                        d.child(tag(
-                            key_id("rom", id),
-                            t("ui.adapter.rom_firmware"),
-                            Some(TagStatus::Bad),
-                            Some(t("firmware.rom_status")),
-                            cx,
-                        ))
-                    })
+                    // (issue #808: also a Realtek chip no table knows)
+                    .when(
+                        adapter.rom_firmware
+                            && (a.realtek_chip.is_some() || a.vendor == "Realtek")
+                            && a.driver == DriverKind::Winusb,
+                        |d| {
+                            d.child(tag(
+                                key_id("rom", id),
+                                t("ui.adapter.rom_firmware"),
+                                Some(TagStatus::Bad),
+                                Some(t("firmware.rom_status")),
+                                cx,
+                            ))
+                        },
+                    )
                     // The vendor's driver's firmware file and the driver's
                     // version (#86), on hover
                     .when_some(driver_firmware_line(a), |d, line| {
@@ -1122,22 +1128,35 @@ fn vendor_firmware_box(snap: &Snapshot, a: &AdapterInfo, cx: &App) -> Vec<AnyEle
             .into_any_element()
     };
     let hint = |text: String| ui::hint(text, cx).into_any_element();
-    if outcome == Some(LoaderOutcome::Failed) {
-        let text = if source == Some(VendorFirmware::Driver) {
+    // Where its firmware comes from: the driver to install, or the files
+    let remedy = || {
+        if source == Some(VendorFirmware::Driver) {
             t!("firmware.from_vendor_driver", &a.vendor)
         } else {
             t("firmware.intel_files")
-        };
-        vec![hint(text), actions(source == Some(VendorFirmware::Folder))]
-    } else if source == Some(VendorFirmware::Folder) && outcome != Some(LoaderOutcome::Ok) {
-        vec![hint(t("firmware.intel_files")), actions(true)]
+        }
+    };
+    // A broken file in the firmware folder is skipped: say which
+    let skipped = a
+        .firmware_source
+        .as_ref()
+        .and_then(|s| s.rejected_in_folder.first())
+        .map(|file| hint(t!("firmware.file_skipped", file)));
+    let mut out: Vec<AnyElement> = skipped.into_iter().collect();
+    if outcome == Some(LoaderOutcome::Failed) || source_missing(&firmware) {
+        out.extend([hint(remedy()), actions(source == Some(VendorFirmware::Folder))]);
+    } else if source == Some(VendorFirmware::Folder) && outcome != Some(LoaderOutcome::Ok) && firmware.source.is_none()
+    {
+        out.extend([hint(t("firmware.intel_files")), actions(true)]);
     } else if source == Some(VendorFirmware::Optional) {
-        vec![actions(false)]
+        out.push(actions(false));
     } else if source == Some(VendorFirmware::Wifi) {
-        vec![hint(t("ui.adapter.firmware_keep_wifi"))]
-    } else {
-        vec![]
+        out.push(hint(t("ui.adapter.firmware_keep_wifi")));
+    } else if !out.is_empty() {
+        // The folder button, to remove the broken file
+        out.push(actions(false));
     }
+    out
 }
 
 /// v1 UpdateFirmwareStatus: the files, what is missing, a vendor's note.

@@ -3,6 +3,7 @@ import type { AdapterDriverPackages } from "./AdapterDriverPackages";
 import type { AdapterHealth } from "./AdapterHealth";
 import type { DriverFirmware } from "./DriverFirmware";
 import type { DriverKind } from "./DriverKind";
+import type { FirmwareSource } from "./FirmwareSource";
 import type { Msg } from "./Msg";
 
 /**
@@ -96,6 +97,13 @@ windows_name: string | null,
  * driver firmware, as found now; None if it comes from elsewhere
  */
 driver_firmware: DriverFirmware | null, 
+/**
+ * Whether the firmware a loader of BlueCaster needs for this adapter is
+ * on this PC before it starts, and where from (MediaTek, Qualcomm,
+ * Intel, Broadcom, the Realtek chips of Realtek's driver); None for a
+ * chip without such a loader
+ */
+firmware_source: FirmwareSource | null, 
 /**
  * Device Manager's problem code of the adapter (10, 22, 31, 43, ...);
  * None while it has none

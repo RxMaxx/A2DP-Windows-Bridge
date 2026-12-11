@@ -147,6 +147,7 @@ mod tests {
             problem_code: None,
             health: None,
             driver_packages: None,
+            firmware_source: None,
         }
     }
 

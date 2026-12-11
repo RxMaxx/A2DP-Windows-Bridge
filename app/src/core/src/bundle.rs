@@ -361,6 +361,22 @@ fn system_text(config: &Path) -> String {
                     d.hardware_ids,
                     d.compatible_ids
                 );
+                // Where its firmware would come from now (file names only)
+                let mut vendor = bt_host::chips::vendor_for_usb(d.vid, d.pid, None);
+                if vendor == bt_host::chips::ChipVendor::Unknown
+                    && let Some(found) =
+                        packages.as_ref().and_then(|i| bt_host::driver_package::identify(&i.packages(d.vid, d.pid)))
+                {
+                    vendor = found.vendor;
+                }
+                if let Some(p) = bt_host::firmware_pick::preflight(
+                    vendor,
+                    d.vid,
+                    d.pid,
+                    &bluecaster_core::paths::firmware_dir(config),
+                ) {
+                    let _ = writeln!(s, "  firmware before the start: {}", p.summary());
+                }
                 // The driver packages on this PC that name its USB ID, and
                 // what they tell about the chip
                 let Some(index) = &packages else {
@@ -387,6 +403,13 @@ fn system_text(config: &Path) -> String {
         Err(e) => {
             let _ = writeln!(s, "cannot list them: {e}");
         }
+    }
+    // What the last firmware loader of this run read and skipped
+    match bt_host::loaded_firmware().summary() {
+        Some(last) => {
+            let _ = writeln!(s, "last firmware load: {last}");
+        }
+        None => s.push_str("last firmware load: none in this run\n"),
     }
 
     s.push_str("\n== Windows' paired Bluetooth devices ==\n");

@@ -618,6 +618,7 @@ mod tests {
             problem_code: None,
             health: None,
             driver_packages: None,
+            firmware_source: None,
         }
     }
 
@@ -991,6 +992,7 @@ mod tests {
             driver_firmware: Some(ipc::DriverFirmware {
                 files: files.iter().map(|f| f.to_string()).collect(),
                 version: version.map(str::to_owned),
+                package: None,
             }),
             ..a.clone()
         };

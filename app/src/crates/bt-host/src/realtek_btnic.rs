@@ -710,6 +710,60 @@ impl ChipLoader for Loader {
 
 // ---- Realtek's Windows driver ----
 
+/// A firmware file of [`CHIPS`] as this loader reads it, by the chip its
+/// name is for: a BTNIC003 container with sections ([`sections`]), or an
+/// RTBTCore patch ([`core_parts`]) carrying the chip's project ID
+pub fn check_file(name: &str, data: &[u8]) -> Result<(), &'static str> {
+    let Some(chip) = CHIPS.iter().map(|c| c.2).find(|c| c.file.eq_ignore_ascii_case(name)) else {
+        return Err("not a firmware file of a chip this loader knows");
+    };
+    match chip.format {
+        Format::Btnic { .. } => match sections(data)? {
+            s if s.is_empty() => Err("no section"),
+            _ => Ok(()),
+        },
+        Format::Core { project, .. } => {
+            core_parts(data)?;
+            match patch_project(data) {
+                Some(p) if p == project => Ok(()),
+                Some(_) => Err("another chip's firmware (project ID)"),
+                None => Err("no project ID"),
+            }
+        }
+    }
+}
+
+/// The chip file a driver file is, under one of its installed names
+fn chip_file_of(file: &str) -> Option<&'static str> {
+    CHIPS.iter().map(|c| c.2.file).find(|f| installed_names(f).iter().any(|n| n == file))
+}
+
+/// Where this loader finds its files (crate::firmware_pick): any driver
+/// store package (OEM packages name their INF differently), the Windows
+/// folders, and the folder the driver reads updates from
+pub const SOURCE: crate::firmware_pick::Source = crate::firmware_pick::Source {
+    vendor: "Realtek",
+    sub: "realtek",
+    check: check_file,
+    holds: |f| chip_file_of(f).is_some(),
+    entries: |file, data| chip_file_of(file).map(|f| vec![(f.to_owned(), data.to_vec())]).unwrap_or_default(),
+    packages: driver_files::any_package,
+    extra: || {
+        let program_data =
+            std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+        vec![program_data.join("Realtek").join("Patch")]
+    },
+};
+
+/// The firmware of one of [`CHIPS`] before it starts: its file
+pub fn family(file: &'static str) -> crate::firmware_pick::Family {
+    crate::firmware_pick::Family {
+        src: SOURCE,
+        wants: Box::new(move |f| f.eq_ignore_ascii_case(file)),
+        optional: false,
+    }
+}
+
 /// The names a driver file has on this PC: the package's own ("x.dat"), and
 /// the copy the driver's install puts in the Windows folder, without the
 /// extension ("x") or, in older packages, as "x.dll"
@@ -879,6 +933,61 @@ fn own_package_patch(packages: &[crate::driver_package::Package], name: &str, pr
     found.into_iter().max_by_key(modified)
 }
 
+/// The project ID BTstack's Realtek download checks a patch for, by the
+/// firmware folder's file stem: the indices its table (btstack_chipset_realtek.c
+/// project_id[]) marks with the chip. Chips it does not mark are left out.
+pub fn stem_project(fw_stem: &str) -> Option<u8> {
+    Some(match fw_stem {
+        "rtl8723du_fw" => 9,
+        "rtl8821cu_fw" => 10,
+        "rtl8822cu_fw" => 13,
+        "rtl8761bu_fw" => RTL8761B_PROJECT,
+        "rtl8852au_fw" => 18,
+        "rtl8723fu_fw" => 19,
+        "rtl8852bu_fw" => 20,
+        "rtl8852cu_fw" => 25,
+        "rtl8822eu_fw" => 33,
+        "rtl8851bu_fw" => 36,
+        _ => return None,
+    })
+}
+
+/// The patch of the adapter's own driver package for a chip of BTstack's
+/// table other than the RTL8761B, found by its content: of the files the
+/// packages whose INF lists the adapter's USB ID (`packages`) install, those
+/// in a format BTstack's download reads ("Realtech" or "RTBTCore", ending in
+/// the extension signature) that carry the chip's project ID. Only when
+/// exactly one content is found (several copies of one file are one): two
+/// different patches are not told apart. The newest copy.
+pub fn own_package_patch_by_content(packages: &[crate::driver_package::Package], fw_stem: &str) -> Option<PathBuf> {
+    let project = stem_project(fw_stem)?;
+    let mut found: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    for p in packages.iter().filter(|p| p.bluetooth()) {
+        let Some(dir) = p.folder() else { continue };
+        for f in &p.files {
+            let path = dir.join(f);
+            let Ok(data) = std::fs::read(&path) else { continue };
+            if crate::chips::firmware_content_valid(&data) && download_patch_project(&data) == Some(project) {
+                found.push((path, data));
+            }
+        }
+    }
+    let first = found.first()?.1.clone();
+    if found.iter().any(|(_, d)| *d != first) {
+        tracing::info!("realtek: the adapter's driver packages hold different patches for {fw_stem}: none taken");
+        return None;
+    }
+    let modified = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    found.into_iter().map(|(p, _)| p).max_by_key(modified)
+}
+
+/// [`own_package_patch_by_content`] for USB `vid`:`pid` with this PC's
+/// driver packages as far as read (never waits)
+pub fn own_package_firmware_if_ready(fw_stem: &str, vid: u16, pid: u16) -> Option<PathBuf> {
+    let index = crate::driver_package::this_pc_if_ready()?;
+    own_package_patch_by_content(&index.packages(vid, pid), fw_stem.strip_suffix(".bin").unwrap_or(fw_stem))
+}
+
 /// Of `found` (newest first), the patch for `project` with the highest
 /// stored version, the newest file of equal ones
 fn pick_patch(name: &str, found: &[PathBuf], project: u8) -> Option<PathBuf> {
@@ -1005,6 +1114,50 @@ mod tests {
         assert_eq!(ub500, Some(generic));
         assert_eq!(other, None, "its package holds another chip's patch");
         assert_eq!(none, None);
+    }
+
+    /// Another chip of BTstack's table: the adapter's package's patch is
+    /// found by its content and project ID, under any name, and only when
+    /// it is the one patch for the chip there
+    #[test]
+    fn another_chips_patch_is_found_by_its_content() {
+        let windows = std::env::temp_dir().join(format!("bc-rtk-content-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&windows);
+        let store = windows.join("System32").join("DriverStore").join("FileRepository");
+        let package = |dir: &str, id: &str, files: &[(&str, Vec<u8>)]| {
+            let d = store.join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            let names: Vec<&str> = files.iter().map(|f| f.0).collect();
+            let inf = format!(
+                "[Version]\r\nClass=Bluetooth\r\nProvider=OEM\r\n[Manufacturer]\r\nM=S\r\n[S]\r\nA=I,{id}\r\n\
+                 [I]\r\nCopyFiles=F\r\n[F]\r\n{}\r\n[I.Services]\r\nAddService=RtkBtFilter,,X\r\n",
+                names.join("\r\n")
+            );
+            std::fs::write(d.join("oem.inf"), inf).unwrap();
+            for (name, data) in files {
+                std::fs::write(d.join(name), data).unwrap();
+            }
+            d
+        };
+        let one = package(
+            "a.inf_amd64_1",
+            "USB\\VID_1111&PID_2222",
+            &[("rtl8852bu_mp_chip_fw.dat", epatch(20)), ("rtkbtfilter.sys", b"MZ".to_vec())],
+        );
+        package("b.inf_amd64_2", "USB\\VID_1111&PID_3333", &[("x.dat", epatch(20)), ("y.dat", epatch_v2(20))]);
+        package("c.inf_amd64_3", "USB\\VID_1111&PID_4444", &[("x.dat", epatch(36)), ("z.dat", b"<html>".to_vec())]);
+        let index = crate::driver_package::Index::scan(&windows);
+        let pick = |pid, stem| own_package_patch_by_content(&index.packages(0x1111, pid), stem);
+        let found = (pick(0x2222, "rtl8852bu_fw"), pick(0x3333, "rtl8852bu_fw"), pick(0x4444, "rtl8852bu_fw"));
+        let found_36 = pick(0x4444, "rtl8851bu_fw");
+        let unknown = pick(0x2222, "rtl8761au_fw");
+        let _ = std::fs::remove_dir_all(&windows);
+        assert_eq!(found.0, Some(one.join("rtl8852bu_mp_chip_fw.dat")));
+        assert_eq!(found.1, None, "two different patches for the chip: not told apart");
+        assert_eq!(found.2, None, "another chip's patch");
+        assert!(found_36.is_some());
+        assert_eq!(unknown, None, "a chip BTstack's table does not mark");
+        assert_eq!(stem_project("rtl8761bu_fw"), Some(RTL8761B_PROJECT));
     }
 
     /// Issue #86: a PC whose driver store no longer holds Realtek's package
