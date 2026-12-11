@@ -468,6 +468,12 @@ impl UsbSelector {
 
     /// The selector picks this device: the named adapter, else any
     /// Bluetooth-class or known one
+    /// The adapter of `instance_id` is the one asked for: named on the
+    /// command line, or preferred (the settings' choice)
+    fn wants(&self, instance_id: &str) -> bool {
+        [&self.instance_id, &self.preferred].into_iter().flatten().any(|id| id.eq_ignore_ascii_case(instance_id))
+    }
+
     fn takes(&self, c: &UsbCandidate) -> bool {
         if self.excluded.iter().any(|x| c.instance_id.eq_ignore_ascii_case(x)) {
             false
@@ -1103,7 +1109,7 @@ impl UsbTransport {
             .filter(|d| !is_vmware(d))
             .collect();
         let mut found = Vec::new();
-        let mut wrong_driver = None;
+        let mut wrong_driver = Vec::new();
         for info in devices {
             let c = candidate(&info, &self.selector.known);
             let takes = self.selector.takes(&c);
@@ -1128,7 +1134,7 @@ impl UsbTransport {
             if c.winusb() {
                 found.push(info);
             } else {
-                wrong_driver.get_or_insert(c);
+                wrong_driver.push(c);
             }
         }
         if !found.is_empty() {
@@ -1138,19 +1144,28 @@ impl UsbTransport {
             }
             return Ok(found);
         }
-        set_open_failure(Some(match &wrong_driver {
+        set_open_failure(Some(match wrong_driver.first() {
             Some(c) => OpenFailure::WrongDriver { instance_id: c.instance_id.clone(), driver: c.driver.clone() },
             None => OpenFailure::NoneFound,
         }));
-        Err(match wrong_driver {
-            Some(c) => format!(
-                "adapter {:04X}:{:04X} uses driver {} instead of WinUSB",
-                c.vid,
-                c.pid,
-                c.driver.as_deref().unwrap_or("(none)")
-            ),
-            None => "no Bluetooth adapter with the WinUSB driver found".into(),
-        })
+        Err(no_winusb_error(self.selector.instance_id.is_some() || self.selector.vid_pid.is_some(), &wrong_driver))
+    }
+}
+
+/// Why no adapter opens when none is on WinUSB. An adapter named on the
+/// command line that is on another driver is the failure itself. Otherwise
+/// the adapters on their own drivers (a laptop's built-in one on Windows'
+/// Bluetooth) are no fault: they are named as a note, not as the cause,
+/// which reports kept mistaking them for (issues #27, #30, #32).
+fn no_winusb_error(named: bool, wrong_driver: &[UsbCandidate]) -> String {
+    let id = |c: &UsbCandidate| format!("{:04X}:{:04X} ({})", c.vid, c.pid, c.driver.as_deref().unwrap_or("no driver"));
+    match wrong_driver.first() {
+        Some(c) if named => format!("adapter {} is not on the WinUSB driver", id(c)),
+        Some(_) => format!(
+            "no Bluetooth adapter with the WinUSB driver found; on their own drivers, not used: {}",
+            wrong_driver.iter().map(id).collect::<Vec<_>>().join(", ")
+        ),
+        None => "no Bluetooth adapter with the WinUSB driver found".into(),
     }
 }
 
@@ -1331,12 +1346,13 @@ impl HciBackend for UsbTransport {
         let mut opened = None;
         set_open_failure(None);
         tracing::debug!("USB: opening an adapter ({:?})", self.selector);
-        let found = self.find().inspect_err(|_| {
+        let candidates = self.find().inspect_err(|_| {
             if last_open_failure().is_none() {
                 set_open_failure(Some(OpenFailure::NoneFound));
             }
         })?;
-        for info in found {
+        let several = candidates.len() > 1;
+        for info in candidates {
             let (vid, pid) = (info.vendor_id(), info.product_id());
             let instance_id = info.instance_id().to_string_lossy().into_owned();
             tracing::debug!(
@@ -1383,7 +1399,15 @@ impl HciBackend for UsbTransport {
                     break;
                 }
                 Err((e, failure)) => {
-                    tracing::warn!(target: "hci", "USB: {e}; trying the next adapter, if any");
+                    // A warning for the adapter meant to open; another one
+                    // on WinUSB that does not (another program has it) is
+                    // only a note while the next is tried
+                    let wanted = !several || self.selector.wants(&info.instance_id().to_string_lossy());
+                    if wanted {
+                        tracing::warn!(target: "hci", "USB: {e}; trying the next adapter, if any");
+                    } else {
+                        tracing::info!(target: "hci", "USB: {e}; trying the next adapter");
+                    }
                     last_error = e;
                     set_open_failure(Some(failure));
                 }
@@ -2328,6 +2352,32 @@ mod tests {
             bluetooth_class,
             known,
         }
+    }
+
+    #[test]
+    fn adapters_on_their_own_drivers_are_a_note_not_the_cause() {
+        let mut intel = usb_candidate(0x8087, 0x0026, true, false);
+        intel.driver = Some("BTHUSB".into());
+        let mut none = usb_candidate(0x0BDA, 0xA728, true, false);
+        none.driver = None;
+        assert_eq!(
+            no_winusb_error(false, &[intel.clone(), none]),
+            "no Bluetooth adapter with the WinUSB driver found; on their own drivers, not used: \
+             8087:0026 (BTHUSB), 0BDA:A728 (no driver)"
+        );
+        // Named on the command line: that adapter is the failure
+        assert_eq!(no_winusb_error(true, &[intel]), "adapter 8087:0026 (BTHUSB) is not on the WinUSB driver");
+        assert_eq!(no_winusb_error(false, &[]), "no Bluetooth adapter with the WinUSB driver found");
+    }
+
+    #[test]
+    fn the_adapter_asked_for() {
+        let s = UsbSelector { preferred: Some(r"USB\VID_0BDA&PID_8771\1".into()), ..Default::default() };
+        assert!(s.wants(r"usb\vid_0bda&pid_8771\1"));
+        assert!(!s.wants(r"USB\VID_2357&PID_0604\2"));
+        assert!(!UsbSelector::default().wants(r"USB\VID_0BDA&PID_8771\1"));
+        let named = UsbSelector::from_arg(r"USB\VID_2357&PID_0604\2").unwrap();
+        assert!(named.wants(r"USB\VID_2357&PID_0604\2"));
     }
 
     #[test]

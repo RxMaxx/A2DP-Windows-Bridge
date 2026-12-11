@@ -24,10 +24,10 @@ use bt_host::chips::{self, ChipVendor};
 use bt_host::{HeadsetMic, LinkStats};
 use ipc::{
     AdapterInfo, AdapterState, AdapterStatus, AudioApp, AudioDevice, CaptureState, DevLog, DevOverrides, Device,
-    DiagInfo, DriverKind, ErrorInfo, Event, FirmwareFile, LeStreamInfo, LinkTotals, LoaderStatus, Method, MixerApp,
-    Msg, NearbyLeDevice, OtherRadio, ProbeResult, Profile, ReceiverConnection, ReceiverState, ScriptCheck,
-    ScriptResult, Settings, SettingsApplied, SharedRadioLink, SharedRadioPeer, SharedRadioStatus, SharedRadioTransit,
-    Snapshot, SourceInfo, StreamState, StreamStatus, UpdateState, WifiAccessPoint, WindowsPairedDevice,
+    DriverKind, ErrorInfo, Event, FirmwareFile, LeStreamInfo, LinkTotals, LoaderStatus, Method, MixerApp, Msg,
+    NearbyLeDevice, OtherRadio, ProbeResult, Profile, ReceiverConnection, ReceiverState, ScriptCheck, ScriptResult,
+    Settings, SettingsApplied, SharedRadioLink, SharedRadioPeer, SharedRadioStatus, SharedRadioTransit, Snapshot,
+    SourceInfo, StreamState, StreamStatus, UpdateState, WifiAccessPoint, WindowsPairedDevice,
 };
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -1070,18 +1070,37 @@ fn windows_paired() -> Vec<String> {
 }
 
 /// A radio Windows' Bluetooth has switched on while BlueCaster has an adapter of
-/// its own (WinUSB): Windows' list of paired devices is one for all radios
+/// its own (WinUSB): Windows' list of paired devices is one for all radios.
+/// Not the virtual controller of Adapter > Share with Windows: that radio
+/// is BlueCaster's own adapter.
 fn other_radio(adapters: &[AdapterInfo]) -> Option<OtherRadio> {
     if !adapters.iter().any(|a| a.driver == DriverKind::Winusb) {
         return None;
     }
-    let radio = win_sys::bt_radios::radios().into_iter().find(|r| !r.name.is_empty())?;
+    let radio = win_sys::bt_radios::radios().into_iter().find(|r| !r.name.is_empty() && !shared_radio_controller(r))?;
     if win_sys::bt_radios::switched_on() == Some(false) {
         return None;
     }
     let paired =
         win_sys::bt_paired::paired_devices().is_ok_and(|list| list.iter().any(|d| d.remembered || d.authenticated));
     Some(OtherRadio { name: radio.name, paired })
+}
+
+/// The virtual controller Windows is given while the adapter is shared
+/// (hci_transport::shared): a radio of Windows' stack on BlueCaster's own
+/// adapter
+fn shared_radio_controller(r: &win_sys::bt_radios::WindowsRadio) -> bool {
+    r.instance_ids
+        .iter()
+        .any(|id| win_sys::usb_adapters::parse_vid_pid(id) == Some(hci_transport::shared::VIRTUAL_CONTROLLER_USB_ID))
+}
+
+/// The WinUSB adapters that share a USB hub with a 2.4 GHz receiver
+/// (AdapterState::near_receiver)
+fn near_receiver(adapters: &[AdapterInfo]) -> Vec<String> {
+    let winusb: Vec<String> =
+        adapters.iter().filter(|a| a.driver == DriverKind::Winusb).map(|a| a.instance_id.clone()).collect();
+    bluecaster_core::environment::adapters_near_receiver(&winusb)
 }
 
 /// What Windows' Bluetooth tells about an adapter: its radio while Windows
@@ -2922,6 +2941,7 @@ impl CoreState {
                 status: AdapterStatus::Stopped,
                 le_audio: le_audio_now(service.le_audio_supported(), &adapters),
                 other_radio: other_radio(&adapters),
+                near_receiver: near_receiver(&adapters),
                 adapters,
                 error: None,
                 rom_firmware: false,
@@ -4040,6 +4060,7 @@ impl CoreState {
         warn_invalid_firmware(&change.invalid);
         let le_audio = le_audio_now(self.service.le_audio_supported(), &list);
         let other_radio = other_radio(&list);
+        let near_receiver = near_receiver(&list);
         // What the new list tells about the adapter in use
         let active = s
             .adapter
@@ -4052,6 +4073,7 @@ impl CoreState {
             other_radio,
             hung,
             active,
+            near_receiver,
             ..s.adapter
         }));
         (list, change.fixed)
@@ -6104,7 +6126,7 @@ impl CoreState {
             Method::DiagInfo(params) => {
                 let mask = params.and_then(|p| p.mask).unwrap_or(true);
                 // Lists the USB adapters: off the runtime
-                blocking(Box::new(move |me| Ok(json(&DiagInfo { text: crate::diag_text(me, mask) })))).await
+                blocking(Box::new(move |me| Ok(json(&crate::diag_info(me, mask))))).await
             }
             Method::DiagWifiScan => {
                 // Waits for the scan: off the runtime

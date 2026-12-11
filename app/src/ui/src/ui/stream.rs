@@ -932,7 +932,7 @@ pub fn mic_row(entry: &AudioEntry, cx: &App) -> Option<AnyElement> {
 
 /// The link's quality now: none unless it streams, whatever the last
 /// samples said
-fn quality_now(cx: &App) -> Option<LinkQuality> {
+pub fn quality_now(cx: &App) -> Option<LinkQuality> {
     let core = app::core(cx);
     let core = core.read(cx);
     if core.snap()?.stream.state != StreamState::Streaming {
@@ -1265,10 +1265,12 @@ fn repair_dialog(address: String, le_audio: bool, profile: String, window: &mut 
 }
 
 /// The core's diagnostic info, masked, without its fence ("" when it does
-/// not answer)
-fn diag_info(cx: &App) -> Task<String> {
+/// not answer), and the facts a report's form takes
+fn diag_info(cx: &App) -> Task<(String, Option<ipc::ReportFacts>)> {
     let task = app::request::<DiagInfo>(Method::DiagInfo(Some(DiagInfoParams { mask: Some(true) })), cx);
-    cx.spawn(async move |_: &mut AsyncApp| task.await.map(|d| model::diag_info_body(&d.text)).unwrap_or_default())
+    cx.spawn(async move |_: &mut AsyncApp| {
+        task.await.map(|d| (model::diag_info_body(&d.text), d.facts)).unwrap_or_default()
+    })
 }
 
 /// Copies a report, ready to paste: `head` (the error, the crash),
@@ -1276,7 +1278,7 @@ fn diag_info(cx: &App) -> Task<String> {
 pub fn copy_report(head: String, details: String, cx: &App) {
     let info = diag_info(cx);
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let info = info.await;
+        let (info, _) = info.await;
         let report = model::report_text(&head, &details, &info);
         cx.update(|cx| {
             host::copy_text(report.text, cx);
@@ -1291,10 +1293,11 @@ pub fn copy_report(head: String, details: String, cx: &App) {
 pub fn open_report(head: String, details: String, cx: &App) {
     let info = diag_info(cx);
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let info = info.await;
+        let (info, facts) = info.await;
         let report = model::report_text(&head, &details, &info);
         cx.update(|cx| {
-            let extra = BugReport { what_happened: Some(format!("{head}\n\n")), ..BugReport::default() };
+            let extra = BugReport { what_happened: Some(format!("{head}\n\n")), ..BugReport::default() }
+                .with_facts(facts.as_ref());
             let url = match snap(cx) {
                 Some(snap) => bug_report_for(&snap, &report.log, extra),
                 None => bug_report_url(&BugReport { info: report.log.clone(), ..extra }),

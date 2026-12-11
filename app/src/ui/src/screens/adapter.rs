@@ -28,7 +28,7 @@ use ui_model::chips::{
     build_chip_options, chip_status, loader_outcome, source_missing, vendor_firmware,
 };
 use ui_model::i18n::{Arg, t, tf, tm};
-use ui_model::links::{ChipReport, LINKS, chip_report_url, vendor_firmware_url};
+use ui_model::links::{ChipReport, LINKS, chip_probe_paste, chip_report_url, vendor_firmware_url};
 use ui_model::t;
 use ui_model::view::adapter::{
     AfhMode, Tone, UseButton, adapter_use_button, afh_avoided, afh_channels_bad, afh_mode, afh_shown, afh_strictness,
@@ -417,8 +417,10 @@ impl Adapter {
         .detach();
     }
 
-    /// A prefilled chip report in the browser, with the probe report in it;
-    /// one too long for the URL is shown in Explorer to drag into it
+    /// A prefilled chip report in the browser, with the probe report in it.
+    /// One too long for the URL goes on the clipboard (the issue's text
+    /// says so) and is shown in Explorer, to paste or drag into it (#498,
+    /// #518)
     fn report_chip(a: &AdapterInfo, r: &ProbeResult, version: String, cx: &mut App) {
         let info =
             app::run(app::request::<DiagInfo>(Method::DiagInfo(Some(DiagInfoParams { mask: Some(true) })), cx), cx);
@@ -427,10 +429,17 @@ impl Adapter {
         let (vid, pid) = (a.vid, a.pid);
         cx.spawn(async move |cx: &mut AsyncApp| {
             let Some(info) = info.await else { return };
-            let link = chip_report_url(&ChipReport { version, adapter, vid, pid, summary, info: info.text, report });
+            let windows = info.facts.and_then(|f| f.windows);
+            let paste = chip_probe_paste(&report);
+            let link =
+                chip_report_url(&ChipReport { version, adapter, vid, pid, summary, info: info.text, report, windows });
             cx.update(|cx| {
                 if link.attach {
                     host::reveal_path(&path, cx);
+                }
+                if link.paste {
+                    host::copy_text(paste, cx);
+                    app::notify(t("ui.adapter.probe_copied"), NoticeKind::Info, cx);
                 }
                 host::open_url(&link.url, cx);
             });

@@ -461,6 +461,11 @@ pub struct AdapterState {
     #[ts(optional = nullable)]
     #[serde(default)]
     pub shared_radio: Option<SharedRadioStatus>,
+    /// AdapterInfo::instance_id of the WinUSB adapters that share a USB hub
+    /// (not the PC's own ports) with a 2.4 GHz receiver of a wireless mouse
+    /// or keyboard: Home suggests moving the adapter while the link is poor
+    #[serde(default)]
+    pub near_receiver: Vec<String>,
 }
 
 /// Where the shared radio is (AdapterState::shared_radio)
@@ -3847,6 +3852,32 @@ pub struct SettingsApplied {
 
 pub struct DiagInfo {
     pub text: String,
+    /// What a GitHub report is prefilled with; None from a core that does
+    /// not tell
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub facts: Option<ReportFacts>,
+}
+
+/// What the core read about the PC for a report's form fields (the
+/// diagnostics' [Environment] section tells the same in full)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReportFacts {
+    /// "Windows 11 Pro 24H2 (build 26100.2605, x64)"
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub windows: Option<String>,
+    /// Enabled Bluetooth adapters besides the one BlueCaster uses (on
+    /// Windows' or a vendor's driver); None: not known
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub other_adapters: Option<u32>,
+    /// The band of the Wi-Fi this PC is connected to: "2.4", "5/6" (5 or
+    /// 6 GHz), "none" (not connected, or no Wi-Fi); None: not known (a
+    /// channel number both 2.4 and 6 GHz use)
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub wifi_band: Option<String>,
 }
 
 /// An access point a Wi-Fi scan heard

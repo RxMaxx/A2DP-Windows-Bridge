@@ -20,6 +20,7 @@ pub mod device_health;
 pub mod dpapi;
 pub mod driver;
 pub mod elevation;
+pub mod environment;
 pub mod file_dialog;
 pub mod generated_package;
 pub mod hid_guard;

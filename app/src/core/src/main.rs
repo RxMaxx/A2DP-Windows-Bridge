@@ -276,8 +276,37 @@ fn core_codec_details(d: ipc::CodecDetails) -> bluecaster_core::CodecDetails {
     }
 }
 
-/// The text of "copy diagnostic info"
-pub(crate) fn diag_text(state: &state::CoreState, mask: bool) -> String {
+/// The PC around the adapter BlueCaster uses (the [Environment] section),
+/// read now: Copy Diagnostics, the bundle and reports ask for it, never the
+/// window's refresh
+pub(crate) fn environment(state: &state::CoreState) -> bluecaster_core::environment::Report {
+    let (_, s) = state.snapshot();
+    let settings = state.service.settings();
+    let winusb: Vec<&ipc::AdapterInfo> =
+        s.adapter.adapters.iter().filter(|a| a.driver == ipc::DriverKind::Winusb).collect();
+    // The adapter the stack has open, else the one it would open
+    let chosen = settings.adapter_id.trim();
+    let in_use = s
+        .adapter
+        .active_instance
+        .clone()
+        .or_else(|| winusb.iter().find(|a| a.instance_id.eq_ignore_ascii_case(chosen)).map(|a| a.instance_id.clone()))
+        .or_else(|| winusb.first().map(|a| a.instance_id.clone()));
+    bluecaster_core::environment::gather(&bluecaster_core::environment::Context {
+        in_use,
+        filter: settings.adapter_filter_on(),
+        service: bluecaster_core::paths::service_mode(),
+    })
+}
+
+/// The diagnostic info with the facts a report is prefilled with (diag.info)
+pub(crate) fn diag_info(state: &state::CoreState, mask: bool) -> ipc::DiagInfo {
+    let env = environment(state);
+    ipc::DiagInfo { text: diag_text(state, mask, &env), facts: Some(env.facts()) }
+}
+
+/// The text of "copy diagnostic info", with `env`'s section
+pub(crate) fn diag_text(state: &state::CoreState, mask: bool, env: &bluecaster_core::environment::Report) -> String {
     use bluecaster_core::diag;
     let (_, s) = state.snapshot();
     let hub = logging::hub();
@@ -326,6 +355,7 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool) -> String {
     let capture = state.service.capture();
     let capture_path = capture.path();
     let adapter_addresses = adapter_addresses(&s.adapter.adapters);
+    let environment = env.section();
     diag::diag_text(&diag::DiagInput {
         env: diag::Environment::current(),
         settings: &settings,
@@ -345,6 +375,7 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool) -> String {
         le_audio: le_audio.as_ref(),
         logging: Some(&logging_line(&state.config_dir())),
         clients: &server::clients(),
+        environment: Some(&environment),
     })
 }
 

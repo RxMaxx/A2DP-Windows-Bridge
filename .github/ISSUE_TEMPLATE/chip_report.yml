@@ -61,7 +61,7 @@ body:
     id: probe
     attributes:
       label: Probe report
-      description: "If this field is empty or shows only a file name, drag the newest probe-….json file here from `%APPDATA%\\BlueCaster\\logs\\probe` (paste the path into Explorer's address bar). The report contains the adapter's Bluetooth address and name, nothing about your headphones."
+      description: "If this field is empty, paste here: BlueCaster copies the report to the clipboard when it is too long for the link. Or drag the newest probe-….json file here from `%APPDATA%\\BlueCaster\\logs\\probe` (paste the path into Explorer's address bar). The report contains the adapter's Bluetooth address and name, nothing about your headphones."
     validations:
       required: true
 
