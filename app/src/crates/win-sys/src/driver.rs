@@ -165,6 +165,31 @@ pub struct DriverInfo {
     pub class_name: String,
     /// Setup class GUID, `{...}`
     pub class_guid: String,
+    /// Filter drivers of this device (UpperFilters, LowerFilters): service
+    /// names, as a vendor's driver adds them over Windows' own
+    pub upper_filters: Vec<String>,
+    pub lower_filters: Vec<String>,
+    /// Filter drivers of its setup class, on every device of the class
+    pub class_upper_filters: Vec<String>,
+    pub class_lower_filters: Vec<String>,
+}
+
+impl DriverInfo {
+    /// The filter drivers in one line ("lower filters RtkBtFilter; class
+    /// upper filters ..."); empty when there are none
+    pub fn filters_text(&self) -> String {
+        [
+            ("upper filters", &self.upper_filters),
+            ("lower filters", &self.lower_filters),
+            ("class upper filters", &self.class_upper_filters),
+            ("class lower filters", &self.class_lower_filters),
+        ]
+        .iter()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(name, list)| format!("{name} {}", list.join(" ")))
+        .collect::<Vec<_>>()
+        .join("; ")
+    }
 }
 
 /// What `driver_state` reports
@@ -1742,6 +1767,17 @@ mod tests {
         assert_eq!(DriverKind::classify("ibtusb", "Bluetooth"), DriverKind::Bluetooth);
         assert_eq!(DriverKind::classify("usbccgp", "USB"), DriverKind::Other);
         assert_eq!(DriverKind::classify("", ""), DriverKind::None);
+    }
+
+    #[test]
+    fn filters_in_one_line() {
+        assert_eq!(DriverInfo::default().filters_text(), "");
+        let info = DriverInfo {
+            lower_filters: vec!["RtkBtFilter".into()],
+            class_upper_filters: vec!["a".into(), "b".into()],
+            ..Default::default()
+        };
+        assert_eq!(info.filters_text(), "lower filters RtkBtFilter; class upper filters a b");
     }
 
     #[test]

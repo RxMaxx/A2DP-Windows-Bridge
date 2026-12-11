@@ -342,6 +342,7 @@ fn system_text(config: &Path) -> String {
     }
 
     s.push_str("\n== USB devices that look like Bluetooth adapters ==\n");
+    let packages = bt_host::driver_package::this_pc_within(std::time::Duration::from_secs(10));
     match win_sys::usb_adapters::enumerate(false) {
         Ok(devices) => {
             for d in devices.iter().filter(|d| d.looks_like_bluetooth()) {
@@ -360,6 +361,27 @@ fn system_text(config: &Path) -> String {
                     d.hardware_ids,
                     d.compatible_ids
                 );
+                // The driver packages on this PC that name its USB ID, and
+                // what they tell about the chip
+                let Some(index) = &packages else {
+                    s.push_str("  driver packages: not read\n");
+                    continue;
+                };
+                let found = index.packages(d.vid, d.pid);
+                if found.is_empty() {
+                    s.push_str("  driver packages: none names this USB ID\n");
+                }
+                for p in &found {
+                    let _ = writeln!(s, "  driver package {}", p.summary(usize::MAX));
+                }
+                if let Some(id) = bt_host::driver_package::identify(&found) {
+                    let _ = writeln!(
+                        s,
+                        "  chip by its driver package: {}{}",
+                        id.vendor.name(),
+                        id.realtek.map(|c| format!(" {c:?}")).unwrap_or_default()
+                    );
+                }
             }
         }
         Err(e) => {

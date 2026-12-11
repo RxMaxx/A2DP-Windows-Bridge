@@ -10,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::inf::{self, Inf};
+
 /// The file names to look for
 pub(crate) enum Names<'a> {
     /// These names (Windows ignores their case)
@@ -85,53 +87,7 @@ pub fn package_version(file: &Path) -> Option<String> {
         .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("inf")))
         .collect();
     infs.sort();
-    infs.iter().find_map(|p| std::fs::read(p).ok().and_then(|data| inf_driver_version(&inf_text(&data))))
-}
-
-/// An INF's text: UTF-16 with its byte order mark, else UTF-8 or ANSI
-/// (whose non-ASCII characters do not matter here)
-fn inf_text(data: &[u8]) -> String {
-    let utf16 = |bytes: &[u8], le: bool| {
-        let units: Vec<u16> = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| if le { u16::from_le_bytes(c) } else { u16::from_be_bytes(c) })
-            .collect();
-        String::from_utf16_lossy(&units)
-    };
-    match data {
-        [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
-        [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
-        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
-        _ => String::from_utf8_lossy(data).into_owned(),
-    }
-}
-
-/// The version of `DriverVer = mm/dd/yyyy,w.x.y.z` in the [Version]
-/// section of an INF's text; None without one or with a %token%
-fn inf_driver_version(text: &str) -> Option<String> {
-    let mut in_version = false;
-    for line in text.lines() {
-        let line = line.split(';').next().unwrap_or("").trim();
-        if let Some(section) = line.strip_prefix('[') {
-            in_version = section.trim_end_matches(']').trim().eq_ignore_ascii_case("Version");
-            continue;
-        }
-        if !in_version {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else { continue };
-        if !key.trim().eq_ignore_ascii_case("DriverVer") {
-            continue;
-        }
-        let version = value.split_once(',')?.1.trim().trim_matches('"').trim();
-        let valid = !version.is_empty()
-            && version.split('.').count() <= 4
-            && version.split('.').all(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()));
-        return valid.then(|| version.to_owned());
-    }
-    None
+    infs.iter().find_map(|p| std::fs::read(p).ok().and_then(|data| Inf::parse(&inf::text(&data)).driver_ver()))
 }
 
 /// What the last firmware loader read ([`loaded_firmware`])
@@ -225,29 +181,7 @@ mod tests {
     fn driver_ver_is_read_from_the_version_section() {
         let inf = "; a comment\r\n[Version]\r\nSignature=\"$WINDOWS NT$\"\r\nClass = Bluetooth\r\n\
                    DriverVer = 08/21/2025, 26.40.3.69 ; build\r\n\r\n[Strings]\r\nDriverVer=01/01/2000,1.0\r\n";
-        assert_eq!(inf_driver_version(inf).as_deref(), Some("26.40.3.69"));
-        // Any case, no spaces
-        assert_eq!(inf_driver_version("[version]\ndriverver=1/2/2024,1.2.3.4").as_deref(), Some("1.2.3.4"));
-        // Only [Version] counts
-        assert_eq!(inf_driver_version("[Strings]\nDriverVer=01/01/2000,1.0\n"), None);
-        // A %token% or no version after the date
-        assert_eq!(inf_driver_version("[Version]\nDriverVer=%Date%,%Ver%\n"), None);
-        assert_eq!(inf_driver_version("[Version]\nDriverVer=08/21/2025\n"), None);
-        assert_eq!(inf_driver_version(""), None);
-    }
-
-    #[test]
-    fn inf_text_reads_utf16_and_utf8() {
-        let text = "[Version]\r\nDriverVer=08/21/2025,1.0.0.5\r\n";
-        let mut le = vec![0xFF, 0xFE];
-        le.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
-        let mut be = vec![0xFE, 0xFF];
-        be.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
-        let mut bom = vec![0xEF, 0xBB, 0xBF];
-        bom.extend(text.as_bytes());
-        for data in [le, be, bom, text.as_bytes().to_vec()] {
-            assert_eq!(inf_driver_version(&inf_text(&data)).as_deref(), Some("1.0.0.5"));
-        }
+        assert_eq!(Inf::parse(inf).driver_ver().as_deref(), Some("26.40.3.69"));
     }
 
     #[test]

@@ -987,7 +987,7 @@ fn vendor_note(vendor: ChipVendor, vid: u16, pid: u16) -> Option<Msg> {
         ChipVendor::Qualcomm => "firmware.vendor_qualcomm",
         // Chips whose firmware comes from Realtek's Windows driver: the
         // RTL8852BD's note names it, the others' (RTL8922A, RTL8852BT) not
-        ChipVendor::Realtek => match bt_host::realtek_btnic::chip(vid, pid) {
+        ChipVendor::Realtek => match bt_host::realtek_btnic::adapter_chip(vid, pid) {
             Some(("RTL8852BD", _)) => "firmware.vendor_realtek_driver",
             Some(_) => "firmware.vendor_realtek_driver_other",
             None => return None,
@@ -1015,7 +1015,7 @@ fn active_adapter(vid: u16, pid: u16, instance: Option<&str>, adapters: &[Adapte
         .find(|a| instance.is_some_and(|i| a.instance_id.eq_ignore_ascii_case(i)))
         .or_else(|| adapters.iter().filter(same).find(|a| a.driver == DriverKind::Winusb))
         .or_else(|| adapters.iter().find(same));
-    let realtek_driver_chip = || bt_host::realtek_btnic::chip(vid, pid).map(|(chip, _)| chip.to_owned());
+    let realtek_driver_chip = || bt_host::realtek_btnic::adapter_chip(vid, pid).map(|(chip, _)| chip.to_owned());
     match listed {
         Some(a) => ipc::ActiveAdapter {
             display_name: a.display_name.clone(),

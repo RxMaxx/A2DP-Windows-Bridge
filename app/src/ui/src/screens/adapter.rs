@@ -422,9 +422,10 @@ impl Adapter {
             app::run(app::request::<DiagInfo>(Method::DiagInfo(Some(DiagInfoParams { mask: Some(true) })), cx), cx);
         let (adapter, summary, report, path) =
             (a.display_name.clone(), r.summary.clone(), r.report.clone(), r.path.clone());
+        let (vid, pid) = (a.vid, a.pid);
         cx.spawn(async move |cx: &mut AsyncApp| {
             let Some(info) = info.await else { return };
-            let link = chip_report_url(&ChipReport { version, adapter, summary, info: info.text, report });
+            let link = chip_report_url(&ChipReport { version, adapter, vid, pid, summary, info: info.text, report });
             cx.update(|cx| {
                 if link.attach {
                     host::reveal_path(&path, cx);

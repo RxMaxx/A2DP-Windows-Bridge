@@ -24,9 +24,10 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_Child, CM_Get_DevNode_PropertyW, CM_Get_Sibling, CR_SUCCESS, DIGCF_ALLCLASSES, DIGCF_DEVICEINTERFACE,
     DIGCF_PRESENT, HDEVINFO, SETUP_DI_REGISTRY_PROPERTY, SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W,
     SP_DEVINFO_DATA, SPDRP_CLASS, SPDRP_COMPATIBLEIDS, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME, SPDRP_HARDWAREID,
-    SPDRP_MFG, SPDRP_SERVICE, SetupDiCreateDeviceInfoList, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
-    SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceInterfaceDetailW,
-    SetupDiGetDevicePropertyW, SetupDiGetDeviceRegistryPropertyW, SetupDiOpenDeviceInfoW,
+    SPDRP_LOWERFILTERS, SPDRP_MFG, SPDRP_SERVICE, SPDRP_UPPERFILTERS, SetupDiCreateDeviceInfoList,
+    SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
+    SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceInterfaceDetailW, SetupDiGetDevicePropertyW,
+    SetupDiGetDeviceRegistryPropertyW, SetupDiOpenDeviceInfoW,
 };
 use windows::Win32::Devices::Properties::{
     DEVPKEY_Device_BusReportedDeviceDesc, DEVPKEY_Device_CompatibleIds, DEVPKEY_Device_DriverDesc,
@@ -862,7 +863,12 @@ impl DevInfoSet {
 
     /// The driver that owns the device now (all fields empty if none)
     pub(crate) fn driver_info(&self, data: &SP_DEVINFO_DATA) -> DriverInfo {
+        let class_guid = if data.ClassGuid == GUID::zeroed() { String::new() } else { format_guid(&data.ClassGuid) };
         DriverInfo {
+            upper_filters: self.registry_multi_sz(data, SPDRP_UPPERFILTERS),
+            lower_filters: self.registry_multi_sz(data, SPDRP_LOWERFILTERS),
+            class_upper_filters: class_filters(&class_guid, "UpperFilters"),
+            class_lower_filters: class_filters(&class_guid, "LowerFilters"),
             service: self.registry_string(data, SPDRP_SERVICE).unwrap_or_default(),
             inf_name: self.property_string(data, &DEVPKEY_Device_DriverInfPath).unwrap_or_default(),
             inf_section: self.property_string(data, &DEVPKEY_Device_DriverInfSection).unwrap_or_default(),
@@ -870,9 +876,47 @@ impl DevInfoSet {
             provider: self.property_string(data, &DEVPKEY_Device_DriverProvider).unwrap_or_default(),
             description: self.property_string(data, &DEVPKEY_Device_DriverDesc).unwrap_or_default(),
             class_name: self.registry_string(data, SPDRP_CLASS).unwrap_or_default(),
-            class_guid: if data.ClassGuid == GUID::zeroed() { String::new() } else { format_guid(&data.ClassGuid) },
+            class_guid,
         }
     }
+}
+
+/// The filter drivers a setup class puts on all its devices (`value`:
+/// UpperFilters or LowerFilters of the class's key); none for no class
+fn class_filters(class_guid: &str, value: &str) -> Vec<String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_MULTI_SZ, RegGetValueW};
+    if class_guid.is_empty() {
+        return Vec::new();
+    }
+    let key = HSTRING::from(format!(r"SYSTEM\CurrentControlSet\Control\Class\{class_guid}"));
+    let name = HSTRING::from(value);
+    let mut size = 0u32;
+    // SAFETY: size query: no data buffer, valid out pointer.
+    let err =
+        unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, &key, &name, RRF_RT_REG_MULTI_SZ, None, None, Some(&mut size)) };
+    if err != ERROR_SUCCESS || size == 0 || size > 64 * 1024 {
+        return Vec::new();
+    }
+    let mut data = vec![0u16; (size as usize).div_ceil(2) + 1];
+    let mut got = (data.len() * 2) as u32;
+    // SAFETY: `data` holds `got` bytes.
+    let err = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &key,
+            &name,
+            RRF_RT_REG_MULTI_SZ,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut got),
+        )
+    };
+    if err != ERROR_SUCCESS {
+        return Vec::new();
+    }
+    data.truncate((got as usize).div_ceil(2));
+    parse_multi_sz(&data)
 }
 
 #[cfg(test)]

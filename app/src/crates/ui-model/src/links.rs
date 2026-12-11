@@ -256,9 +256,13 @@ pub struct ChipReport {
     pub version: String,
     /// "MediaTek (0x0E8D:0x0608) [unsupported]": the user adds where it came from
     pub adapter: String,
+    /// The adapter's USB VID:PID (its line in `info`)
+    pub vid: u16,
+    pub pid: u16,
     /// The probe's summary line
     pub summary: String,
-    /// "copy diagnostic info" text: only the Windows build is taken from it
+    /// "copy diagnostic info" text: the Windows build and the adapter's
+    /// driver ([`driver_text`]) are taken from it
     pub info: String,
     /// The probe report itself, as JSON
     pub report: String,
@@ -292,6 +296,9 @@ pub fn chip_report_url(r: &ChipReport) -> ChipReportLink {
     if let Some(os) = windows_line(&r.info) {
         q.set("windows", &os);
     }
+    if let Some(driver) = driver_text(&r.info, r.vid, r.pid) {
+        q.set("driver", &driver);
+    }
     let mut attach = true;
     // Not JSON: the file is attached instead
     if serde_json::from_str::<serde_json::Value>(&r.report).is_ok() {
@@ -308,6 +315,17 @@ pub fn chip_report_url(r: &ChipReport) -> ChipReportLink {
         }
     }
     ChipReportLink { url: format!("{REPO}/issues/new?{}", q.to_query()), attach }
+}
+
+/// The driver details of the adapter `vid`:`pid` in the diagnostic info:
+/// what its line ("RTL8761BU [2357:0604], original driver (BTHUSB); driver
+/// oem12.inf ...; vendor package ...") has after the first "; ", one item
+/// per line. None when the info has no such line or no details.
+fn driver_text(info: &str, vid: u16, pid: u16) -> Option<String> {
+    let id = format!("[{vid:04X}:{pid:04X}]");
+    let line = info.lines().find(|l| l.contains(&id))?;
+    let (_, details) = line.split_once("; ")?;
+    Some(details.split("; ").collect::<Vec<_>>().join("\n"))
 }
 
 /// Valid JSON laid out as JSON.stringify(value, null, 1) (`pretty`) or
@@ -519,6 +537,8 @@ mod tests {
         let link = chip_report_url(&ChipReport {
             version: "3.0.4".into(),
             adapter: "MediaTek (0x0E8D:0x0608) [unsupported]".into(),
+            vid: 0x0E8D,
+            pid: 0x0608,
             summary: "MT7921, ROM 0x8a".into(),
             info: INFO.into(),
             report: json.into(),
@@ -536,10 +556,30 @@ mod tests {
         ChipReport {
             version: "3.0.2".into(),
             adapter: "Barrot (0x33FA:0x0012)".into(),
+            vid: 0x33FA,
+            pid: 0x0012,
             summary: "Barrot, USB 33FA:0012".into(),
             info: String::new(),
             report,
         }
+    }
+
+    #[test]
+    fn the_adapters_driver_comes_from_its_line_in_the_info() {
+        let info = "Adapter\n  RTL8761BU [0BDA:A729], WinUSB driver\n  \
+                    0x33FA:0x0012 [33FA:0012], original driver (brbtusb); driver oem3.inf (brbtusb.inf) 1.2.3.4 Barrot; \
+                    lower filters brbtusb; vendor package brbtusb.inf (oem3.inf) 1.2.3.4, Barrot: brbtusb.sys\n";
+        let link = chip_report_url(&ChipReport { info: info.into(), ..chip_base(String::new()) });
+        assert_eq!(
+            get(&link.url, "driver").as_deref(),
+            Some(
+                "driver oem3.inf (brbtusb.inf) 1.2.3.4 Barrot\nlower filters brbtusb\n\
+                 vendor package brbtusb.inf (oem3.inf) 1.2.3.4, Barrot: brbtusb.sys"
+            )
+        );
+        // An adapter without details, or not in the info
+        assert_eq!(driver_text(info, 0x0BDA, 0xA729), None);
+        assert_eq!(driver_text(info, 0x1234, 0x5678), None);
     }
 
     #[test]

@@ -18,9 +18,11 @@ pub mod capture;
 pub mod chips;
 pub mod debug_command;
 mod driver_files;
+pub mod driver_package;
 pub mod esco_watch;
 pub mod events;
 pub mod hid;
+pub mod inf;
 pub mod intel;
 pub mod l2cap;
 mod l2cap_closes;
@@ -1020,7 +1022,7 @@ impl BtHost {
                             stack.install_transport(backend);
                             app.start_atheros_loader(stack);
                         } else if let Some((vid, pid)) = realtek_driver_chip.filter(|_| !virtual_controller)
-                            && let Some((chip, file)) = realtek_btnic::chip(vid, pid)
+                            && let Some((chip, file)) = realtek_btnic::adapter_chip(vid, pid)
                         {
                             // Its ROM needs the firmware of Realtek's Windows
                             // driver, sent in the driver's own sequence
