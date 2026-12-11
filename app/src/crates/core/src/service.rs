@@ -2109,6 +2109,9 @@ fn apply_dev_overrides(settings: &Settings) {
         interleaved: debug.le_interleaved,
     });
     bt_host::set_buffer_margin(debug.le_buffer_margin);
+    bt_host::set_short_prefill(debug.le_short_prefill);
+    bt_host::set_buffer_trim(debug.le_buffer_trim);
+    bt_host::set_send_lead(debug.le_send_lead);
     bt_host::set_realign_off(debug.le_realign_off);
     bt_host::set_mic_game_any_chip(debug.le_mic_game_any_chip);
     // Game Mode (vendor codec, experimental): only with its encoder built in
@@ -2226,7 +2229,7 @@ impl Service {
             }
         };
         pipeline::set_thread_priority_hook(|| pro_audio("encode thread"));
-        hci_transport::set_acl_out_priority_hook(|| pro_audio("USB ACL writer"));
+        hci_transport::set_thread_priority_hook(pro_audio);
         bt_host::set_runloop_priority_hook(|| pro_audio("BTstack thread"));
         // Keyboards and mice (experimental): devices added and not confirmed
         // before the last exit are removed, then their stack runs from the

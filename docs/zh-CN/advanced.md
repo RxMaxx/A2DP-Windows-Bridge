@@ -240,9 +240,9 @@ LHDC V5 设置中的**重新请求 Hi-Res**会清除设备列出的内容和已�
 - 音频设备自身的上限（MTU）也始终有效，BlueCaster 使用两者中较小的值。
 - 更改从下次连接时生效。
 
-**推荐使用 1023（默认）。**
+**推荐使用 1005（默认）。**
 
-- 1023 正好容纳一个蓝牙基带数据包（3-DH5）。
+- 1005 正好容纳一个蓝牙基带数据包（3-DH5）。
 - 更大的值只能节省 1-2% 的开销，而每丢失一个数据包会损失更多音频。
 - 679 正好容纳一个 2-DH5 数据包，也是 LDAC 接受的最小值。
 
@@ -513,7 +513,7 @@ LE 密钥的来源：
 | `--mic-noise-suppression` | 与 `--headset-mic` 一起使用：对麦克风降噪 |
 | `--rate <hz>` | 捕获采样率（默认：48 kHz；设备没有 48 kHz 时，使用其列出的其他采样率） |
 | `--bits <16\|24>` | 位深度（默认：编解码器支持时为 24） |
-| `--max-packet <bytes>` | 最大媒体数据包大小，679-1679，默认 1023（请参阅[最大媒体数据包大小](#max-packet)） |
+| `--max-packet <bytes>` | 最大媒体数据包大小，679-1679，默认 1005（请参阅[最大媒体数据包大小](#max-packet)） |
 | `--sbc-blocks <n>`, `--sbc-subbands <n>`, `--sbc-alloc <method>`, `--sbc-bitpool <n>` | SBC / SBC XQ 帧结构：块数 4/8/12/16（默认 16）、子带数 4/8（默认 8）、比特分配 `loudness`（默认）或 `snr`、bitpool（默认：按音质） |
 | `--sbc-mode <mode>` | SBC 声道模式：`joint_stereo`（默认）、`stereo`、`mono`（双声道请使用 `-c sbcxq`） |
 | `--afh <auto\|off\|6,11>` | AFH 主机信道分类（请参阅[链路质量与 AFH](usage#link-quality)） |

@@ -381,6 +381,13 @@ mod tests {
         let stream_only: Vec<(&str, Method)> = vec![
             ("dev_overrides", settings_call(|x| x.dev_overrides.rtp_marker = !x.dev_overrides.rtp_marker)),
             ("ABR", settings_call(|x| x.dev_overrides.abr_extended = true)),
+            (
+                "send path",
+                settings_call(|x| {
+                    x.dev_overrides.controller_media_max = 4;
+                    x.dev_overrides.silence_behind = true;
+                }),
+            ),
             ("AAC bit rate", settings_call(|x| x.dev_overrides.aac_bitrate_kbps = 256)),
             (
                 "LE presets and Game",
@@ -393,6 +400,14 @@ mod tests {
             ),
             ("CIG", settings_call(|x| x.dev_debug.le_latency_c_to_p_ms = 20)),
             ("LE buffer", settings_call(|x| x.dev_debug.le_buffer_margin = Some(2))),
+            (
+                "LE buffer switches",
+                settings_call(|x| {
+                    x.dev_debug.le_short_prefill = true;
+                    x.dev_debug.le_buffer_trim = true;
+                    x.dev_debug.le_send_lead = 1;
+                }),
+            ),
             (
                 "sound and screens",
                 settings_call(|x| {

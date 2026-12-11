@@ -91,12 +91,14 @@ enum Num {
     LeRtnCToP,
     LeRtnPToC,
     LeBufferMargin,
+    LeSendLead,
+    ControllerMedia,
     KeepDays,
     DayCap,
 }
 
 impl Num {
-    const ALL: [Num; 12] = [
+    const ALL: [Num; 14] = [
         Num::QueueWait,
         Num::MtkPad,
         Num::MtkCommand,
@@ -107,6 +109,8 @@ impl Num {
         Num::LeRtnCToP,
         Num::LeRtnPToC,
         Num::LeBufferMargin,
+        Num::LeSendLead,
+        Num::ControllerMedia,
         Num::KeepDays,
         Num::DayCap,
     ];
@@ -125,6 +129,8 @@ impl Num {
             Num::LeRtnCToP => d.le_rtn_c_to_p.map_or_else(String::new, |n| n.to_string()),
             Num::LeRtnPToC => d.le_rtn_p_to_c.map_or_else(String::new, |n| n.to_string()),
             Num::LeBufferMargin => d.le_buffer_margin.map_or_else(String::new, |n| n.to_string()),
+            Num::LeSendLead => zero_empty(d.le_send_lead.into()),
+            Num::ControllerMedia => zero_empty(o.controller_media_max.into()),
             Num::KeepDays => l.keep_days.to_string(),
             Num::DayCap => l.day_cap_mb.to_string(),
         }
@@ -147,6 +153,9 @@ impl Num {
             Num::LeRtnPToC => d.le_rtn_p_to_c = le(15).map(|n| n as u8),
             // Empty: the core's own margin (3 frames)
             Num::LeBufferMargin => d.le_buffer_margin = le(7).map(|n| n as u8),
+            // Empty or 0: the core's own lead (2 frames), no limit
+            Num::LeSendLead => d.le_send_lead = le(4).unwrap_or(0) as u8,
+            Num::ControllerMedia => o.controller_media_max = le(32).unwrap_or(0) as u8,
             Num::KeepDays => l.keep_days = commit_keep_days(text, l.keep_days),
             Num::DayCap => l.day_cap_mb = commit_day_cap(text, l.day_cap_mb),
         }
@@ -159,7 +168,8 @@ impl Num {
             Num::MtkQueue => Some("12".into()),
             Num::LeLatencyCToP | Num::LeLatencyPToC | Num::LeRtnCToP | Num::LeRtnPToC => Some(t("codec.auto")),
             Num::LeBufferMargin => Some("3".into()),
-            Num::MtkCommand | Num::MtkRegister | Num::KeepDays | Num::DayCap => None,
+            Num::LeSendLead => Some("2".into()),
+            Num::MtkCommand | Num::MtkRegister | Num::ControllerMedia | Num::KeepDays | Num::DayCap => None,
         }
     }
 
@@ -1258,6 +1268,14 @@ fn override_sections(snap: &Snapshot) -> Vec<Section> {
                     |s, v| s.dev_overrides.packet_dump = v,
                 ),
                 num(Num::QueueWait, "ui.dev.queue_wait", Some("ui.dev.queue_wait_hint")),
+                num(Num::ControllerMedia, "ui.dev.controller_media_max", Some("ui.dev.controller_media_max_hint")),
+                switch(
+                    "dev-silence-behind",
+                    "ui.dev.silence_behind",
+                    Some("ui.dev.silence_behind_hint"),
+                    |s| s.dev_overrides.silence_behind,
+                    |s, v| s.dev_overrides.silence_behind = v,
+                ),
                 switch(
                     "dev-encode-at-send",
                     "ui.dev.encode_at_send",
@@ -1417,6 +1435,13 @@ fn debug_sections() -> Vec<Section> {
                 ),
                 num(Num::MtkRegister, "ui.dev.mtk_register", Some("ui.dev.mtk_register_hint")),
                 num(Num::MtkQueue, "ui.dev.mtk_iso_queue", None),
+                switch(
+                    "dev-le-short-prefill",
+                    "ui.dev.le_short_prefill",
+                    Some("ui.dev.le_short_prefill_hint"),
+                    |s| s.dev_debug.le_short_prefill,
+                    |s, v| s.dev_debug.le_short_prefill = v,
+                ),
             ],
         ),
         // LE Audio stream experiments: the CIG's latency, RTN and packing,
@@ -1439,6 +1464,14 @@ fn debug_sections() -> Vec<Section> {
                     |s, v| s.dev_debug.le_interleaved = v,
                 ),
                 num(Num::LeBufferMargin, "ui.dev.le_buffer_margin", Some("ui.dev.le_buffer_margin_hint")),
+                num(Num::LeSendLead, "ui.dev.le_send_lead", None),
+                switch(
+                    "dev-le-buffer-trim",
+                    "ui.dev.le_buffer_trim",
+                    None,
+                    |s| s.dev_debug.le_buffer_trim,
+                    |s, v| s.dev_debug.le_buffer_trim = v,
+                ),
                 // On unless turned off: saved as le_realign_off
                 switch(
                     "dev-le-realign",

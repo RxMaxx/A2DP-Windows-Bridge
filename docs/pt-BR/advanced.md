@@ -240,9 +240,9 @@ Se o BlueCaster for encerrado inesperadamente, o dispositivo continua silenciado
 - O limite do próprio dispositivo de áudio (MTU) também vale sempre, e o BlueCaster usa o menor dos dois.
 - As alterações entram em vigor a partir da próxima conexão.
 
-**Recomendamos 1023 (padrão).**
+**Recomendamos 1005 (padrão).**
 
-- 1023 cabe em um pacote de banda base Bluetooth (3-DH5).
+- 1005 cabe em um pacote de banda base Bluetooth (3-DH5).
 - Valores maiores economizam apenas 1 a 2% de overhead, e cada pacote perdido faz perder mais áudio.
 - 679 cabe em um pacote 2-DH5 e é o mínimo que o LDAC aceita.
 
@@ -513,7 +513,7 @@ Todas as opções de `bluecaster-core.exe --cli` (uso básico: [Modo CLI](usage#
 | `--mic-noise-suppression` | Com `--headset-mic`: suprime o ruído do microfone |
 | `--rate <hz>` | Taxa de amostragem da captura (padrão: 48 kHz, ou outra taxa que o dispositivo informe, se ele não tiver 48 kHz) |
 | `--bits <16\|24>` | Profundidade de bits (padrão: 24 quando o codec suporta) |
-| `--max-packet <bytes>` | Tamanho máximo do pacote de mídia, 679-1679, padrão 1023 (consulte [Tamanho máximo do pacote de mídia](#max-packet)) |
+| `--max-packet <bytes>` | Tamanho máximo do pacote de mídia, 679-1679, padrão 1005 (consulte [Tamanho máximo do pacote de mídia](#max-packet)) |
 | `--sbc-blocks <n>`, `--sbc-subbands <n>`, `--sbc-alloc <method>`, `--sbc-bitpool <n>` | Configuração de quadros do SBC / SBC XQ: blocos 4/8/12/16 (padrão 16), sub-bandas 4/8 (padrão 8), alocação `loudness` (padrão) ou `snr`, bitpool (padrão: de acordo com a qualidade) |
 | `--sbc-mode <mode>` | Modo de canal do SBC: `joint_stereo` (padrão), `stereo`, `mono` (o canal duplo é `-c sbcxq`) |
 | `--afh <auto\|off\|6,11>` | Classificação de canais AFH pelo host (consulte [Qualidade da conexão e AFH](usage#link-quality)) |

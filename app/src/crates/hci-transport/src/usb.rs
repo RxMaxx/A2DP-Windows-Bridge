@@ -727,7 +727,7 @@ impl Sco {
             .name("usb-sco".into())
             .spawn(move || {
                 // Audio has a deadline, as the ACL writer's media data
-                let _priority = crate::acl_out_priority();
+                let _priority = crate::thread_priority("USB voice thread");
                 sco_loop(input, output, out_packet_len, &shared, &upstream);
             })
             .map_err(|e| {
@@ -1372,7 +1372,15 @@ impl HciBackend for UsbTransport {
         };
         {
             let (stop, upstream) = (stop.clone(), upstream.clone());
-            threads.push(spawn("usb-event-in", Box::new(move || event_loop(&mut event_in, &stop, &upstream)))?);
+            threads.push(spawn(
+                "usb-event-in",
+                Box::new(move || {
+                    // Number Of Completed Packets arrives here: a late one
+                    // leaves the controller without media data
+                    let _priority = crate::thread_priority("USB event reader");
+                    event_loop(&mut event_in, &stop, &upstream)
+                }),
+            )?);
         }
         {
             let (stop, upstream, bootloader) = (stop.clone(), upstream.clone(), bootloader.clone());
@@ -1385,6 +1393,8 @@ impl HciBackend for UsbTransport {
             threads.push(spawn(
                 "usb-cmd-out",
                 Box::new(move || {
+                    // BTstack sends no media data until a command is out
+                    let _priority = crate::thread_priority("USB command writer");
                     let write = |_: u8, p: &[u8]| send_command(&interface, p, COMMAND_TIMEOUT);
                     writer_loop(write, command_rx, command_recycle_tx, &in_flight, &stop, &upstream)
                 }),
@@ -1397,7 +1407,7 @@ impl HciBackend for UsbTransport {
                 Box::new(move || {
                     // Media data has a deadline: a busy PC must not hold
                     // the writer back
-                    let _priority = crate::acl_out_priority();
+                    let _priority = crate::thread_priority("USB ACL writer");
                     acl_writer_loop(&mut acl_out, acl_rx, acl_recycle_tx, &stop, &upstream)
                 }),
             )?;
