@@ -1374,13 +1374,35 @@ pub fn adapter_line(a: &crate::adapter::Adapter, packages: Option<&bt_host::driv
     if let Some(found) = &a.from_driver {
         let _ = write!(s, "; chip from {}", found.package.inf);
     }
+    // What the packages and filters mean (crate::driver_packages): which
+    // present device runs on a generated package is not read here
+    let facts = packages.map(|index| {
+        crate::driver_packages::driver_packages(
+            index,
+            d.vid,
+            d.pid,
+            info,
+            d.driver_kind == DriverKind::WinUsb,
+            None,
+            |_| Vec::new(),
+        )
+    });
+    let generated: Vec<String> =
+        facts.iter().flat_map(|f| f.generated.iter().map(|g| g.published.to_ascii_lowercase())).collect();
     let vendor_packages = packages
         .map(|p| p.packages(d.vid, d.pid))
         .unwrap_or_default()
         .into_iter()
-        .filter(|p| !p.provider.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("Microsoft")));
+        .filter(|p| !p.provider.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("Microsoft")))
+        .filter(|p| !p.published.as_deref().is_some_and(|n| generated.contains(&n.to_ascii_lowercase())));
     for p in vendor_packages.take(2) {
         let _ = write!(s, "; vendor package {}", p.summary(6));
+    }
+    if let Some(f) = facts.filter(|_| d.driver_kind != DriverKind::None) {
+        // Without the record the outlook is a guess: the record's is in
+        // the core's own log line of a restore
+        let f = ipc::AdapterDriverPackages { restore_outlook: None, ..f };
+        let _ = write!(s, "; {}", crate::driver_packages::summary(&f));
     }
     s
 }

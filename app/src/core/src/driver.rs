@@ -274,6 +274,98 @@ pub fn forget_repair(instance_id: &str) {
     set_repair_memo(instance_id, None);
 }
 
+/// Adapters a restore left on WinUSB because of a driver package another
+/// tool generated for them (in this run of the core): their health line
+/// offers to remove it (adapter_health::Facts::generated_left)
+static RESTORE_LEFT: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+
+pub fn restore_left(instance_id: &str) -> bool {
+    RESTORE_LEFT.lock().unwrap_or_else(|e| e.into_inner()).contains(&instance_id.to_ascii_uppercase())
+}
+
+pub fn set_restore_left(instance_id: &str, left: bool) {
+    let mut set = RESTORE_LEFT.lock().unwrap_or_else(|e| e.into_inner());
+    if left {
+        set.insert(instance_id.to_ascii_uppercase());
+    } else {
+        set.remove(&instance_id.to_ascii_uppercase());
+    }
+}
+
+/// An INF name %SystemRoot%\INF has (a name only, never a path)
+fn inf_installed(name: &str) -> bool {
+    if name.is_empty() || name.contains(['\\', '/', ':']) {
+        return false;
+    }
+    std::env::var_os("SystemRoot").is_some_and(|w| PathBuf::from(w).join("INF").join(name).is_file())
+}
+
+/// The adapter's assignment record as the restore prediction needs it
+fn record_facts(config: &Path, instance_id: &str) -> Option<bluecaster_core::driver_packages::RecordFacts> {
+    let path = bluecaster_core::paths::driver_record_file(config, instance_id);
+    let text = std::fs::read_to_string(path).ok()?;
+    let json: Value = serde_json::from_str(text.trim_start_matches('\u{FEFF}')).ok()?;
+    bluecaster_core::driver_packages::RecordFacts::from_json(&json, inf_installed)
+}
+
+/// AdapterInfo::driver_packages of a listed device: None until the driver
+/// packages are read (bt_host::driver_package::this_pc_if_ready, which
+/// never waits)
+pub fn driver_packages(config: &Path, d: &win_sys::usb_adapters::UsbDevice) -> Option<ipc::AdapterDriverPackages> {
+    let index = bt_host::driver_package::this_pc_if_ready()?;
+    let on_winusb = d.driver_kind == win_sys::driver::DriverKind::WinUsb;
+    let record = on_winusb.then(|| record_facts(config, &d.instance_id)).flatten();
+    // Who runs on the generated packages: one pass over the present
+    // devices, and only when there are such packages
+    let names: Vec<String> = index.generated(d.vid, d.pid).into_iter().map(|g| g.published).collect();
+    let users = win_sys::driver::inf_users_of(&names, &d.instance_id);
+    Some(bluecaster_core::driver_packages::driver_packages(
+        &index,
+        d.vid,
+        d.pid,
+        &d.driver,
+        on_winusb,
+        record.as_ref(),
+        |name| users.iter().find(|(n, _)| n == name).map(|(_, u)| u.clone()).unwrap_or_default(),
+    ))
+}
+
+/// The generated packages of `vid`:`pid` still installed, read anew after a
+/// change to the driver store (waits a moment for the read)
+fn generated_left(vid: u16, pid: u16) -> Vec<String> {
+    bt_host::driver_package::recheck_soon();
+    let _ = bt_host::driver_package::this_pc_if_ready();
+    bt_host::driver_package::this_pc_within(std::time::Duration::from_secs(10))
+        .map(|index| index.generated(vid, pid).into_iter().map(|g| g.published).collect())
+        .unwrap_or_default()
+}
+
+/// A failed driver change's message, naming a third-party filter driver on
+/// the adapter or its class where the message alone is generic; the log
+/// gets the filters either way
+fn with_filters(e: ErrorInfo, adapter: Option<&ipc::AdapterInfo>) -> ErrorInfo {
+    let Some(p) = adapter.and_then(|a| a.driver_packages.as_ref()) else { return e };
+    let third: Vec<&str> =
+        p.filters.iter().filter(|f| f.kind == ipc::FilterKind::ThirdParty).map(|f| f.service.as_str()).collect();
+    if !third.is_empty() {
+        tracing::warn!("driver: third-party filter drivers on the adapter or its class: {}", third.join(", "));
+    }
+    match bluecaster_core::driver_packages::filter_problem(&e.message.key, &p.filters) {
+        Some(message) => ErrorInfo { message, ..e },
+        None => e,
+    }
+}
+
+/// The listed adapter with this instance ID
+fn listed(state: &CoreState, instance_id: &str) -> Option<ipc::AdapterInfo> {
+    state.snapshot().1.adapter.adapters.into_iter().find(|a| a.instance_id == instance_id)
+}
+
+/// "--remove-package" for each of the confirmed packages
+fn package_args(packages: &[String]) -> Vec<String> {
+    packages.iter().flat_map(|p| ["--remove-package".to_string(), p.clone()]).collect()
+}
+
 /// "0xE0000248" for a SetupAPI or HRESULT code, "5" for a Win32 error
 fn error_number(code: u64) -> String {
     if code > 0xFFFF { format!("0x{code:08X}") } else { code.to_string() }
@@ -359,11 +451,24 @@ fn assigned(state: &Arc<CoreState>, instance_id: &str, result: &Value) -> Result
 
 /// adapter.repair: what AdapterInfo::health offers for a listed adapter,
 /// through the helper (one administrator prompt)
-pub fn repair(state: &Arc<CoreState>, instance_id: &str, action: ipc::RepairAction) -> Result<Value, ErrorInfo> {
-    let listed = state.snapshot().1.adapter.adapters.into_iter().find(|a| a.instance_id == instance_id);
-    let Some(adapter) = listed else {
+pub fn repair(
+    state: &Arc<CoreState>,
+    instance_id: &str,
+    action: ipc::RepairAction,
+    remove_packages: &[String],
+) -> Result<Value, ErrorInfo> {
+    let Some(adapter) = listed(state, instance_id) else {
         return Err(err("adapter.device_gone", "error.adapter_gone"));
     };
+    // Only what the user confirmed and the adapter's list still offers
+    let packages = bluecaster_core::driver_packages::confirmed(remove_packages, adapter.driver_packages.as_ref());
+    if packages.len() != remove_packages.len() {
+        tracing::info!(
+            "driver: {} of {} driver package(s) to remove are not offered for the adapter (any more)",
+            remove_packages.len() - packages.len(),
+            remove_packages.len()
+        );
+    }
     tracing::info!(
         "driver: repair {action:?} of {:04X}:{:04X} ({:?}, problem {:?})",
         adapter.vid,
@@ -384,7 +489,14 @@ pub fn repair(state: &Arc<CoreState>, instance_id: &str, action: ipc::RepairActi
                 state.refresh_adapters();
                 return Ok(serde_json::to_value(state.snapshot().1.adapter.adapters).unwrap_or(Value::Null));
             };
-            let (code, result) = run(&config, &["move", instance_id, "--function", &function])?;
+            let mut args: Vec<String> =
+                vec!["move".into(), instance_id.to_string(), "--function".into(), function.clone()];
+            args.extend(package_args(&packages));
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (code, result) = run(&config, &args)?;
+            if !packages.is_empty() {
+                bt_host::driver_package::recheck_soon();
+            }
             tracing::info!(
                 "driver: move: exit {code}, function back on Windows' driver {:?}",
                 result.get("function_restored").and_then(|v| v.as_bool())
@@ -393,10 +505,20 @@ pub fn repair(state: &Arc<CoreState>, instance_id: &str, action: ipc::RepairActi
                 Some(assign) if code == 0 => assigned(state, instance_id, assign),
                 _ => {
                     state.refresh_adapters();
-                    Err(assign_error(code, &result))
+                    if let Some((name, reason)) = bluecaster_core::driver_packages::refusal_of(&result) {
+                        let r = bluecaster_core::driver_packages::RestoreResult {
+                            refused: Some((name, reason)),
+                            ..Default::default()
+                        };
+                        if let Some(p) = bluecaster_core::driver_packages::restore_problem(None, &r) {
+                            return Err(ErrorInfo { code: p.code.into(), message: p.message });
+                        }
+                    }
+                    Err(with_filters(assign_error(code, &result), Some(&adapter)))
                 }
             }
         }
+        ipc::RepairAction::RemovePackages => remove_packages_now(state, &adapter, &packages),
         ipc::RepairAction::Enable | ipc::RepairAction::Restart => {
             let goal = if action == ipc::RepairAction::Enable { "enable" } else { "restart" };
             let (code, result) = run(&config, &["repair", instance_id, "--action", goal])?;
@@ -437,13 +559,64 @@ pub fn repair(state: &Arc<CoreState>, instance_id: &str, action: ipc::RepairActi
     }
 }
 
+/// adapter.repair's remove_packages: the confirmed generated packages out
+/// of the driver store, which gives the adapter back to Windows' driver
+fn remove_packages_now(
+    state: &Arc<CoreState>,
+    adapter: &ipc::AdapterInfo,
+    packages: &[String],
+) -> Result<Value, ErrorInfo> {
+    if packages.is_empty() {
+        state.refresh_adapters();
+        return Ok(serde_json::to_value(state.snapshot().1.adapter.adapters).unwrap_or(Value::Null));
+    }
+    let mut args: Vec<String> = vec!["remove-packages".into(), adapter.instance_id.clone()];
+    args.extend(package_args(packages));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (code, result) = run(&state.config_dir(), &args)?;
+    let left = generated_left(adapter.vid, adapter.pid);
+    let r = bluecaster_core::driver_packages::RestoreResult {
+        exit: code,
+        kind: result.pointer("/state/kind").and_then(Value::as_str).map(str::to_owned),
+        refused: bluecaster_core::driver_packages::refusal_of(&result),
+        generated_left: left,
+    };
+    let removed = result
+        .get("packages")
+        .and_then(|v| v.as_array())
+        .map_or(0, |l| l.iter().filter(|p| p.get("removed").and_then(|v| v.as_bool()) == Some(true)).count());
+    tracing::info!(
+        "driver: driver packages of {:04X}:{:04X}: exit {code}, {removed} removed, {} left, adapter now {:?}",
+        adapter.vid,
+        adapter.pid,
+        r.generated_left.len(),
+        r.kind
+    );
+    if r.kind.as_deref() != Some("winusb") {
+        set_restore_left(&adapter.instance_id, false);
+        forget_repair(&adapter.instance_id);
+    }
+    state.refresh_adapters();
+    state.driver_changed();
+    match bluecaster_core::driver_packages::restore_problem(None, &r) {
+        // The removal went, yet the adapter is still on WinUSB: as a
+        // restore's
+        None if r.kind.as_deref() == Some("winusb") => {
+            Err(err("adapter.restore_unverified", "error.driver_restore_unverified"))
+        }
+        None => Ok(serde_json::to_value(state.snapshot().1.adapter.adapters).unwrap_or(Value::Null)),
+        Some(p) => Err(ErrorInfo { code: p.code.into(), message: p.message }),
+    }
+}
+
 pub fn assign(state: &Arc<CoreState>, instance_id: &str) -> Result<Value, ErrorInfo> {
+    let adapter = listed(state, instance_id);
     // The stack must let go of the adapter (it may be ours already)
     state.service.release_adapter();
     let (code, result) = run(&state.config_dir(), &["assign", instance_id])?;
     if code != 0 {
         state.refresh_adapters();
-        let e = assign_error(code, &result);
+        let e = with_filters(assign_error(code, &result), adapter.as_ref());
         tracing::warn!("driver: assignment failed (exit {code}): {}", e.message.key);
         return Err(e);
     }
@@ -525,7 +698,23 @@ pub fn compare_windows_keys(state: &Arc<CoreState>, adapter: &str) -> Result<Val
     Ok(serde_json::to_value(comparison).unwrap_or(Value::Null))
 }
 
-pub fn restore(state: &Arc<CoreState>, instance_id: &str) -> Result<Value, ErrorInfo> {
+/// adapter.restore_driver; `remove_packages`: the generated packages the
+/// user agreed to remove with it (only those the adapter's list offers go
+/// to the helper, which checks them again)
+pub fn restore(state: &Arc<CoreState>, instance_id: &str, remove_packages: &[String]) -> Result<Value, ErrorInfo> {
+    let adapter = listed(state, instance_id);
+    let facts = adapter.as_ref().and_then(|a| a.driver_packages.clone());
+    let packages = bluecaster_core::driver_packages::confirmed(remove_packages, facts.as_ref());
+    let outlook = facts.as_ref().and_then(|p| p.restore_outlook);
+    if let Some(a) = &adapter {
+        tracing::info!(
+            "driver: restoring {:04X}:{:04X}: predicted {outlook:?}, {} generated package(s), {} to remove",
+            a.vid,
+            a.pid,
+            facts.as_ref().map_or(0, |p| p.generated.len()),
+            packages.len()
+        );
+    }
     state.service.release_adapter();
     let path = record_path(state, instance_id);
     let previous = path.exists().then(|| format!("@{}", path.display()));
@@ -533,6 +722,8 @@ pub fn restore(state: &Arc<CoreState>, instance_id: &str) -> Result<Value, Error
     if let Some(p) = previous.as_deref() {
         args.extend(["--previous", p]);
     }
+    let package_args = package_args(&packages);
+    args.extend(package_args.iter().map(String::as_str));
     // BlueCaster's pairings go to Windows too: the devices it paired since
     // gave up Windows' older keys (issue #86)
     let keys = keys_for_windows(state, instance_id);
@@ -546,6 +737,31 @@ pub fn restore(state: &Arc<CoreState>, instance_id: &str) -> Result<Value, Error
     }
     let (code, result) = ran?;
     keep_replaced_keys(&state.config_dir(), instance_id, &result, le_keys_to_windows(state));
+    // What the restore left, against the prediction
+    let kind = result.pointer("/state/kind").and_then(Value::as_str).map(str::to_owned);
+    let left = match (&adapter, kind.as_deref()) {
+        (Some(a), Some("winusb")) => generated_left(a.vid, a.pid),
+        _ => Vec::new(),
+    };
+    let r = bluecaster_core::driver_packages::RestoreResult {
+        exit: code,
+        kind,
+        refused: bluecaster_core::driver_packages::refusal_of(&result),
+        generated_left: left,
+    };
+    let problem = bluecaster_core::driver_packages::restore_problem(outlook, &r);
+    if code != 0 || !packages.is_empty() {
+        tracing::info!(
+            "driver: restore ended on {:?} (exit {code}), predicted {outlook:?}; {} generated package(s) left, {:?}",
+            r.kind,
+            r.generated_left.len(),
+            problem.as_ref().map(|p| p.message.key.as_str())
+        );
+    }
+    set_restore_left(instance_id, problem.as_ref().is_some_and(|p| p.code == "adapter.restore_generated"));
+    if !packages.is_empty() {
+        bt_host::driver_package::recheck_soon();
+    }
     state.refresh_adapters();
     match code {
         0 => {
@@ -560,11 +776,16 @@ pub fn restore(state: &Arc<CoreState>, instance_id: &str) -> Result<Value, Error
             }
             Ok(serde_json::to_value(state.snapshot().1.adapter.adapters).unwrap_or(Value::Null))
         }
-        // Done, but not on the recorded driver (e.g. Zadig's WinUSB package
-        // still in the driver store outranks Windows' Bluetooth driver)
-        5 => Err(err("adapter.restore_unverified", "error.driver_restore_unverified")),
-        4 => Err(err("adapter.device_gone", "error.adapter_gone")),
-        _ => Err(err("adapter.driver_failed", "error.driver_failed")),
+        // Not as asked: why, as far as the prediction and the packages
+        // left tell (Zadig's WinUSB package outranks Windows' driver, the
+        // recorded package had gone, a package was refused)
+        _ => {
+            let e = match problem {
+                Some(p) => ErrorInfo { code: p.code.into(), message: p.message },
+                None => err("adapter.driver_failed", "error.driver_failed"),
+            };
+            Err(with_filters(e, adapter.as_ref()))
+        }
     }
 }
 

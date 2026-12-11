@@ -496,6 +496,7 @@ mod tests {
             driver_firmware: None,
             problem_code: None,
             health: None,
+            driver_packages: None,
         }
     }
 

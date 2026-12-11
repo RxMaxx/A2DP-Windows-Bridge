@@ -108,7 +108,13 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
                 return None;
             }
             let realtek_pid = chips::resolve_realtek_pid(d.vid, d.pid, ids);
-            let vendor = chips::vendor_for_usb(d.vid, d.pid, realtek_pid);
+            // A vendor's filter over Windows' Bluetooth driver tells a chip
+            // the USB ID does not (#616: Barrot's brbtusb)
+            let vendor = bt_host::driver_facts::vendor_with_filters(
+                chips::vendor_for_usb(d.vid, d.pid, realtek_pid),
+                d.driver_kind == win_sys::driver::DriverKind::Bluetooth,
+                &d.driver,
+            );
             // A chip maker's VID alone (a vendor-class adapter without a
             // driver) unless the device says it is something else: a CSR
             // headset charging, a MediaTek phone, or a debug interface with

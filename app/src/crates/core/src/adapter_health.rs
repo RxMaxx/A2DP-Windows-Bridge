@@ -37,6 +37,9 @@ pub struct Facts {
     pub claim_failed: bool,
     /// A repair of this adapter ran and did not help: the user must act
     pub repair_failed: bool,
+    /// A restore left the adapter on WinUSB, and a driver package another
+    /// tool generated for it (crate::driver_packages) is still installed
+    pub generated_left: bool,
 }
 
 impl Facts {
@@ -75,6 +78,14 @@ pub fn assess(f: &Facts) -> Option<AdapterHealth> {
     // Issue #674: WinUSB on the composite adapter's first function
     if f.winusb_function.is_some() {
         return health(AdapterIssue::WrongNode, msg("error.adapter_wrong_node"), Some(RepairAction::MoveDriver));
+    }
+    // Zadig's package brought it back to WinUSB after a restore
+    if f.generated_left && winusb {
+        return health(
+            AdapterIssue::GeneratedPackage,
+            msg("error.adapter_generated_package"),
+            Some(RepairAction::RemovePackages),
+        );
     }
     if s.disabled() {
         return health(AdapterIssue::Disabled, msg("error.adapter_disabled"), Some(RepairAction::Enable));
@@ -161,8 +172,9 @@ pub fn diagnose_start(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Opt
 }
 
 /// Every message these rules give
-pub const KEYS: [&str; 12] = [
+pub const KEYS: [&str; 13] = [
     "error.adapter_wrong_node",
+    "error.adapter_generated_package",
     "error.adapter_disabled",
     "error.adapter_restart_pending",
     "error.adapter_replug",
@@ -306,6 +318,19 @@ mod tests {
         let h = assess(&f).unwrap();
         assert_eq!((h.issue, h.fix), (AdapterIssue::WrongNode, Some(RepairAction::MoveDriver)));
         assert_eq!(h.message.key, "error.adapter_wrong_node");
+    }
+
+    #[test]
+    fn a_generated_package_left_after_a_restore_is_offered_for_removal() {
+        let f = Facts { generated_left: true, ..facts(DriverKind::WinUsb, running()) };
+        let h = assess(&f).unwrap();
+        assert_eq!((h.issue, h.fix), (AdapterIssue::GeneratedPackage, Some(RepairAction::RemovePackages)));
+        assert_eq!(h.message.key, "error.adapter_generated_package");
+        // Back in Windows meanwhile (by hand): nothing to say
+        assert_eq!(assess(&Facts { generated_left: true, ..facts(DriverKind::Bluetooth, running()) }), None);
+        // The function on WinUSB comes first: moving it is the fix
+        let both = Facts { winusb_function: Some(0), ..f };
+        assert_eq!(assess(&both).map(|h| h.issue), Some(AdapterIssue::WrongNode));
     }
 
     const ID: &str = r"USB\VID_0BDA&PID_8771\00E04C239987";

@@ -1118,9 +1118,17 @@ fn windows_radio(
 fn adapter_health(
     d: &win_sys::usb_adapters::UsbDevice,
     radios: &[win_sys::bt_radios::WindowsRadio],
+    packages: Option<&ipc::AdapterDriverPackages>,
 ) -> Option<ipc::AdapterHealth> {
     use bluecaster_core::adapter_health::Facts;
     let id = d.instance_id.as_str();
+    // A restore that Zadig's package undid: until the package is gone or
+    // the adapter is off WinUSB
+    let on_winusb = d.driver_kind == win_sys::driver::DriverKind::WinUsb;
+    let generated = packages.is_some_and(|p| !p.generated.is_empty());
+    if crate::driver::restore_left(id) && !(on_winusb && generated) && packages.is_some() {
+        crate::driver::set_restore_left(id, false);
+    }
     let claim_failed = matches!(
         hci_transport::usb::last_open_failure(),
         Some(hci_transport::usb::OpenFailure::Claim { instance_id, refusal, .. })
@@ -1131,6 +1139,7 @@ fn adapter_health(
         other_radio: radios.iter().any(|r| !r.on_device(id)),
         claim_failed,
         repair_failed: memo.is_some(),
+        generated_left: crate::driver::restore_left(id) && generated,
         ..Facts::of(d)
     };
     let (health, over) = with_memo(memo, &facts, d.driver_kind == win_sys::driver::DriverKind::WinUsb);
@@ -1171,8 +1180,12 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: &[String]) ->
     use bluecaster_core::adapter::Known;
     let radios = win_sys::bt_radios::radios();
     let (adapters, unreadable) = bluecaster_core::adapter::scan(false, settings.adapter_filter_on());
+    // What this PC's driver packages tell of each (once they are read)
+    let packages: Vec<Option<ipc::AdapterDriverPackages>> =
+        adapters.iter().map(|a| crate::driver::driver_packages(config_dir, &a.device)).collect();
     // What keeps each adapter from working, before `radios` is taken apart
-    let health: Vec<Option<ipc::AdapterHealth>> = adapters.iter().map(|a| adapter_health(&a.device, &radios)).collect();
+    let health: Vec<Option<ipc::AdapterHealth>> =
+        adapters.iter().zip(&packages).map(|(a, p)| adapter_health(&a.device, &radios, p.as_ref())).collect();
     // An adapter nothing has open tells its address itself (issue #786)
     bluecaster_core::adapter::read_free_addresses(config_dir, &adapters, busy);
     // Two of one model: the address an earlier version kept per VID:PID
@@ -1211,7 +1224,8 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: &[String]) ->
         .iter()
         .zip(radios)
         .zip(health)
-        .map(|((a, radio), health)| {
+        .zip(packages)
+        .map(|(((a, radio), health), driver_packages)| {
             let (vid, pid) = (a.device.vid, a.device.pid);
             // What Windows' radio of this very device reads now, else what
             // it, a stack of BlueCaster or the adapter itself told before
@@ -1306,6 +1320,7 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: &[String]) ->
                 driver_firmware,
                 problem_code: a.device.status.problem,
                 health,
+                driver_packages,
             }
         })
         .collect();
@@ -5791,11 +5806,13 @@ impl CoreState {
             Method::AdapterAssignWinusb { instance_id } => {
                 blocking(Box::new(move |me| crate::driver::assign(me, &instance_id))).await
             }
-            Method::AdapterRestoreDriver { instance_id } => {
-                blocking(Box::new(move |me| crate::driver::restore(me, &instance_id))).await
+            Method::AdapterRestoreDriver { instance_id, remove_packages } => {
+                let packages = remove_packages.unwrap_or_default();
+                blocking(Box::new(move |me| crate::driver::restore(me, &instance_id, &packages))).await
             }
-            Method::AdapterRepair { instance_id, action } => {
-                blocking(Box::new(move |me| crate::driver::repair(me, &instance_id, action))).await
+            Method::AdapterRepair { instance_id, action, remove_packages } => {
+                let packages = remove_packages.unwrap_or_default();
+                blocking(Box::new(move |me| crate::driver::repair(me, &instance_id, action, &packages))).await
             }
             Method::AdapterWindowsDevices { instance_id } => {
                 // Only the adapters listed: the ID names a device node to walk
@@ -6533,6 +6550,7 @@ mod tests {
             driver_firmware: None,
             problem_code: None,
             health: None,
+            driver_packages: None,
         }
     }
 

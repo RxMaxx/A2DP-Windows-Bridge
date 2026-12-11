@@ -470,6 +470,7 @@ mod tests {
             driver_firmware: None,
             problem_code: None,
             health: None,
+            driver_packages: None,
         };
         let csr = ipc::AdapterInfo { display_name: "CSR8510".into(), firmware_present: None, ..a.clone() };
         let intel = ipc::AdapterInfo {

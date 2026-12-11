@@ -32,9 +32,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// profile.set_mic_muted, profile.set_media_eq and stream.volume_step
 /// (after 3.0.3), "hid-host" for the hid.* methods and the
 /// [`Event::HidDevices`] events (experimental, issue #413), "adapter_repair"
-/// for adapter.repair
+/// for adapter.repair, "driver_packages" for AdapterInfo::driver_packages
+/// and the `remove_packages` of adapter.repair and adapter.restore_driver
 pub const FEATURES: &[&str] =
-    &["rfcomm", "media_button", "tool_controls", "hid-host", "stream_resync", "adapter_repair"];
+    &["rfcomm", "media_button", "tool_controls", "hid-host", "stream_resync", "adapter_repair", "driver_packages"];
 
 /// The largest step of `stream.volume_step`, either way: the whole AVRCP
 /// range (0..127)
@@ -175,6 +176,125 @@ pub struct AdapterInfo {
     #[ts(optional = nullable)]
     #[serde(default)]
     pub health: Option<AdapterHealth>,
+    /// What this PC's driver packages and the adapter's filter drivers
+    /// tell; None until the driver packages are read (also from a core that
+    /// does not tell)
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub driver_packages: Option<AdapterDriverPackages>,
+}
+
+/// What this PC's driver setup tells about an adapter
+/// ([`AdapterInfo::driver_packages`])
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct AdapterDriverPackages {
+    /// Driver packages another tool (Zadig) generated for the adapter's USB
+    /// ID alone: they outrank Windows' Bluetooth driver, so the adapter
+    /// returns to WinUSB whenever Windows installs it anew. Removable with
+    /// the user's word (adapter.repair's `remove_packages`,
+    /// adapter.restore_driver's).
+    #[serde(default)]
+    pub generated: Vec<GeneratedPackage>,
+    /// The vendor's Bluetooth driver package for the adapter's USB ID
+    pub vendor_driver: VendorDriver,
+    /// The installed versions of the vendor's package, newest first
+    #[serde(default)]
+    pub vendor_versions: Vec<String>,
+    /// Filter drivers on the adapter and on its setup class
+    #[serde(default)]
+    pub filters: Vec<FilterDriver>,
+    /// What Windows will put the adapter on after "Restore original
+    /// driver", for an adapter on WinUSB; None for one that is not
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub restore_outlook: Option<RestoreOutlook>,
+}
+
+/// A driver package a tool generated for one USB ID
+/// ([`AdapterDriverPackages::generated`])
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GeneratedPackage {
+    /// Its name in %SystemRoot%\INF ("oem14.inf"): what pnputil and Device
+    /// Manager show, and what is removed
+    pub published: String,
+    /// The name it came with ("tp-link_ub500_adapter.inf")
+    pub original: String,
+    /// "libwdi", "libusbK", "libusb-win32"
+    pub provider: String,
+    /// "WinUSB", "libusbK", "libusb0"
+    pub service: String,
+    /// For one interface of the adapter (`&MI_00` -> 0); None: the whole
+    /// adapter
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub interface: Option<u8>,
+    /// The adapter or one of its functions runs on it now
+    #[serde(default)]
+    pub bound: bool,
+    /// Another present device runs on it (a second adapter of the model):
+    /// it cannot be removed now
+    #[serde(default)]
+    pub in_use_elsewhere: bool,
+}
+
+/// The vendor's Bluetooth driver for an adapter
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VendorDriver {
+    /// Installed, and the adapter runs on it
+    Bound,
+    /// Installed, but the adapter runs on another driver (WinUSB, or one
+    /// Windows ranked higher)
+    NotBound,
+    /// No vendor Bluetooth package lists the adapter's USB ID
+    #[default]
+    NotInstalled,
+}
+
+/// A filter driver ([`AdapterDriverPackages::filters`])
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct FilterDriver {
+    /// Its service name ("brbtusb")
+    pub service: String,
+    pub kind: FilterKind,
+    /// The chip vendor of a vendor filter ("Barrot")
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub vendor: Option<String>,
+    /// On the setup class (every device of it), not on the adapter alone
+    #[serde(default)]
+    pub class_wide: bool,
+    /// Above the function driver, else below
+    #[serde(default)]
+    pub upper: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterKind {
+    /// Part of Windows
+    Windows,
+    /// A Bluetooth chip vendor's driver
+    Vendor,
+    /// Another program's
+    ThirdParty,
+}
+
+/// What Windows will put an adapter on WinUSB on after "Restore original
+/// driver" ([`AdapterDriverPackages::restore_outlook`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreOutlook {
+    /// The driver it had before BlueCaster assigned WinUSB
+    Recorded,
+    /// The vendor's Bluetooth driver (no record, or the recorded package
+    /// is gone and another version of it is installed)
+    Vendor,
+    /// Windows' own Bluetooth driver
+    Windows,
+    /// WinUSB again: a package another tool generated outranks Windows'
+    /// Bluetooth driver; removing it (with the restore) fixes that
+    Generated,
 }
 
 /// What keeps an adapter from working ([`AdapterInfo::health`])
@@ -207,6 +327,9 @@ pub enum AdapterIssue {
     /// A function of the composite adapter has WinUSB instead of the
     /// adapter itself (issue #674)
     WrongNode,
+    /// A restore left the adapter on WinUSB because a driver package
+    /// another tool generated for it outranks Windows' Bluetooth driver
+    GeneratedPackage,
 }
 
 /// What adapter.repair does (administrator prompt)
@@ -221,6 +344,11 @@ pub enum RepairAction {
     /// Gives the function's WinUSB back to Windows and assigns WinUSB to
     /// the adapter itself
     MoveDriver,
+    /// Removes the driver packages another tool generated for the adapter
+    /// (AdapterDriverPackages::generated), which gives it back to Windows'
+    /// Bluetooth driver. The UI names them and passes the ones the user
+    /// confirmed as adapter.repair's `remove_packages`.
+    RemovePackages,
 }
 
 /// Firmware from a vendor's Windows driver ([`AdapterInfo::driver_firmware`])
@@ -3276,13 +3404,29 @@ pub enum Method {
     /// Assigns WinUSB (UAC prompt) -> AdapterInfo[]
     #[serde(rename = "adapter.assign_winusb")]
     AdapterAssignWinusb { instance_id: String },
-    /// Back to the previous driver (UAC prompt) -> AdapterInfo[]
+    /// Back to the previous driver (UAC prompt) -> AdapterInfo[].
+    /// `remove_packages`: driver packages another tool generated for the
+    /// adapter (AdapterDriverPackages::generated) that the user agreed to
+    /// remove with it (feature "driver_packages")
     #[serde(rename = "adapter.restore_driver")]
-    AdapterRestoreDriver { instance_id: String },
+    AdapterRestoreDriver {
+        instance_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        remove_packages: Option<Vec<String>>,
+    },
     /// Repairs what AdapterInfo::health names (UAC prompt) -> AdapterInfo[]
-    /// (feature "adapter_repair")
+    /// (feature "adapter_repair"). `remove_packages`: for remove_packages
+    /// (needed) and move_driver (optional), the generated driver packages
+    /// the user agreed to remove (feature "driver_packages")
     #[serde(rename = "adapter.repair")]
-    AdapterRepair { instance_id: String, action: RepairAction },
+    AdapterRepair {
+        instance_id: String,
+        action: RepairAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        remove_packages: Option<Vec<String>>,
+    },
     /// -> WindowsPairedDevice[]: every device Windows' Bluetooth paired
     /// through the adapter with this instance ID (classic and LE, audio or
     /// not, each once; the ones that are not audio first): what stops
