@@ -353,6 +353,37 @@ fn names_another_bluetooth_adapter() {
     );
 }
 
+#[test]
+fn suggests_moving_the_adapter_only_near_a_receiver_while_packets_drop() {
+    use crate::view::stream::{LinkQuality, QualityCause, QualityStatus};
+    let q = |status, pc_busy, causes: Vec<QualityCause>| LinkQuality { level: 1, status, pc_busy, causes };
+    let poor = q(QualityStatus::Bad, false, vec![QualityCause::Drops]);
+    let mut snap = snapshot();
+    snap.stream.state = StreamState::Streaming;
+    let id = snap.adapter.adapters[0].instance_id.clone();
+    snap.adapter.active_instance = Some(id.to_ascii_lowercase());
+    // No receiver on the adapter's hub
+    assert!(!receiver_near_adapter(&snap));
+    assert!(!receiver_hint(&snap, Some(&poor)));
+    snap.adapter.near_receiver = vec![id];
+    assert!(receiver_near_adapter(&snap));
+    assert!(receiver_hint(&snap, Some(&poor)));
+    // A good or fair link, a busy PC, the air time, no reading: no hint
+    assert!(!receiver_hint(&snap, Some(&q(QualityStatus::Good, false, vec![]))));
+    assert!(!receiver_hint(&snap, Some(&q(QualityStatus::Warn, false, vec![QualityCause::Queue]))));
+    assert!(!receiver_hint(&snap, Some(&q(QualityStatus::Bad, true, vec![QualityCause::Drops]))));
+    assert!(!receiver_hint(&snap, Some(&q(QualityStatus::Bad, false, vec![QualityCause::Airtime]))));
+    assert!(!receiver_hint(&snap, None));
+    // Not streaming, or another adapter in use
+    snap.stream.state = StreamState::Idle;
+    assert!(!receiver_hint(&snap, Some(&poor)));
+    snap.stream.state = StreamState::Streaming;
+    snap.adapter.active_instance = Some(r"USB\VID_0BDA&PID_8771\OTHER".into());
+    assert!(!receiver_hint(&snap, Some(&poor)));
+    snap.adapter.active_instance = None;
+    assert!(!receiver_near_adapter(&snap));
+}
+
 fn entry(snap: &Snapshot, name: &str) -> crate::profile::AudioEntry {
     audio_entries(snap).into_iter().find(|e| e.name == name).unwrap()
 }

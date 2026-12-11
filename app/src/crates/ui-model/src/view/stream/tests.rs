@@ -476,6 +476,74 @@ fn an_error_leads_to_its_fix() {
     assert!(!hidden_by_hung(&snap, Some(&msg("error.btstack_init", &[]))));
 }
 
+fn adapter_info(id: &str, driver: &str, health: serde_json::Value) -> ipc::AdapterInfo {
+    serde_json::from_value(serde_json::json!({
+        "instance_id": id, "vid": 0x0BDA, "pid": 0x8771, "display_name": "RTL8761BU", "device_name": "",
+        "vendor": "Realtek", "driver": driver, "driver_service": "", "realtek_chip": null,
+        "firmware_present": null, "firmware_files": [], "health": health
+    }))
+    .unwrap()
+}
+
+#[test]
+fn an_adapters_state_leads_to_its_repair() {
+    let mut snap = snapshot();
+    let health = |key: &str, fix: &str| serde_json::json!({ "issue": "start_failed", "message": { "key": key, "args": ["43"] }, "fix": fix });
+    snap.adapter.adapters = vec![
+        adapter_info("A", "winusb", serde_json::Value::Null),
+        adapter_info("B", "winusb", health("error.adapter_start_failed", "restart")),
+    ];
+    // The adapter whose state the message is gets its repair
+    assert_eq!(
+        fix_for(&snap, None, "error.adapter_start_failed"),
+        FixAction::RepairAdapter { instance_id: "B".into(), action: RepairAction::Restart }
+    );
+    assert_eq!(
+        FixAction::RepairAdapter { instance_id: "B".into(), action: RepairAction::Restart }.label(),
+        "Restart device"
+    );
+    // WinUSB not in effect, found by the stack alone: the WinUSB adapter
+    assert_eq!(
+        fix_for(&snap, None, "error.adapter_restart_pending"),
+        FixAction::RepairAdapter { instance_id: "A".into(), action: RepairAction::Restart }
+    );
+    // Another program has it: Bluetooth restarts once it is closed
+    assert_eq!(fix_for(&snap, None, "error.adapter_in_use"), FixAction::RestartAdapter);
+    // Only the user can act: the Adapters screen
+    assert_eq!(fix_for(&snap, None, "error.adapter_gone"), FixAction::Adapter);
+    assert_eq!(fix_for(&snap, None, "error.driver_policy_blocked"), FixAction::Adapter);
+    snap.adapter.adapters[1] = adapter_info(
+        "B",
+        "winusb",
+        serde_json::json!({
+            "issue": "start_failed", "message": { "key": "error.adapter_faulty", "args": ["43"] }
+        }),
+    );
+    assert_eq!(fix_for(&snap, None, "error.adapter_faulty"), FixAction::Adapter);
+    // Driver packages to remove are named on the adapter's card first
+    snap.adapter.adapters[1] = adapter_info(
+        "B",
+        "winusb",
+        serde_json::json!({
+            "issue": "generated_package", "message": { "key": "error.adapter_generated_package", "args": [] },
+            "fix": "remove_packages"
+        }),
+    );
+    assert_eq!(fix_for(&snap, None, "error.adapter_generated_package"), FixAction::Adapter);
+    // Not on WinUSB: the assignment, as for the stack's general error
+    snap.adapter.adapters[0] = adapter_info("A", "bluetooth", serde_json::Value::Null);
+    assert!(
+        matches!(fix_for(&snap, None, "error.adapter_not_winusb"), FixAction::AssignWinusb(a) if a.instance_id == "A")
+    );
+    // Causes on the user's side: no bug report offered
+    for key in ["error.adapter_disabled", "error.adapter_in_use", "error.driver_rollback_failed"] {
+        assert!(!is_app_fault(key, None), "{key}");
+    }
+    assert!(!is_app_fault("x", Some("adapter.device_gone")));
+    // A refusal Windows gave no known cause for may be BlueCaster's
+    assert!(is_app_fault("error.driver_assign_refused", Some("adapter.driver_failed")));
+}
+
 #[test]
 fn battery_changes_colour_with_its_level() {
     assert_eq!(battery_tone(None), BatteryTone::Unknown);

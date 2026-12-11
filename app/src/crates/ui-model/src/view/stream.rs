@@ -5,7 +5,7 @@
 //! main window's indicators (capture running, crash, notes, device pill).
 
 use ipc::{AdapterInfo, CodecStop, CodecStopKind, CrashReport, DriverKind, LinkSample, Msg, Profile, Snapshot};
-use ipc::{NoiseMode, SourceInfo, StreamInfo, StreamState, StreamStatus};
+use ipc::{NoiseMode, RepairAction, SourceInfo, StreamInfo, StreamState, StreamStatus};
 
 use crate::codecdetails::live_bitpool;
 use crate::codecs::{bitrate_note_key, codec_label_key};
@@ -630,6 +630,12 @@ pub enum FixAction {
         le_audio: bool,
         profile: String,
     },
+    /// adapter.repair: what the adapter's health offers (enable it,
+    /// restart it, move its driver; administrator prompt)
+    RepairAdapter {
+        instance_id: String,
+        action: RepairAction,
+    },
 }
 
 impl FixAction {
@@ -646,6 +652,7 @@ impl FixAction {
             FixAction::Devices => "ui.nav.devices",
             FixAction::Diagnostics => "ui.nav.diagnostics",
             FixAction::Repair { .. } => "ui.device.repair",
+            FixAction::RepairAdapter { action, .. } => crate::view::adapter::repair_label_key(*action),
         })
     }
 }
@@ -689,15 +696,27 @@ pub fn adapter_drivers(snap: &Snapshot) -> String {
 /// The next step for an error: a code from a request, and/or the message key
 pub fn fix_for(snap: &Snapshot, code: Option<&str>, key: &str) -> FixAction {
     let adapters = &snap.adapter.adapters;
-    if code == Some("adapter.driver_missing") || key == "error.btstack_init" || key == "firmware.auto_no_adapter" {
+    if code == Some("adapter.driver_missing")
+        || key == "error.btstack_init"
+        || key == "error.adapter_not_winusb"
+        || key == "firmware.auto_no_adapter"
+    {
         return match adapter_needing_driver(snap) {
             Some(a) => FixAction::AssignWinusb(Box::new(a.clone())),
             None => FixAction::Adapter,
         };
     }
-    if key == "firmware.rom_running" {
+    if let Some(fix) = adapter_fix(snap, key) {
+        return fix;
+    }
+    if key == "firmware.rom_running" || FIRMWARE_ERRORS.contains(&key) {
         // The Adapter screen names the files and opens the download page
+        // or the firmware folder
         return FixAction::AdapterFirmware;
+    }
+    if key == "error.firmware_load_failed" {
+        // Unplugged and plugged back in, the chip starts on its ROM again
+        return FixAction::RestartAdapter;
     }
     if code == Some("adapter.firmware_missing") || key.starts_with("firmware.") {
         // The Adapter screen downloads the files where the core can fetch them
@@ -730,6 +749,39 @@ pub fn fix_for(snap: &Snapshot, code: Option<&str>, key: &str) -> FixAction {
     FixAction::Diagnostics
 }
 
+/// The fix of an adapter's state (`error.adapter_*`, as AdapterInfo::health
+/// and a failed start of the stack tell it): the repair the adapter's
+/// health offers, else the Adapters screen. Another program holding the
+/// adapter: a restart of Bluetooth once it is closed. None for other keys.
+fn adapter_fix(snap: &Snapshot, key: &str) -> Option<FixAction> {
+    if key == "error.adapter_in_use" {
+        return Some(FixAction::RestartAdapter);
+    }
+    if !key.starts_with("error.adapter_") && !key.starts_with("error.driver_") {
+        return None;
+    }
+    let adapters = &snap.adapter.adapters;
+    let repair = |a: &AdapterInfo, action| FixAction::RepairAdapter { instance_id: a.instance_id.clone(), action };
+    // The adapter whose state this is, with its repair
+    let by_health = adapters.iter().find_map(|a| {
+        let h = a.health.as_ref().filter(|h| h.message.key == key)?;
+        // Removing driver packages names them first: on the adapter's card
+        let fix = h.fix.filter(|f| *f != RepairAction::RemovePackages);
+        Some(fix.map(|f| repair(a, f)).unwrap_or(FixAction::Adapter))
+    });
+    if let Some(fix) = by_health {
+        return Some(fix);
+    }
+    // The stack found WinUSB not in effect yet while Device Manager shows
+    // nothing (issue #81): the adapter on WinUSB gets the restart
+    if key == "error.adapter_restart_pending"
+        && let Some(a) = adapters.iter().find(|a| a.driver == DriverKind::Winusb)
+    {
+        return Some(repair(a, RepairAction::Restart));
+    }
+    Some(FixAction::Adapter)
+}
+
 /// The text "copy the error" puts on the clipboard: the message, and the
 /// code of a failed request (what an issue report needs)
 pub fn error_copy_text(message: &Msg, code: Option<&str>) -> String {
@@ -741,10 +793,24 @@ pub fn error_copy_text(message: &Msg, code: Option<&str>) -> String {
     }
 }
 
+/// A firmware loader's errors whose fix is on the Adapter screen's
+/// firmware box: files to put in the firmware folder, a driver to install,
+/// a broken file to replace
+const FIRMWARE_ERRORS: [&str; 4] = [
+    "error.firmware_missing",
+    "error.firmware_driver_missing",
+    "error.firmware_not_in_driver",
+    "error.firmware_invalid",
+];
+
 /// Errors with a cause on the user's side (the device off or out of range,
 /// pairing, the adapter's setup, a choice the profile lacks): their fix is
 /// the answer, a bug report would only say "it does not connect"
-const USER_SIDE_ERRORS: [&str; 25] = [
+const USER_SIDE_ERRORS: [&str; 46] = [
+    "error.firmware_missing",
+    "error.firmware_driver_missing",
+    "error.firmware_not_in_driver",
+    "error.firmware_invalid",
     "error.connect_no_answer",
     "error.connect_link_lost",
     "error.connect_refused",
@@ -765,7 +831,26 @@ const USER_SIDE_ERRORS: [&str; 25] = [
     "error.no_app_selected",
     "error.app_capture_unsupported",
     "error.uac_cancelled",
-    "error.driver_assign_failed",
+    // The adapter's state and a driver change Windows refused: each with
+    // its cause and the user's step (bluecaster_core::adapter_health)
+    "error.adapter_wrong_node",
+    "error.adapter_disabled",
+    "error.adapter_restart_pending",
+    "error.adapter_replug",
+    "error.adapter_reboot",
+    "error.adapter_start_failed",
+    "error.adapter_faulty",
+    "error.adapter_problem",
+    "error.adapter_none",
+    "error.adapter_not_winusb",
+    "error.adapter_in_use",
+    "error.adapter_gone",
+    "error.adapter_wrong_interface",
+    "error.driver_winusb_missing",
+    "error.driver_no_winusb_model",
+    "error.driver_assign_unverified",
+    "error.driver_policy_blocked",
+    "error.driver_rollback_failed",
     "error.invalid_address",
     "error.invalid_address_format",
     "error.sbc_bitpool_range",
@@ -773,8 +858,10 @@ const USER_SIDE_ERRORS: [&str; 25] = [
 ];
 /// Request errors with such a cause: an input or choice to correct, a
 /// prompt declined
-const USER_SIDE_CODES: [&str; 10] = [
+const USER_SIDE_CODES: [&str; 12] = [
     "adapter.driver_missing",
+    "adapter.device_gone",
+    "adapter.repair_failed",
     "adapter.uac_cancelled",
     "app.streaming",
     "device.invalid_address",
@@ -804,12 +891,17 @@ pub fn bug_report_for(snap: &Snapshot, info: &str, extra: BugReport) -> String {
     bug_report_url(&BugReport {
         version: snap.update.current_version.clone(),
         info: info.to_owned(),
-        adapter: adapter.map(|a| format!("{} ({:04X}:{:04X})", a.display_name, a.vid, a.pid)),
+        adapter: extra.adapter.or_else(|| adapter.map(crate::links::adapter_field)),
         headphones: extra.headphones,
         codec: extra.codec.or_else(|| profile.map(|p| p.codec.clone())),
         capture_mode: extra.capture_mode.or_else(|| profile.map(|p| p.capture_mode.clone())),
         what_happened: extra.what_happened,
         bundle: extra.bundle,
+        windows: extra.windows,
+        // Windows' own radio beside BlueCaster's tells it too, when the
+        // core's facts did not
+        other_adapter: extra.other_adapter.or_else(|| snap.adapter.other_radio.as_ref().map(|_| true)),
+        wifi: extra.wifi,
     })
 }
 
