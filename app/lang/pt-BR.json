@@ -509,6 +509,8 @@
   "ui.dev.section_media": "Pacotes de mídia",
   "ui.dev.reset": "Desativar tudo",
   "ui.dev.reset_all": "Redefinir configurações de desenvolvedor",
+  "ui.dev.search": "Localizar uma configuração",
+  "ui.dev.search_none": "Nenhum resultado",
   "ui.dev.auto_codec_settings": "Usar as configurações de cada codec quando ele for selecionado automaticamente",
   "ui.dev.auto_codec_settings_hint": "Com a seleção automática ativada, o codec escolhido se conecta usando as configurações do botão … no cartão dele na página Codecs.",
   "ui.dev.match_source": "Igualar a taxa de amostragem e a profundidade de bits à saída do PC",

@@ -509,6 +509,8 @@
   "ui.dev.section_media": "Medienpakete",
   "ui.dev.reset": "Alle ausschalten",
   "ui.dev.reset_all": "Entwicklereinstellungen zurücksetzen",
+  "ui.dev.search": "Einstellung suchen",
+  "ui.dev.search_none": "Keine Ergebnisse",
   "ui.dev.auto_codec_settings": "Bei automatischer Codec-Wahl die Einstellungen jedes Codecs nutzen",
   "ui.dev.auto_codec_settings_hint": "Bei automatischer Auswahl verwendet der gewählte Codec die Einstellungen, die Sie über „…“ auf seiner Codecs-Karte festgelegt haben.",
   "ui.dev.match_source": "Abtastrate und Bittiefe an die PC-Ausgabe anpassen",

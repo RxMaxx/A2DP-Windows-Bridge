@@ -509,6 +509,8 @@
   "ui.dev.section_media": "媒体数据包",
   "ui.dev.reset": "全部关闭",
   "ui.dev.reset_all": "重置开发者设置",
+  "ui.dev.search": "查找设置",
+  "ui.dev.search_none": "没有结果",
   "ui.dev.auto_codec_settings": "自动选择编解码器时也使用各编解码器的设置",
   "ui.dev.auto_codec_settings_hint": "开启自动选择时，选中的编解码器使用其“编解码器”卡片上 … 按钮中的设置连接。",
   "ui.dev.match_source": "让采样率和位深度匹配电脑的输出",

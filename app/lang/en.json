@@ -509,6 +509,8 @@
   "ui.dev.section_media": "Media packets",
   "ui.dev.reset": "Turn all off",
   "ui.dev.reset_all": "Reset developer settings",
+  "ui.dev.search": "Find a setting",
+  "ui.dev.search_none": "No results",
   "ui.dev.auto_codec_settings": "Use each codec's settings when the codec is auto-selected",
   "ui.dev.auto_codec_settings_hint": "With Auto-select on, the chosen codec connects using the settings from the … button on its Codecs card.",
   "ui.dev.match_source": "Match the sample rate and bit depth to the PC's output",

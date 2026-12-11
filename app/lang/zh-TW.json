@@ -509,6 +509,8 @@
   "ui.dev.section_media": "媒體封包",
   "ui.dev.reset": "全部關閉",
   "ui.dev.reset_all": "重設開發者設定",
+  "ui.dev.search": "尋找設定",
+  "ui.dev.search_none": "沒有結果",
   "ui.dev.auto_codec_settings": "自動選擇編解碼器時也使用各編解碼器的設定",
   "ui.dev.auto_codec_settings_hint": "開啟自動選擇時，選中的編解碼器會依其「編解碼器」卡片上 … 按鈕中的設定連線。",
   "ui.dev.match_source": "讓取樣率和位元深度符合電腦的輸出",
