@@ -37,7 +37,7 @@ repository. The Rust crates are pinned in `Cargo.lock`.
 | LHDC-Switch (protocol use, packet cutting and test vector) | commit `b33a758` | MIT | LHDC Switch contributors | OPPO earbuds' Hi-Res mode (`app/src/crates/core/src/vendor/oppo.rs`), §21 | `bluecaster-core.exe` |
 | vivo-tws (protocol description and packet cutting) | commit `1394938` | MIT | ex1side | vivo earbuds' game mode (`app/src/crates/core/src/vendor/vivo.rs`), §25 | `bluecaster-core.exe` |
 | SonyHeadphonesClient (protocol description) | branch `v1-compat` (December 2026) | MIT | mos9527, Amr Satrio and other contributors | Sony headphones' connection mode (`app/src/crates/core/src/vendor/sony.rs`), §26 | `bluecaster-core.exe` |
-| nada and nadamas (protocol descriptions) | as read in December 2026 | MIT | chukfinley (nada); ezvk and the something-x contributors (nadamas) | Nothing earbuds' hi-res codec setting (`app/src/crates/core/src/vendor/nothing.rs`), §27 | `bluecaster-core.exe` |
+| nada and nadamas (protocol descriptions) | as read in December 2026 | MIT | chukfinley (nada); SoaOaoS and ezvk (nadamas) | Nothing earbuds' hi-res codec setting (`app/src/crates/core/src/vendor/nothing.rs`), §27 | `bluecaster-core.exe` |
 | SpanDSP G.722 encoder, ported to Rust | `g722_encode.c` 1.14 (2006) | Public domain | Steve Underwood; CMU (Chengxiang Lu, Alex Hauptmann) | G.722 encoding for ASHA hearing aids (proof of concept, `app/src/crates/codec/src/g722.rs`), §23 | `bluecaster-core.exe` |
 | Rust crates (GPUI, tokio, serde, windows, nusb, wasapi, tray-icon, ...) | `Cargo.lock` | Apache-2.0, MIT and other permissive licenses; MPL-2.0 for one (§9) | their authors | Everything written in Rust that is not BlueCaster's own | all three programs |
 | Fluent UI System Icons | as copied into `app/src/ui/src/ui/icons.rs` | MIT | Microsoft Corporation | Icons of the window | `bluecaster.exe` |
@@ -1219,7 +1219,8 @@ SOFTWARE.
   hi-res codec setting, the setting's values, and that every frame must carry the CRC come from
   their protocol descriptions. The code is written in Rust for BlueCaster
 - **License**: MIT (both)
-- **Copyright**: chukfinley (nada); ezvk and the something-x contributors (nadamas)
+- **Copyright**: nada: Copyright (c) 2026 chukfinley; nadamas: Copyright (c) 2026 SoaOaoS,
+  Copyright (c) 2026 ezvk (nadamas fork)
 
 ```text
 Permission is hereby granted, free of charge, to any person obtaining a copy
