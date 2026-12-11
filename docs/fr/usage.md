@@ -701,6 +701,7 @@ Un codec peut manquer parce que le casque est aussi connecté à un téléphone 
 
 - Un PC dont le Bluetooth intégré est encore associé au casque compte aussi comme un autre appareil.
 - Les casques Sony comme le WH-1000XM4 ne proposent pas LDAC lorsque **Connexion simultanée à 2 appareils** est activée. Désactivez-la dans l'application Sony Sound Connect. Certains modèles, comme le WH-1000XM6, prennent en charge LDAC avec le multipoint.
+- Les casques de certains fabricants ne proposent un codec qu'après son activation dans l'application du fabricant, ou seulement lorsqu'ils sont connectés à un seul appareil. Sur les casques Sony, Soundcore, Nothing, EarFun et Xiaomi, le signe d'avertissement indique alors l'application à vérifier. Survolez-le pour la voir.
 - L'application du casque a besoin de sa propre liaison, depuis le téléphone ou depuis le Bluetooth intégré de ce PC. Tant que cette liaison est active, les changements de codec peuvent prendre plus de temps ou échouer. [EncoDeck](works-with) utilise à la place la liaison de BlueCaster.
 
 ### Fréquence d'échantillonnage

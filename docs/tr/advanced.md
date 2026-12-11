@@ -78,6 +78,7 @@ Bu ayarların tümü varsayılan olarak kapalıdır ve bir sonraki akış başla
   - **Hiçbir zaman**
 - OPPO'da ayrıca **Her bağlantıda Hi-Res iste (her seferinde yeniden bağlanır)** ayarı bulunur.
 - vivo'da ayrıca **Her bağlantıda LE Audio'yu denetle** ayarı bulunur.
+- Sony: LDAC'ı seçtiğinizde BlueCaster kulaklığın ses kalitesi modunu açar. Bu henüz gerçek kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
 - Değişiklikler bir sonraki akış başladığında etkinleşir. Değiştirilmiş bir ayar olduğu sürece bunu bildiren bir başlık görünür; **Tümünü kapat** ayarları sıfırlar.
 - Geliştirici modu kapalıyken bu ayarlar kullanılmaz.
 

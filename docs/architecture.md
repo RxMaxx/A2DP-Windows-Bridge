@@ -364,8 +364,13 @@ Some earbuds offer a codec or bit rate only after the vendor's app switches on a
 | **Huawei / Honor** | A profile asks for LDAC and the earbuds do not list it. Never for Auto | Turns on the earbuds' "sound quality first" mode and connects again. If LDAC still does not appear, the module turns the mode off again on earbuds that had it off |
 | **OPPO** | LHDC V5 streams (chosen or by Auto) | Asks the earbuds for Hi-Res once and reconnects once to read what they then list. The result is recorded with the device's codecs (`device_codecs.json`) until `device.forget_codecs` clears it |
 | **vivo / iQOO** | Once per device, on a classic connection, when the adapter can stream LE Audio. vivo's own service counts even when the Device ID names another maker (the TWS 5 Pro's names its chip maker, Bestechnic) | Turns on game mode, then checks whether the earbuds advertise LE Audio or list PACS / ASCS / CAS in their GATT services. If not, the module turns game mode off again on earbuds that had it off. A device that turns out not to be vivo's is not checked again. Both results (checked, not a vivo device) are recorded in `device_codecs.json` |
+| **Sony** (developer mode only, not tried with real headphones) | A profile asks for LDAC and the headphones do not list it. Never for Auto | Sets the connection mode to sound quality priority and connects again, for up to 15 s, as headphones may restart for the change. If LDAC still does not appear, the module sets the earlier mode back. Generic codec switch: see below |
 
 Developer mode's Vendors tab sets when each module runs (Auto, Always, Never) and offers the vendor's own options.
+
+Newer modules plug into one generic step instead of code of their own in the stream: a `Vendor` entry with a `CodecSwitch` (the codecs its setting brings, `ask`, `set_back`). The stream asks the first maker whose switch covers the codec the profile chose, and records a codec that the setting did not bring, or that it had already (`switch_asked` in `device_codecs.json`), so that the headphones are not asked on every connection. A module marked `untested` runs only in developer mode.
+
+When the chosen codec falls back and the Device ID names a maker whose app may hide that codec (`vendor::APP_HINTS`), the codec's warning mark names the app to check. This needs no protocol and works for everyone.
 
 ### Pairings (`link_keys`, `win-sys::bt_keys`)
 
@@ -521,7 +526,7 @@ Everything is stored in the settings folder, `%APPDATA%\BlueCaster`, or the fold
 | `devices\devices.txt` | Known devices |
 | `devices\le_audio_devices.txt` | LE Audio: the LE Audio entries of the device list |
 | `devices\le_audio_sets.txt` | LE Audio: the coordinated sets of the saved devices (member addresses only; both earbuds of a pair are one device) |
-| `devices\device_codecs.json` | What each classic device offered when it last connected (and whether OPPO earbuds were asked for Hi-Res, and vivo earbuds checked for LE Audio) |
+| `devices\device_codecs.json` | What each classic device offered when it last connected (and whether OPPO earbuds were asked for Hi-Res, vivo earbuds checked for LE Audio, and which codecs a maker's setting did not bring) |
 | `pairing\link_keys.txt` | Link keys: headphones paired with v1 or 2.0.x reconnect without pairing again |
 | `pairing\le_audio_bonds.tlv`, `pairing\le_audio_csip.txt` | LE Audio: LE bonds (with the GATT server's persistent CCC values) and coordinated sets |
 | `pairing\windows_le_keys.txt`, `pairing\replaced_windows_keys.json` | LE keys taken from Windows until a stack adds them; Windows' keys that **Restore original driver** replaced |
