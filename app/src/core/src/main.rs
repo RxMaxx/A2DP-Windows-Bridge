@@ -176,55 +176,6 @@ fn flow_view_of(
     }
 }
 
-/// The firmware line of the diagnostics: what each adapter needs and has,
-/// then what the last loader read (`last`: bt_host::LoadedFirmware::summary)
-fn firmware_text(adapters: &[ipc::AdapterInfo], last: Option<String>) -> Option<String> {
-    let mut parts: Vec<String> = adapters
-        .iter()
-        .map(|a| {
-            let files = a.firmware_files.join(", ");
-            let status = match (a.firmware_present, &a.firmware_invalid) {
-                (Some(true), _) => format!("present ({files})"),
-                (Some(false), Some(bad)) => format!("INVALID: {bad} is not a valid file ({files})"),
-                (Some(false), None) => format!("MISSING ({files})"),
-                (None, _) => vendor_firmware_text(a.vendor_note.as_ref().map(|m| m.key.as_str())).to_string(),
-            };
-            match firmware_source_text(a) {
-                Some(found) => format!("{}: {status}; found before the start: {found}", a.display_name),
-                None => format!("{}: {status}", a.display_name),
-            }
-        })
-        .collect();
-    if let Some(last) = last {
-        parts.push(format!("last firmware load: {last}"));
-    }
-    (!parts.is_empty()).then(|| parts.join("; "))
-}
-
-/// Where another vendor's firmware was found before the start (the driver
-/// package and its version, files skipped and why), file names only
-fn firmware_source_text(a: &ipc::AdapterInfo) -> Option<String> {
-    a.firmware_source.as_ref().map(|s| s.summary.clone()).filter(|s| !s.is_empty())
-}
-
-/// Where an adapter without Realtek firmware files gets its firmware, by its
-/// vendor note (state::vendor_note)
-fn vendor_firmware_text(note: Option<&str>) -> &'static str {
-    match note {
-        Some("firmware.vendor_intel") => "loaded at start when needed (firmware folder or Intel's driver)",
-        Some(
-            "firmware.vendor_mediatek"
-            | "firmware.vendor_qualcomm"
-            | "firmware.vendor_realtek_driver"
-            | "firmware.vendor_realtek_driver_other",
-        ) => "loaded at start (vendor's driver or firmware folder)",
-        Some("firmware.vendor_broadcom") => "optional patch (firmware folder or Broadcom's driver)",
-        Some("firmware.vendor_marvell") => "loaded by the Wi-Fi driver",
-        Some("firmware.vendor_unsupported") => "not supported",
-        _ => "none needed",
-    }
-}
-
 /// The codec details back in the core's types (the same fields)
 fn core_codec_details(d: ipc::CodecDetails) -> bluecaster_core::CodecDetails {
     bluecaster_core::CodecDetails {
@@ -316,9 +267,16 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool, env: &bluecaster_c
     // The driver packages: a read that has not finished in a few seconds
     // (the first after Windows started) leaves them out
     let packages = bt_host::driver_package::this_pc_within(std::time::Duration::from_secs(5));
+    // One block per adapter: its driver facts, state and firmware, with
+    // what the adapter list and the environment read of it
     let adapters: Vec<String> = bluecaster_core::adapter::adapters(false, state.service.settings().adapter_filter_on())
         .iter()
-        .map(|a| diag::adapter_line(a, packages.as_deref()))
+        .map(|a| {
+            let id = a.device.instance_id.as_str();
+            let info = s.adapter.adapters.iter().find(|i| i.instance_id.eq_ignore_ascii_case(id));
+            let radio = env.radios.usb.iter().find(|r| r.instance_id.eq_ignore_ascii_case(id));
+            diag::adapter_block(a, packages.as_deref(), info, radio)
+        })
         .collect();
     let settings = state.service.settings();
     let profile = s
@@ -344,7 +302,7 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool, env: &bluecaster_c
         source: core_source(i.source.as_ref()),
         details: i.details.clone().map(|d| Box::new(core_codec_details(*d))),
     });
-    let firmware = firmware_text(&s.adapter.adapters, bt_host::loaded_firmware().summary());
+    let firmware = bt_host::loaded_firmware().summary();
     // LE Audio (experimental) of the running stack: stream, ISO counters,
     // devices with their TMAP / GMAP roles
     let le_audio = state.service.host().filter(|_| state.service.le_audio_active()).map(|h| {
@@ -488,7 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn firmware_line_per_adapter() {
+    fn firmware_status_per_adapter() {
         let a = ipc::AdapterInfo {
             instance_id: String::new(),
             vid: 0x2357,
@@ -536,25 +494,19 @@ mod tests {
             }),
             ..a.clone()
         };
+        let status = bluecaster_core::diag::firmware_status;
         assert_eq!(
-            firmware_text(&[mediatek], Some("driver BT_RAM_CODE_MT7925_1_1_hdr.bin".into())).unwrap(),
-            "MT7925: loaded at start (vendor's driver or firmware folder); found before the start: driver \
-             BT_RAM_CODE_MT7925_1_1_hdr.bin (mtkbtfilterx.inf 26.40.3.69); last firmware load: driver \
-             BT_RAM_CODE_MT7925_1_1_hdr.bin"
+            status(&mediatek),
+            "loaded at start (vendor's driver or firmware folder); found before the start: driver \
+             BT_RAM_CODE_MT7925_1_1_hdr.bin (mtkbtfilterx.inf 26.40.3.69)"
         );
+        assert_eq!(status(&a), "MISSING (rtl8761bu_fw.bin, rtl8761bu_config.bin)");
+        assert_eq!(status(&csr), "none needed");
         assert_eq!(
-            firmware_text(&[a, csr], None).unwrap(),
-            "RTL8761BU: MISSING (rtl8761bu_fw.bin, rtl8761bu_config.bin); CSR8510: none needed"
+            status(&page),
+            "INVALID: rtl8761bu_fw.bin is not a valid file (rtl8761bu_fw.bin, rtl8761bu_config.bin)"
         );
-        assert_eq!(
-            firmware_text(&[page], None).unwrap(),
-            "RTL8761BU: INVALID: rtl8761bu_fw.bin is not a valid file (rtl8761bu_fw.bin, rtl8761bu_config.bin)"
-        );
-        assert_eq!(
-            firmware_text(&[intel], None).unwrap(),
-            "Intel: loaded at start when needed (firmware folder or Intel's driver)"
-        );
-        assert_eq!(firmware_text(&[], None), None);
+        assert_eq!(status(&intel), "loaded at start when needed (firmware folder or Intel's driver)");
     }
 
     #[test]

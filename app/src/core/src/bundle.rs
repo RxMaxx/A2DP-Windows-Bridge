@@ -81,10 +81,8 @@ pub fn create(state: &CoreState, mask: bool, hci: bool) -> Result<DiagBundle, St
     let mut text = |s: String| if mask { masker.mask(&s) } else { s };
     let mut skipped: Vec<String> = Vec::new();
 
-    // Read once for both files
-    let env = crate::environment(state);
-    zip.add("diagnostics.txt", text(crate::diag_text(state, false, &env)).as_bytes());
-    zip.add("system.txt", text(system_text(&config, &env)).as_bytes());
+    zip.add("diagnostics.txt", text(crate::diag_text(state, false, &crate::environment(state))).as_bytes());
+    zip.add("system.txt", text(system_text(&config)).as_bytes());
 
     if hci {
         let capture = state.service.capture();
@@ -325,9 +323,8 @@ fn readme(stamp: &str, mask: bool, hci: bool, skipped: &[String]) -> String {
     s
 }
 
-/// What the PC has: the part of a report the diagnostic info leaves out,
-/// and the PC around the adapter (`env`, as in the diagnostic info)
-fn system_text(config: &Path, env: &bluecaster_core::environment::Report) -> String {
+/// What the PC has: the part of a report the diagnostic info leaves out
+fn system_text(config: &Path) -> String {
     let mut s = String::new();
     let _ = writeln!(
         s,
@@ -346,49 +343,26 @@ fn system_text(config: &Path, env: &bluecaster_core::environment::Report) -> Str
         None => s.push_str("verbose logging: off\n"),
     }
 
-    // "[Environment]" as a heading of this file
-    let section = env.section();
-    let _ =
-        write!(s, "\n== Environment ==\n{}", section.trim_start_matches('\n').trim_start_matches("[Environment]\n"));
-
-    s.push_str("\n== USB devices that look like Bluetooth adapters ==\n");
+    // Each adapter's facts (driver, packages, filters, state, firmware) and
+    // the [Environment] section are in diagnostics.txt: here only what
+    // identifies the devices, and every package that names their USB ID
+    s.push_str("\n== USB devices that look like Bluetooth adapters (their facts: diagnostics.txt) ==\n");
     let packages = bt_host::driver_package::this_pc_within(std::time::Duration::from_secs(10));
     match win_sys::usb_adapters::enumerate(false) {
         Ok(devices) => {
             for d in devices.iter().filter(|d| d.looks_like_bluetooth()) {
                 let _ = writeln!(
                     s,
-                    "{} [{:04X}:{:04X}] {}\n  manufacturer {:?}, product string {:?}\n  driver {:?} {:?}, problem code {:?}\n  hardware IDs {:?}\n  compatible IDs {:?}",
+                    "{} [{:04X}:{:04X}] {}\n  manufacturer {:?}, product string {:?}\n  hardware IDs {:?}\n  compatible IDs {:?}",
                     d.display_name(),
                     d.vid,
                     d.pid,
                     d.instance_id,
                     d.manufacturer,
                     d.bus_reported_name,
-                    d.driver_kind,
-                    d.driver,
-                    d.problem_code,
                     d.hardware_ids,
                     d.compatible_ids
                 );
-                // Where its firmware would come from now (file names only)
-                let mut vendor = bt_host::chips::vendor_for_usb(d.vid, d.pid, None);
-                if vendor == bt_host::chips::ChipVendor::Unknown
-                    && let Some(found) =
-                        packages.as_ref().and_then(|i| bt_host::driver_package::identify(&i.packages(d.vid, d.pid)))
-                {
-                    vendor = found.vendor;
-                }
-                if let Some(p) = bt_host::firmware_pick::preflight(
-                    vendor,
-                    d.vid,
-                    d.pid,
-                    &bluecaster_core::paths::firmware_dir(config),
-                ) {
-                    let _ = writeln!(s, "  firmware before the start: {}", p.summary());
-                }
-                // The driver packages on this PC that name its USB ID, and
-                // what they tell about the chip
                 let Some(index) = &packages else {
                     s.push_str("  driver packages: not read\n");
                     continue;
@@ -400,26 +374,11 @@ fn system_text(config: &Path, env: &bluecaster_core::environment::Report) -> Str
                 for p in &found {
                     let _ = writeln!(s, "  driver package {}", p.summary(usize::MAX));
                 }
-                if let Some(id) = bt_host::driver_package::identify(&found) {
-                    let _ = writeln!(
-                        s,
-                        "  chip by its driver package: {}{}",
-                        id.vendor.name(),
-                        id.realtek.map(|c| format!(" {c:?}")).unwrap_or_default()
-                    );
-                }
             }
         }
         Err(e) => {
             let _ = writeln!(s, "cannot list them: {e}");
         }
-    }
-    // What the last firmware loader of this run read and skipped
-    match bt_host::loaded_firmware().summary() {
-        Some(last) => {
-            let _ = writeln!(s, "last firmware load: {last}");
-        }
-        None => s.push_str("last firmware load: none in this run\n"),
     }
 
     s.push_str("\n== Windows' paired Bluetooth devices ==\n");

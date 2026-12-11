@@ -154,6 +154,8 @@ const PROBLEM_DISABLED: u32 = 22;
 /// A Bluetooth adapter of this PC as the summary needs it
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RadioIn {
+    /// Its instance ID: to find it again, never printed
+    pub instance_id: String,
     pub vid: u16,
     pub pid: u16,
     /// The chip's vendor by VID ("Intel", "Unknown")
@@ -220,6 +222,7 @@ pub fn radios(
             let d = &a.device;
             let run = windows.iter().find(|r| r.on_device(&d.instance_id));
             RadioIn {
+                instance_id: d.instance_id.clone(),
                 vid: d.vid,
                 pid: d.pid,
                 vendor: a.vendor.name().to_owned(),
@@ -250,13 +253,37 @@ fn company(id: Option<u16>) -> Option<String> {
     })
 }
 
+/// What Windows tells of a USB adapter, for its block of the diagnostics
+/// (crate::diag::adapter_block): whether BlueCaster uses it, else whether
+/// it is enabled and whether Windows' Bluetooth runs it, with the chip
+/// maker that radio reports
+pub fn radio_state(a: &RadioIn) -> String {
+    if a.winusb {
+        return if a.in_use { "used by BlueCaster" } else { "on WinUSB, not used by BlueCaster" }.to_owned();
+    }
+    let mut s = match a.problem {
+        None => "enabled".to_owned(),
+        Some(PROBLEM_DISABLED) => "disabled".to_owned(),
+        Some(c) => format!("problem code {c}"),
+    };
+    if a.windows_runs {
+        s.push_str(", Windows' Bluetooth runs it");
+        if let Some(c) = company(a.company) {
+            let _ = write!(s, " (chip: {c})");
+        }
+    }
+    s
+}
+
+/// The radios' summary. Each USB adapter's own facts are in its block of
+/// the diagnostics ([`radio_state`]); the radios that are not on USB have
+/// no block and are listed here.
 fn radio_lines(out: &mut String, r: &Radios) {
     let winusb = r.usb.iter().filter(|a| a.winusb).count();
-    let others: Vec<&RadioIn> = r.usb.iter().filter(|a| !a.winusb).collect();
     let _ = write!(
         out,
         "  Bluetooth adapters: {winusb} on WinUSB, {} on another driver, {} not on USB; {} other enabled",
-        others.len(),
+        r.usb.len() - winusb,
         r.other_bus.len(),
         r.other_enabled()
     );
@@ -265,25 +292,6 @@ fn radio_lines(out: &mut String, r: &Radios) {
             let _ = writeln!(out, "; Windows' Bluetooth {}", if on { "on" } else { "off" });
         }
         None => out.push('\n'),
-    }
-    for a in r.usb.iter().filter(|a| a.winusb && !a.in_use) {
-        let _ = writeln!(out, "    {} [{:04X}:{:04X}], WinUSB, not used by BlueCaster", a.vendor, a.vid, a.pid);
-    }
-    for a in others {
-        let state = match a.problem {
-            None => "enabled".to_owned(),
-            Some(PROBLEM_DISABLED) => "disabled".to_owned(),
-            Some(c) => format!("problem code {c}"),
-        };
-        let service = if a.service.is_empty() { "no driver" } else { a.service.as_str() };
-        let _ = write!(out, "    {} [{:04X}:{:04X}], {service}, {state}", a.vendor, a.vid, a.pid);
-        if a.windows_runs {
-            let _ = write!(out, ", Windows' Bluetooth runs it");
-            if let Some(c) = company(a.company) {
-                let _ = write!(out, " (chip: {c})");
-            }
-        }
-        out.push('\n');
     }
     for c in &r.other_bus {
         let _ = writeln!(
@@ -888,6 +896,7 @@ mod tests {
 
     fn radio(vid: u16, pid: u16, service: &str, winusb: bool, problem: Option<u32>) -> RadioIn {
         RadioIn {
+            instance_id: format!(r"USB\VID_{vid:04X}&PID_{pid:04X}\1"),
             vid,
             pid,
             vendor: "Intel".into(),
@@ -920,10 +929,18 @@ mod tests {
         assert_eq!(
             out,
             "  Bluetooth adapters: 2 on WinUSB, 2 on another driver, 1 not on USB; 2 other enabled; Windows' Bluetooth on\n\
-             \x20   Intel [0BDA:8771], WinUSB, not used by BlueCaster\n\
-             \x20   Intel [8087:0033], BTHUSB, enabled, Windows' Bluetooth runs it (chip: Intel)\n\
-             \x20   Intel [0BDA:A728], BTHUSB, disabled\n\
              \x20   not on USB, Windows' Bluetooth runs it (chip: Qualcomm)\n"
+        );
+        // Each USB adapter's own state goes in its block
+        let states: Vec<String> = r.usb.iter().map(radio_state).collect();
+        assert_eq!(
+            states,
+            [
+                "used by BlueCaster",
+                "enabled, Windows' Bluetooth runs it (chip: Intel)",
+                "disabled",
+                "on WinUSB, not used by BlueCaster"
+            ]
         );
         assert_eq!(Radios::default().other_enabled(), 0);
     }
@@ -1086,7 +1103,6 @@ mod tests {
             "\n[Environment]\n\
              \x20 Windows: Windows 11 Home 24H2, build 26100.4652 on ARM64; app x64, emulated, in the user's session\n\
              \x20 Bluetooth adapters: 1 on WinUSB, 1 on another driver, 0 not on USB; 1 other enabled; Windows' Bluetooth on\n\
-             \x20   Intel [8087:0033], BTHUSB, enabled, Windows' Bluetooth runs it (chip: Intel)\n\
              \x20 2.4 GHz receiver: Logitech Unifying receiver [046D:C52B], on the same USB hub as the adapter\n\
              \x20 Wi-Fi: Intel(R) Wi-Fi 6E AX211 160MHz: connected, channel 6 (2.4 GHz)\n\
              \x20 Security: ESET Security (antivirus, antispyware: on); Windows Firewall (firewall: off)\n\

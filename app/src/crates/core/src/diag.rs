@@ -1385,6 +1385,73 @@ pub fn driver_name(kind: win_sys::driver::DriverKind, service: &str) -> String {
     }
 }
 
+/// One adapter's block of the diagnostics (Copy Diagnostics and the
+/// bundle): [`adapter_line`] with its driver facts, packages and filters,
+/// then, indented, what Windows tells of it (`radio`: its state, whether
+/// BlueCaster uses it, Windows' radio on it) with what keeps it from
+/// working (`info`: AdapterInfo::health), and its firmware
+/// ([`firmware_status`]). Each fact once: the [Environment] section only
+/// counts the adapters.
+pub fn adapter_block(
+    a: &crate::adapter::Adapter,
+    packages: Option<&bt_host::driver_package::Index>,
+    info: Option<&ipc::AdapterInfo>,
+    radio: Option<&crate::environment::RadioIn>,
+) -> String {
+    let mut s = adapter_line(a, packages);
+    let mut state: Vec<String> = Vec::new();
+    match radio {
+        Some(r) => state.push(crate::environment::radio_state(r)),
+        None => state.extend(a.device.status.problem.map(|c| format!("problem code {c}"))),
+    }
+    if let Some(h) = info.and_then(|i| i.health.as_ref()) {
+        let fix = h.fix.map(|f| format!(", repair {f:?}")).unwrap_or_default();
+        state.push(format!("{:?}: {}{fix}", h.issue, h.message.key));
+    }
+    if !state.is_empty() {
+        let _ = write!(s, "\n    State: {}", state.join("; "));
+    }
+    if let Some(i) = info {
+        let _ = write!(s, "\n    Firmware: {}", firmware_status(i));
+    }
+    s
+}
+
+/// What an adapter needs of firmware and where it comes from now: a
+/// Realtek file's state, else the vendor's way, then what was found before
+/// the start (package, version, skipped files and why; names only)
+pub fn firmware_status(a: &ipc::AdapterInfo) -> String {
+    let files = a.firmware_files.join(", ");
+    let status = match (a.firmware_present, &a.firmware_invalid) {
+        (Some(true), _) => format!("present ({files})"),
+        (Some(false), Some(bad)) => format!("INVALID: {bad} is not a valid file ({files})"),
+        (Some(false), None) => format!("MISSING ({files})"),
+        (None, _) => vendor_firmware_text(a.vendor_note.as_ref().map(|m| m.key.as_str())).to_string(),
+    };
+    match a.firmware_source.as_ref().map(|s| s.summary.as_str()).filter(|s| !s.is_empty()) {
+        Some(found) => format!("{status}; found before the start: {found}"),
+        None => status,
+    }
+}
+
+/// Where an adapter without Realtek firmware files gets its firmware, by its
+/// vendor note (the core's state::vendor_note)
+fn vendor_firmware_text(note: Option<&str>) -> &'static str {
+    match note {
+        Some("firmware.vendor_intel") => "loaded at start when needed (firmware folder or Intel's driver)",
+        Some(
+            "firmware.vendor_mediatek"
+            | "firmware.vendor_qualcomm"
+            | "firmware.vendor_realtek_driver"
+            | "firmware.vendor_realtek_driver_other",
+        ) => "loaded at start (vendor's driver or firmware folder)",
+        Some("firmware.vendor_broadcom") => "optional patch (firmware folder or Broadcom's driver)",
+        Some("firmware.vendor_marvell") => "loaded by the Wi-Fi driver",
+        Some("firmware.vendor_unsupported") => "not supported",
+        _ => "none needed",
+    }
+}
+
 /// One adapter for the diagnostics: name, VID:PID, driver; then, after
 /// "; ", what tells its chip when no table knows it: the driver's INF,
 /// version and provider (not WinUSB's), its filter drivers, and the
@@ -1459,9 +1526,11 @@ pub struct DiagInput<'a> {
     pub env: Environment,
     pub settings: &'a Settings,
     pub state: StreamState,
-    /// [`adapter_line`] of each present adapter
+    /// [`adapter_block`] of each present adapter (a line, then indented
+    /// lines)
     pub adapters: &'a [String],
-    /// Firmware files: e.g. "present (rtl8761bu_fw.bin)"; None = not known
+    /// What the last firmware loader of this run read
+    /// (bt_host::LoadedFirmware::summary); None: none ran
     pub firmware: Option<&'a str>,
     /// The selected / active profile
     pub profile: Option<&'a Profile>,
@@ -1656,14 +1725,14 @@ pub fn diag_text(d: &DiagInput<'_>) -> String {
         let _ = write!(out, ", firmware stem {}", s.bt_chip_fw_stem);
     }
     out.push('\n');
-    if let Some(fw) = d.firmware {
-        let _ = writeln!(out, "  Firmware files: {fw}");
-    }
     if d.adapters.is_empty() {
         out.push_str("  No USB Bluetooth adapter found\n");
     }
     for a in d.adapters {
         let _ = writeln!(out, "  {a}");
+    }
+    if let Some(fw) = d.firmware {
+        let _ = writeln!(out, "  Last firmware load: {fw}");
     }
     for l in d.flow.adapter_lines() {
         let _ = writeln!(out, "  {l}");

@@ -1194,8 +1194,9 @@ fn with_memo(
 }
 
 /// The adapters, and whether one seems hung (AdapterState::hung). `busy`:
-/// the adapters a stack has open (Service::adapters_in_use)
-fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: &[String]) -> (Vec<AdapterInfo>, bool) {
+/// the adapters a stack has open (Service::adapters_in_use); None opens
+/// no adapter to read its address (the read-only tests on a PC)
+fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[String]>) -> (Vec<AdapterInfo>, bool) {
     use bluecaster_core::adapter::Known;
     let radios = win_sys::bt_radios::radios();
     let (adapters, unreadable) = bluecaster_core::adapter::scan(false, settings.adapter_filter_on());
@@ -1206,7 +1207,9 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: &[String]) ->
     let health: Vec<Option<ipc::AdapterHealth>> =
         adapters.iter().zip(&packages).map(|(a, p)| adapter_health(&a.device, &radios, p.as_ref())).collect();
     // An adapter nothing has open tells its address itself (issue #786)
-    bluecaster_core::adapter::read_free_addresses(config_dir, &adapters, busy);
+    if let Some(busy) = busy {
+        bluecaster_core::adapter::read_free_addresses(config_dir, &adapters, busy);
+    }
     // Two of one model: the address an earlier version kept per VID:PID
     // is not known to be either's
     let alone = |a: &bluecaster_core::adapter::Adapter| {
@@ -2946,7 +2949,7 @@ impl CoreState {
         let legacy = settings.legacy_max_media_payload();
         let profiles: Vec<Profile> = profiles::load(&dir).iter().map(|p| to_ipc_profile(p, legacy)).collect();
         let active = Some(settings.last_profile.clone()).filter(|n| profiles.iter().any(|p| &p.name == n));
-        let (adapters, hung) = adapter_infos(&dir, &settings, &service.adapters_in_use());
+        let (adapters, hung) = adapter_infos(&dir, &settings, Some(&service.adapters_in_use()));
         warn_invalid_firmware(&firmware_change(&[], &adapters).invalid);
         let service_mode = paths::service_mode();
         let snapshot = Snapshot {
@@ -4068,7 +4071,8 @@ impl CoreState {
     /// now that was missing or invalid
     fn list_adapters(&self) -> (Vec<AdapterInfo>, bool) {
         let (_, s) = self.snapshot();
-        let (list, hung) = adapter_infos(&self.config_dir(), &self.service.settings(), &self.service.adapters_in_use());
+        let (list, hung) =
+            adapter_infos(&self.config_dir(), &self.service.settings(), Some(&self.service.adapters_in_use()));
         let change = firmware_change(&s.adapter.adapters, &list);
         warn_invalid_firmware(&change.invalid);
         let le_audio = le_audio_now(self.service.le_audio_supported(), &list);
@@ -6796,7 +6800,7 @@ mod tests {
     fn list_adapter_infos() {
         let dir = std::env::temp_dir().join(format!("bluecaster-adapter-infos-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (list, hung) = adapter_infos(&dir, &CoreSettings::default(), &[]);
+        let (list, hung) = adapter_infos(&dir, &CoreSettings::default(), None);
         println!("hung adapter: {hung}");
         for a in list {
             println!(
@@ -6804,6 +6808,40 @@ mod tests {
                 a.instance_id, a.vid, a.pid, a.driver, a.driver_service, a.address, a.bt_version, a.windows_name
             );
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The [Adapter] blocks and the [Environment] section of Copy
+    /// Diagnostics for this PC's adapters, read-only: no adapter is opened,
+    /// the settings folder is a new temporary one, masked as reports are.
+    /// `cargo test -p bluecaster-core-exe this_pcs_diagnostics -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads this PC's adapters, driver store and environment"]
+    fn this_pcs_diagnostics() {
+        let dir = std::env::temp_dir().join(format!("bluecaster-diagnostics-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let packages = bt_host::driver_package::this_pc_within(std::time::Duration::from_secs(60));
+        let (list, _) = adapter_infos(&dir, &CoreSettings::default(), None);
+        let adapters = bluecaster_core::adapter::adapters(false, true);
+        let in_use = list.iter().find(|a| a.driver == DriverKind::Winusb).map(|a| a.instance_id.clone());
+        let env = bluecaster_core::environment::gather(&bluecaster_core::environment::Context {
+            in_use,
+            filter: true,
+            service: false,
+        });
+        let mut out = String::from("[Adapter]\n");
+        for a in &adapters {
+            let id = a.device.instance_id.as_str();
+            let info = list.iter().find(|i| i.instance_id.eq_ignore_ascii_case(id));
+            let radio = env.radios.usb.iter().find(|r| r.instance_id.eq_ignore_ascii_case(id));
+            out.push_str(&format!("  {}\n", bluecaster_core::diag::adapter_block(a, packages.as_deref(), info, radio)));
+        }
+        out.push_str(&env.section());
+        let mut m = bluecaster_core::diag::Masker::new();
+        if let Some(n) = win_sys::computer::computer_name() {
+            m.know_computer(&n);
+        }
+        println!("{}", m.mask(&out));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
