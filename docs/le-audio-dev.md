@@ -947,7 +947,10 @@ A case runs `bluecaster-core.exe --cli --hci-tcp 127.0.0.1:<port> --le-audio
   preset with Conversational (`le_stream::manual_game_duplex`, the same as
   the CLI's `--le-preset` with `--le-game-mic`). If a sink lacks Game or
   refuses the combination, the usual configuration follows. Emulator case:
-  `mic-manual-game` (CLI).
+  `mic-manual-game` (CLI). The profile switch `le_call_game` applies
+  whenever the profile's two presets are used
+  (`le_stream::profile_game_duplex`). LC3 LL keeps the duplex sinks that
+  this switch requests (`game_duplex_open`).
 - **Game context next to the microphone without low latency** (issue #799):
   single-device Qualcomm headsets play only the left channel when the
   2-channel sink ASE has the Conversational context. With low latency off

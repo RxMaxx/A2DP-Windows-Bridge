@@ -553,6 +553,17 @@ pub fn manual_game_duplex(sink: &str, mic: &str) -> Option<le_audio::plan::Duple
     })
 }
 
+/// The headphones' own "Game audio with the microphone": their profile's
+/// two presets as [`manual_game_duplex`]. Used whenever the profile has
+/// them, as its presets are: behind a developer feature's switch, the
+/// presets were used and this switch was not (PR #809).
+fn profile_game_duplex(le: &LeRequest) -> Option<le_audio::plan::DuplexSinks> {
+    if !le.call_game {
+        return None;
+    }
+    manual_game_duplex(le.preferred_call_preset.as_ref()?, le.preferred_mic_preset.as_ref()?)
+}
+
 pub(crate) fn stream_request(le: &LeRequest) -> (LeStreamRequest, bool) {
     let mut request = LeStreamRequest::default();
     if let Some(p) = &le.preset {
@@ -739,12 +750,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         let (mut call_request, _) =
             stream_request(&LeRequest { preferred_preset: le.preferred_call_preset.clone(), ..le.clone() });
         call_request.conversational = true;
-        if req.developer_codecs
-            && le.call_game
-            && let (Some(sink), Some(mic)) = (&le.preferred_call_preset, &le.preferred_mic_preset)
-        {
-            call_request.duplex_sinks = manual_game_duplex(sink, mic);
-        }
+        call_request.duplex_sinks = profile_game_duplex(le);
         // The headphones' own presets (their profile) win over the ones every
         // device takes (the LC3 cards' Developer tab)
         apply_debug(
@@ -2746,6 +2752,23 @@ mod tests {
             le_stats_line(&s),
             "LE Audio: 500 SDU sets sent (1000 SDUs), 490 encoded, 10 silence, 1 underruns, 2 dropped, 0 send errors"
         );
+    }
+
+    #[test]
+    fn profile_game_duplex_needs_the_switch_and_both_presets() {
+        let le = LeRequest {
+            preferred_call_preset: Some("48_5_1".into()),
+            preferred_mic_preset: Some("32_1_1".into()),
+            call_game: true,
+            ..LeRequest::default()
+        };
+        let duplex = profile_game_duplex(&le).unwrap();
+        assert_eq!(duplex.presets, ["48_5_1"]);
+        assert_eq!(duplex.contexts, le_audio::defs::CONTEXT_GAME);
+        assert_eq!((duplex.source_rate, duplex.source_preset.as_deref()), (32000, Some("32_1_1")));
+        assert_eq!(profile_game_duplex(&LeRequest { call_game: false, ..le.clone() }), None);
+        assert_eq!(profile_game_duplex(&LeRequest { preferred_call_preset: None, ..le.clone() }), None);
+        assert_eq!(profile_game_duplex(&LeRequest { preferred_mic_preset: None, ..le }), None);
     }
 
     #[test]
