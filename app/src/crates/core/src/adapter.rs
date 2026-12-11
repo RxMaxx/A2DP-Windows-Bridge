@@ -1008,6 +1008,8 @@ mod tests {
             driver_kind: DriverKind::WinUsb,
             problem_code: None,
             probe,
+            status: Default::default(),
+            functions: Vec::new(),
         }
     }
 

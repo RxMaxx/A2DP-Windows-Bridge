@@ -8,6 +8,8 @@
 //! bluecaster-driver restore <instance-id> [--previous <json> | --previous @<file>] [--keys <file>] [--out <file>]
 //! bluecaster-driver restore --records <dir> [--unrecorded] [--out <file>]
 //! bluecaster-driver unrecorded --records <dir> [--out <file>]
+//! bluecaster-driver repair <instance-id> --action enable|restart [--out <file>]
+//! bluecaster-driver move <instance-id> --function <instance-id> [--out <file>]
 //! bluecaster-driver windows-keys <radio-address> [--out <file>]
 //! bluecaster-driver remove-cable <setup> [--hifi] [--out <file>]
 //! ```
@@ -57,6 +59,16 @@
 //! prompt (exit code 4 when there is none), for the uninstaller to offer it
 //! (issue #86).
 //!
+//! `repair` brings up an adapter that does not run without a restart of
+//! Windows (win-sys::driver::repair): `enable` enables a disabled one,
+//! `restart` restarts it, has Windows retry its installation and resets
+//! its USB port, each once, until it runs; the driver stays as it is. Exit
+//! code 5 when it still does not run. `move` gives WinUSB to a composite
+//! adapter whose function (`--function`, one of its `MI_xx` children) has
+//! it instead: the function goes back to Windows' driver, then the adapter
+//! is assigned as by `assign`, whose result (`assign`) the caller keeps as
+//! its record (issue #674). Both need administrator rights.
+//!
 //! `remove-cable` runs VB-Audio's own setup of VB-CABLE (or, with `--hifi`,
 //! of the Hi-Fi Cable) to remove it, without a window, then has Windows scan
 //! for hardware changes, which takes the removed output out of Windows'
@@ -82,6 +94,7 @@ use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use win_sys::device_health::{DevNodeStatus, RepairGoal, RepairStep, UsbFunction};
 use win_sys::driver::{self, DriverError, DriverInfo, DriverRecord, DriverState};
 use win_sys::usb_adapters::{self, UsbDevice};
 
@@ -109,6 +122,8 @@ const USAGE: &str = "usage:
   bluecaster-driver restore <instance-id> [--previous <json> | --previous @<file>] [--keys <file>] [--out <file>]
   bluecaster-driver restore --records <dir> [--unrecorded] [--out <file>]
   bluecaster-driver unrecorded --records <dir> [--out <file>]
+  bluecaster-driver repair <instance-id> --action enable|restart [--out <file>]
+  bluecaster-driver move <instance-id> --function <instance-id> [--out <file>]
   bluecaster-driver windows-keys <radio-address> [--out <file>]
   bluecaster-driver remove-cable <setup> [--hifi] [--out <file>]
 every command: [--log <file>] [--verbose]";
@@ -121,6 +136,8 @@ enum Command {
     Restore { instance_id: String, previous: Option<String>, keys: Option<PathBuf> },
     RestoreRecords { dir: PathBuf, unrecorded: bool },
     Unrecorded { dir: PathBuf },
+    Repair { instance_id: String, goal: RepairGoal },
+    Move { instance_id: String, function: String },
     WindowsKeys { radio: [u8; 6] },
     RemoveCable { setup: PathBuf, hifi: bool },
 }
@@ -222,6 +239,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut previous = None;
     let mut records = None;
     let mut keys = None;
+    let mut action = None;
+    let mut function = None;
     let mut all = false;
     let mut unrecorded = false;
     let mut hifi = false;
@@ -232,6 +251,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--previous" => previous = Some(it.next().ok_or("--previous needs a value")?.clone()),
             "--records" => records = Some(PathBuf::from(it.next().ok_or("--records needs a folder")?)),
             "--keys" => keys = Some(PathBuf::from(it.next().ok_or("--keys needs a file")?)),
+            "--action" => action = Some(it.next().ok_or("--action needs enable or restart")?.clone()),
+            "--function" => function = Some(it.next().ok_or("--function needs an instance ID")?.clone()),
             "--all" => all = true,
             "--unrecorded" => unrecorded = true,
             "--hifi" => hifi = true,
@@ -252,6 +273,15 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         }
         "unrecorded" => Command::Unrecorded { dir: records.take().ok_or("unrecorded needs --records <dir>")? },
         "restore" => Command::Restore { instance_id: instance_id()?, previous: previous.take(), keys: keys.take() },
+        "repair" => {
+            let instance_id = instance_id()?;
+            let a = action.take().ok_or("repair needs --action enable|restart")?;
+            Command::Repair { instance_id, goal: RepairGoal::parse(&a).ok_or(format!("unknown action {a}"))? }
+        }
+        "move" => {
+            let instance_id = instance_id()?;
+            Command::Move { instance_id, function: function.take().ok_or("move needs --function <instance-id>")? }
+        }
         "windows-keys" => {
             let a = positional.next().ok_or("windows-keys needs the radio's address")?;
             Command::WindowsKeys { radio: parse_address(&a).ok_or(format!("bad address {a}"))? }
@@ -280,6 +310,12 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     if hifi {
         return Err("--hifi is for remove-cable only".into());
     }
+    if action.is_some() {
+        return Err("--action is for repair only".into());
+    }
+    if function.is_some() {
+        return Err("--function is for move only".into());
+    }
     Ok(Args { command, out })
 }
 
@@ -294,6 +330,8 @@ fn run(command: &Command) -> (u8, Value) {
         Command::Restore { instance_id, previous, keys } => restore(instance_id, previous.as_deref(), keys.as_deref()),
         Command::RestoreRecords { dir, unrecorded } => restore_records(dir, *unrecorded),
         Command::Unrecorded { dir } => list_unrecorded(dir),
+        Command::Repair { instance_id, goal } => repair(instance_id, *goal),
+        Command::Move { instance_id, function } => move_to_device(instance_id, function),
         Command::WindowsKeys { radio } => windows_keys(radio),
         Command::RemoveCable { setup, hifi } => remove_cable(setup, *hifi),
     }
@@ -501,25 +539,73 @@ fn list(all: bool) -> (u8, Value) {
 
 fn assign(instance_id: &str) -> (u8, Value) {
     match driver::assign_winusb(instance_id) {
+        Ok(outcome) => assign_result(instance_id, &outcome),
+        Err(e) => driver_error("assign", &e),
+    }
+}
+
+/// An assignment's result: what the core keeps as the adapter's record
+fn assign_result(instance_id: &str, outcome: &driver::AssignOutcome) -> (u8, Value) {
+    let on_winusb = outcome.state.kind == driver::DriverKind::WinUsb;
+    let code = if on_winusb { exit::OK } else { exit::UNVERIFIED };
+    (
+        code,
+        json!({
+            "ok": on_winusb,
+            "command": "assign",
+            "instance_id": instance_id,
+            "previous": RecordJson::from(&outcome.previous),
+            "already_winusb": outcome.already_winusb,
+            "class_changed": outcome.class_changed,
+            "reboot_required": outcome.reboot_required,
+            "timed_out": outcome.timed_out,
+            "repair_steps": outcome.repair_steps.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            "state": StateJson::from(&outcome.state),
+            "disconnected": outcome.disconnected,
+        }),
+    )
+}
+
+/// `repair`: exit code 0 when the adapter runs afterwards, 5 when not
+fn repair(instance_id: &str, goal: RepairGoal) -> (u8, Value) {
+    match driver::repair(instance_id, goal) {
         Ok(outcome) => {
-            let on_winusb = outcome.state.kind == driver::DriverKind::WinUsb;
-            let code = if on_winusb { exit::OK } else { exit::UNVERIFIED };
+            let works = outcome.state.status.working();
             (
-                code,
+                if works { exit::OK } else { exit::UNVERIFIED },
                 json!({
-                    "ok": on_winusb,
-                    "command": "assign",
+                    "ok": works,
+                    "command": "repair",
                     "instance_id": instance_id,
-                    "previous": RecordJson::from(&outcome.previous),
-                    "already_winusb": outcome.already_winusb,
-                    "class_changed": outcome.class_changed,
-                    "reboot_required": outcome.reboot_required,
+                    "action": format!("{goal:?}").to_ascii_lowercase(),
+                    "steps": outcome.ladder.tried.iter().map(|(s, ran)| json!({ "step": s.as_str(), "ran": ran })).collect::<Vec<_>>(),
+                    "fixed_by": outcome.ladder.fixed_by.map(RepairStep::as_str),
                     "state": StateJson::from(&outcome.state),
-                    "disconnected": outcome.disconnected,
                 }),
             )
         }
-        Err(e) => driver_error("assign", &e),
+        Err(e) => driver_error("repair", &e),
+    }
+}
+
+/// `move`: the assignment's result as `assign`, and whether the function
+/// went back to Windows' driver
+fn move_to_device(instance_id: &str, function: &str) -> (u8, Value) {
+    match driver::move_to_device(instance_id, function) {
+        Ok(outcome) => {
+            let (code, assign) = assign_result(instance_id, &outcome.assign);
+            (
+                code,
+                json!({
+                    "ok": code == exit::OK,
+                    "command": "move",
+                    "instance_id": instance_id,
+                    "function_restored": outcome.function_restored,
+                    "assign": assign,
+                }),
+            )
+        }
+        Err(e) => driver_error("move", &e),
     }
 }
 
@@ -685,13 +771,26 @@ fn without_keys(result: &Value) -> Value {
         }
     }
     // The adapter's instance ID ends in its USB serial number, often its
-    // Bluetooth address
-    for pointer in ["/instance_id", "/state/instance_id"] {
-        if let Some(id) = shown.pointer_mut(pointer).filter(|id| id.is_string()) {
-            *id = Value::from("<adapter>");
-        }
-    }
+    // Bluetooth address: every one, at any depth (a move's assign result,
+    // a composite adapter's functions)
+    mask_instance_ids(&mut shown);
     shown
+}
+
+fn mask_instance_ids(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            for (k, item) in map.iter_mut() {
+                if k == "instance_id" && item.is_string() {
+                    *item = Value::from("<adapter>");
+                } else {
+                    mask_instance_ids(item);
+                }
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(mask_instance_ids),
+        _ => {}
+    }
 }
 
 /// What to do with one file of `restore --records`
@@ -883,19 +982,25 @@ fn driver_error(command: &str, e: &DriverError) -> (u8, Value) {
         DriverError::WinUsbModelNotFound { .. } => (exit::FAILED, "winusb_model_not_found"),
         DriverError::Win32 { .. } => (exit::FAILED, "win32"),
     };
-    let rollback = match e {
-        DriverError::WinUsbModelNotFound { rollback, .. } | DriverError::Win32 { rollback, .. } => {
-            Some(format!("{rollback:?}").to_ascii_lowercase())
-        }
-        _ => None,
-    };
     tracing::error!("{command}: {e}");
     let mut v = error_json(kind, &e.to_string());
     v["command"] = json!(command);
-    if let Some(r) = rollback {
-        v["error"]["rollback"] = json!(r);
-    }
+    add_error_details(&mut v, e.rollback(), e.step(), e.win32_code());
     (code, v)
+}
+
+/// For the core to tell the cause: whether the adapter is back on its
+/// driver, the step that failed and its error code
+fn add_error_details(v: &mut Value, rollback: Option<driver::Rollback>, step: Option<&str>, win32: Option<u32>) {
+    if let Some(r) = rollback {
+        v["error"]["rollback"] = json!(r.as_str());
+    }
+    if let Some(step) = step {
+        v["error"]["step"] = json!(step);
+    }
+    if let Some(code) = win32 {
+        v["error"]["win32"] = json!(code);
+    }
 }
 
 fn error_json(kind: &str, message: &str) -> Value {
@@ -979,6 +1084,7 @@ struct StateJson {
     problem_code: Option<u32>,
     interface_guids: Vec<String>,
     bluecaster_interface: bool,
+    status: StatusJson,
 }
 
 impl From<&DriverState> for StateJson {
@@ -991,6 +1097,58 @@ impl From<&DriverState> for StateJson {
             problem_code: s.problem_code,
             interface_guids: s.interface_guids.clone(),
             bluecaster_interface: s.has_bluecaster_interface(),
+            status: StatusJson::from(&s.status),
+        }
+    }
+}
+
+/// Device Manager's status of a device node
+#[derive(Serialize)]
+struct StatusJson {
+    started: bool,
+    driver_loaded: bool,
+    /// A driver change waits for a restart (of the device or Windows)
+    need_restart: bool,
+    disabled: bool,
+    problem_code: Option<u32>,
+    /// The NTSTATUS behind the problem
+    problem_status: Option<u32>,
+}
+
+impl From<&DevNodeStatus> for StatusJson {
+    fn from(s: &DevNodeStatus) -> Self {
+        StatusJson {
+            started: s.started,
+            driver_loaded: s.driver_loaded,
+            need_restart: s.need_restart,
+            disabled: s.disabled(),
+            problem_code: s.problem,
+            problem_status: s.problem_status,
+        }
+    }
+}
+
+/// A function of a composite adapter (an `MI_xx` child)
+#[derive(Serialize)]
+struct FunctionJson {
+    instance_id: String,
+    interface: Option<u8>,
+    /// From its compatible IDs, "E0/01/01"
+    class: Option<String>,
+    kind: &'static str,
+    service: String,
+    status: StatusJson,
+}
+
+impl From<&UsbFunction> for FunctionJson {
+    fn from(f: &UsbFunction) -> Self {
+        FunctionJson {
+            instance_id: f.instance_id.clone(),
+            interface: f.interface,
+            class: f.class.map(|c| c.to_string()),
+            kind: f.driver_kind.as_str(),
+            service: f.driver.service.clone(),
+            status: StatusJson::from(&f.status),
         }
     }
 }
@@ -1026,6 +1184,9 @@ struct AdapterJson {
     /// from the WinUSB probe
     bluetooth_interface: Option<&'static str>,
     looks_like_bluetooth: bool,
+    status: StatusJson,
+    /// A composite device's functions
+    functions: Vec<FunctionJson>,
 }
 
 impl From<&UsbDevice> for AdapterJson {
@@ -1053,6 +1214,8 @@ impl From<&UsbDevice> for AdapterJson {
             }),
             bluetooth_interface: d.winusb_bluetooth().map(|vendor| if vendor { "vendor" } else { "standard" }),
             looks_like_bluetooth: d.looks_like_bluetooth(),
+            status: StatusJson::from(&d.status),
+            functions: d.functions.iter().map(FunctionJson::from).collect(),
         }
     }
 }
@@ -1297,6 +1460,54 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!(record.service, "BTHUSB");
         assert!(parse_previous("@Z:\\missing\\file.json").is_err());
+    }
+
+    #[test]
+    fn repair_and_move_command_lines() {
+        assert_eq!(
+            args(&["repair", "X", "--action", "restart"]).unwrap().command,
+            Command::Repair { instance_id: "X".into(), goal: RepairGoal::Restart }
+        );
+        assert_eq!(
+            args(&["repair", "X", "--action", "enable", "--out", "o.json"]).unwrap().command,
+            Command::Repair { instance_id: "X".into(), goal: RepairGoal::Enable }
+        );
+        assert!(args(&["repair", "X"]).is_err());
+        assert!(args(&["repair", "X", "--action", "format"]).is_err());
+        assert!(args(&["repair", "--action", "restart"]).is_err());
+        assert!(args(&["assign", "X", "--action", "restart"]).is_err());
+        assert_eq!(
+            args(&["move", "P", "--function", "P&MI_00"]).unwrap().command,
+            Command::Move { instance_id: "P".into(), function: "P&MI_00".into() }
+        );
+        assert!(args(&["move", "P"]).is_err());
+        assert!(args(&["assign", "P", "--function", "F"]).is_err());
+    }
+
+    #[test]
+    fn no_instance_id_reaches_the_log_at_any_depth() {
+        let result = json!({
+            "instance_id": r"USB\VID_0E8D&PID_0616\E848B8C82000",
+            "assign": { "instance_id": "A", "state": { "instance_id": "B" } },
+            "adapters": [{ "instance_id": "C", "functions": [{ "instance_id": "D", "interface": 0 }] }],
+        });
+        let shown = without_keys(&result).to_string();
+        for id in ["E848B8C82000", "\"A\"", "\"B\"", "\"C\"", "\"D\""] {
+            assert!(!shown.contains(id), "{shown}");
+        }
+        assert_eq!(without_keys(&result)["adapters"][0]["functions"][0]["interface"], 0);
+    }
+
+    #[test]
+    fn errors_name_the_step_code_and_rollback() {
+        let mut v = error_json("win32", "DiInstallDevice failed");
+        add_error_details(&mut v, Some(driver::Rollback::NotNeeded), Some("DiInstallDevice"), Some(0xE000_0248));
+        assert_eq!(v["error"]["step"], "DiInstallDevice");
+        assert_eq!(v["error"]["win32"], 0xE000_0248_u32);
+        assert_eq!(v["error"]["rollback"], "not_needed");
+        let (_, v) = driver_error("assign", &DriverError::WinUsbInfMissing("x".into()));
+        assert!(v["error"].get("rollback").is_none() && v["error"].get("win32").is_none());
+        assert!(v["error"].get("step").is_none());
     }
 
     #[test]

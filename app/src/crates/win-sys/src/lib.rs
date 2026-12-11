@@ -16,6 +16,7 @@ pub mod com;
 pub mod computer;
 pub mod console;
 pub mod crash;
+pub mod device_health;
 pub mod dpapi;
 pub mod driver;
 pub mod elevation;

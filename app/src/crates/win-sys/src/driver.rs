@@ -54,14 +54,15 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_Query_And_Remove_SubTreeW,
-    CM_REENUMERATE_ASYNCHRONOUS, CM_REENUMERATE_FLAGS, CM_REENUMERATE_SYNCHRONOUS, CM_REMOVE_NO_RESTART,
-    CM_REMOVE_UI_NOT_OK, CM_Reenumerate_DevNode, CM_Set_DevNode_PropertyW, CMP_WaitNoPendingInstallEvents, CR_SUCCESS,
-    DI_ENUMSINGLEINF, DI_FLAGSEX_ALLOWEXCLUDEDDRVS, DI_NEEDREBOOT, DI_NEEDRESTART, DICS_FLAG_GLOBAL, DICS_PROPCHANGE,
-    DIF_PROPERTYCHANGE, DIIDFLAG_NOFINISHINSTALLUI, DIREG_DEV, DiInstallDevice, DiUninstallDevice, PNP_VETO_TYPE,
-    SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W, SP_DRVINFO_DETAIL_DATA_W,
-    SP_PROPCHANGE_PARAMS, SPDIT_CLASSDRIVER, SPDRP_CLASSGUID, SetupDiBuildDriverInfoList, SetupDiCallClassInstaller,
-    SetupDiCreateDevRegKeyW, SetupDiDestroyDriverInfoList, SetupDiEnumDriverInfoW, SetupDiGetDeviceInstallParamsW,
-    SetupDiGetDriverInfoDetailW, SetupDiOpenDevRegKey, SetupDiSetClassInstallParamsW, SetupDiSetDeviceInstallParamsW,
+    CM_REENUMERATE_ASYNCHRONOUS, CM_REENUMERATE_FLAGS, CM_REENUMERATE_RETRY_INSTALLATION, CM_REENUMERATE_SYNCHRONOUS,
+    CM_REMOVE_NO_RESTART, CM_REMOVE_UI_NOT_OK, CM_Reenumerate_DevNode, CM_Set_DevNode_PropertyW,
+    CMP_WaitNoPendingInstallEvents, CR_SUCCESS, DI_ENUMSINGLEINF, DI_FLAGSEX_ALLOWEXCLUDEDDRVS, DI_NEEDREBOOT,
+    DI_NEEDRESTART, DICS_ENABLE, DICS_FLAG_GLOBAL, DICS_PROPCHANGE, DIF_PROPERTYCHANGE, DIIDFLAG_NOFINISHINSTALLUI,
+    DIREG_DEV, DiInstallDevice, DiUninstallDevice, PNP_VETO_TYPE, SETUP_DI_STATE_CHANGE, SP_CLASSINSTALL_HEADER,
+    SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W, SP_DRVINFO_DETAIL_DATA_W, SP_PROPCHANGE_PARAMS,
+    SPDIT_CLASSDRIVER, SPDRP_CLASSGUID, SetupDiBuildDriverInfoList, SetupDiCallClassInstaller, SetupDiCreateDevRegKeyW,
+    SetupDiDestroyDriverInfoList, SetupDiEnumDriverInfoW, SetupDiGetDeviceInstallParamsW, SetupDiGetDriverInfoDetailW,
+    SetupDiOpenDevRegKey, SetupDiSetClassInstallParamsW, SetupDiSetDeviceInstallParamsW,
     SetupDiSetDeviceRegistryPropertyW, SetupDiSetSelectedDriverW,
 };
 use windows::Win32::Devices::Properties::{
@@ -81,8 +82,9 @@ use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows::core::{BOOL, GUID, HSTRING, PCWSTR};
 
 use crate::autostart::RegKey;
+use crate::device_health::{DevNodeStatus, LadderOutcome, RepairGoal, RepairStep, run_ladder};
 use crate::elevation::is_elevated;
-use crate::usb_adapters::{DevInfoSet, OwnedHandle, format_guid, parse_multi_sz, problem_code};
+use crate::usb_adapters::{DevInfoSet, OwnedHandle, format_guid, parse_multi_sz};
 
 /// The device interface GUID BlueCaster registers for adapters it puts on
 /// WinUSB (`DeviceInterfaceGUIDs`), so its own adapters can be told apart
@@ -177,6 +179,8 @@ pub struct DriverState {
     pub problem_code: Option<u32>,
     /// `DeviceInterfaceGUIDs` in its Device Parameters
     pub interface_guids: Vec<String>,
+    /// Device Manager's status (default while not present)
+    pub status: DevNodeStatus,
 }
 
 impl DriverState {
@@ -278,6 +282,42 @@ impl DriverError {
     fn win32(step: &'static str) -> impl FnOnce(windows::core::Error) -> DriverError {
         move |source| DriverError::Win32 { step, source, rollback: Rollback::NotNeeded }
     }
+
+    /// The step that failed (a Win32 failure only)
+    pub fn step(&self) -> Option<&'static str> {
+        match self {
+            DriverError::Win32 { step, .. } => Some(step),
+            _ => None,
+        }
+    }
+
+    /// The Win32 or SetupAPI error code of a Win32 failure
+    pub fn win32_code(&self) -> Option<u32> {
+        match self {
+            DriverError::Win32 { source, .. } => Some(crate::usb_adapters::win32_code(source)),
+            _ => None,
+        }
+    }
+
+    /// Whether the failed assignment was undone (the failures after a
+    /// change only)
+    pub fn rollback(&self) -> Option<Rollback> {
+        match self {
+            DriverError::WinUsbModelNotFound { rollback, .. } | DriverError::Win32 { rollback, .. } => Some(*rollback),
+            _ => None,
+        }
+    }
+}
+
+impl Rollback {
+    /// "not_needed", "restored", "failed": the helper's JSON
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Rollback::NotNeeded => "not_needed",
+            Rollback::Restored => "restored",
+            Rollback::Failed => "failed",
+        }
+    }
 }
 
 /// What `assign_winusb` did
@@ -295,6 +335,12 @@ pub struct AssignOutcome {
     /// The devices Windows had connected through the adapter, disconnected
     /// first
     pub disconnected: Vec<String>,
+    /// Windows did not finish the install within INSTALL_LIMIT (its old
+    /// driver never stopped)
+    pub timed_out: bool,
+    /// What was tried to bring WinUSB into effect without a restart of
+    /// Windows, in order (empty when it took effect at once)
+    pub repair_steps: Vec<RepairStep>,
 }
 
 /// How long installing WinUSB (with the restart of the device) may take.
@@ -326,14 +372,17 @@ pub struct RestoreOutcome {
 pub fn driver_state(instance_id: &str) -> Result<DriverState, DriverError> {
     let (set, data) = open(instance_id)?;
     let driver = set.driver_info(&data);
-    let present = locate(instance_id).is_some();
+    let devnode = locate(instance_id);
+    let present = devnode.is_some();
+    let status = devnode.map(DevNodeStatus::of).unwrap_or_default();
     let state = DriverState {
         instance_id: instance_id.to_string(),
         present,
         kind: DriverKind::classify(&driver.service, &driver.class_name),
-        problem_code: if present { problem_code(data.DevInst) } else { None },
+        problem_code: status.problem,
         interface_guids: read_interface_guids(&set, &data),
         driver,
+        status,
     };
     tracing::debug!(
         "driver: state of {instance_id}: present {}, {:?}, service {:?}, {} {} ({}), class {} {}, problem {:?}, interface GUIDs {:?}",
@@ -377,6 +426,8 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
             reboot_required: false,
             state: driver_state(instance_id)?,
             disconnected: Vec::new(),
+            timed_out: false,
+            repair_steps: Vec::new(),
         });
     }
     let inf = inf_path("winusb.inf").map_err(DriverError::WinUsbInfMissing)?;
@@ -424,6 +475,7 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
     std::thread::spawn(move || {
         let InstallJob(set, mut data) = job;
         let mut class_changed = false;
+        let mut restarted = false;
         let mut result = install(&set, &mut data, &inf, &mut class_changed);
         if let Ok(true) = result {
             // Windows could not stop the device to load WinUSB (issue #81:
@@ -431,11 +483,12 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
             // 50)" until the adapter is replugged or Windows restarts).
             // Restart it as Device Manager does; only what still needs a
             // restart after that is reported
+            restarted = true;
             result = Ok(restart_device(&set, &mut data));
         }
-        let _ = tx.send((result, class_changed, InstallJob(set, data)));
+        let _ = tx.send((result, class_changed, restarted, InstallJob(set, data)));
     });
-    let (result, class_changed, InstallJob(set, _)) = match rx.recv_timeout(INSTALL_LIMIT) {
+    let (result, class_changed, restarted, InstallJob(set, _)) = match rx.recv_timeout(INSTALL_LIMIT) {
         Ok(done) => done,
         Err(_) => {
             // WinUSB is on the device, but its old driver never stopped:
@@ -467,6 +520,8 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
                 reboot_required,
                 state,
                 disconnected,
+                timed_out: true,
+                repair_steps: vec![RepairStep::CyclePort],
             });
         }
     };
@@ -482,10 +537,16 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
     match result {
         Ok(mut reboot_required) => {
             drop(set); // the port reset removes the device
+            let mut repair_steps = if restarted { vec![RepairStep::Restart] } else { Vec::new() };
             if reboot_required {
-                // Windows could not restart the device, and a driver
-                // cannot refuse a port reset
-                reboot_required = replug(instance_id).filter(running_on_winusb).is_none();
+                // Windows could not restart the device: the hub looks for
+                // it again, then its port is reset, which a driver cannot
+                // refuse. Each once; what still needs Windows restarted
+                // after that is reported.
+                let ladder =
+                    bring_up(instance_id, &[RepairStep::Reenumerate, RepairStep::CyclePort], running_on_winusb);
+                repair_steps.extend(ladder.tried.iter().map(|t| t.0));
+                reboot_required = ladder.fixed_by.is_none();
                 if reboot_required {
                     radio_back_on();
                 }
@@ -498,7 +559,16 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
                 state.kind,
                 if reboot_required { ", restart needed" } else { "" }
             );
-            Ok(AssignOutcome { previous, already_winusb: false, class_changed, reboot_required, state, disconnected })
+            Ok(AssignOutcome {
+                previous,
+                already_winusb: false,
+                class_changed,
+                reboot_required,
+                state,
+                disconnected,
+                timed_out: false,
+                repair_steps,
+            })
         }
         Err(failure) => {
             drop(set); // release the device before putting it back
@@ -855,45 +925,210 @@ fn install_selected(
 /// Manager and devcon restart do) so that the driver just installed loads.
 /// Returns whether Windows still needs a restart for it.
 fn restart_device(set: &DevInfoSet, data: &mut SP_DEVINFO_DATA) -> bool {
-    tracing::debug!("driver: Windows asks for a restart; restarting the device (DIF_PROPERTYCHANGE)");
-    let params = SP_PROPCHANGE_PARAMS {
-        ClassInstallHeader: SP_CLASSINSTALL_HEADER {
-            cbSize: size_of::<SP_CLASSINSTALL_HEADER>() as u32,
-            InstallFunction: DIF_PROPERTYCHANGE,
-        },
-        StateChange: DICS_PROPCHANGE,
-        Scope: DICS_FLAG_GLOBAL,
-        HwProfile: 0,
-    };
-    // SAFETY: valid set and element; the header starts the parameters,
-    // which are passed with their full size.
-    let restarted = unsafe {
-        SetupDiSetClassInstallParamsW(
-            set.0,
-            Some(data),
-            Some(&params.ClassInstallHeader),
-            size_of::<SP_PROPCHANGE_PARAMS>() as u32,
-        )
-    }
-    .and_then(|()| {
-        // SAFETY: valid set and element with its class install parameters.
-        unsafe { SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set.0, Some(data)) }
-    });
-    if let Err(e) = restarted {
+    restart_device_ran(set, data).unwrap_or(true)
+}
+
+/// `restart_device`, None when Windows refused the restart
+fn restart_device_ran(set: &DevInfoSet, data: &mut SP_DEVINFO_DATA) -> Option<bool> {
+    tracing::debug!("driver: restarting the device (DIF_PROPERTYCHANGE)");
+    if let Err(e) = property_change(set, data, DICS_PROPCHANGE) {
         tracing::warn!("driver: restarting the device failed: {e}");
-        return true;
+        return None;
     }
     let mut install =
         SP_DEVINSTALL_PARAMS_W { cbSize: size_of::<SP_DEVINSTALL_PARAMS_W>() as u32, ..Default::default() };
     // SAFETY: valid set and element; out structure with its size set.
     if let Err(e) = unsafe { SetupDiGetDeviceInstallParamsW(set.0, Some(data), &mut install) } {
         tracing::warn!("driver: reading the install parameters failed: {e}");
-        return true;
+        return Some(true);
     }
     let still = (install.Flags & (DI_NEEDRESTART | DI_NEEDREBOOT)).0 != 0;
     tracing::debug!("driver: install flags after the restart 0x{:08X}", install.Flags.0);
     tracing::info!("driver: device restarted{}", if still { ", Windows still asks for a restart" } else { "" });
-    still
+    Some(still)
+}
+
+/// DIF_PROPERTYCHANGE with `change` for the whole device (all hardware
+/// profiles), as Device Manager does: DICS_PROPCHANGE restarts it,
+/// DICS_ENABLE enables it
+fn property_change(
+    set: &DevInfoSet,
+    data: &mut SP_DEVINFO_DATA,
+    change: SETUP_DI_STATE_CHANGE,
+) -> windows::core::Result<()> {
+    let params = SP_PROPCHANGE_PARAMS {
+        ClassInstallHeader: SP_CLASSINSTALL_HEADER {
+            cbSize: size_of::<SP_CLASSINSTALL_HEADER>() as u32,
+            InstallFunction: DIF_PROPERTYCHANGE,
+        },
+        StateChange: change,
+        Scope: DICS_FLAG_GLOBAL,
+        HwProfile: 0,
+    };
+    // SAFETY: valid set and element; the header starts the parameters,
+    // which are passed with their full size.
+    unsafe {
+        SetupDiSetClassInstallParamsW(
+            set.0,
+            Some(data),
+            Some(&params.ClassInstallHeader),
+            size_of::<SP_PROPCHANGE_PARAMS>() as u32,
+        )
+    }?;
+    // SAFETY: valid set and element with its class install parameters.
+    unsafe { SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set.0, Some(data)) }
+}
+
+/// How long a repair step waits for the device to run before the next
+const SETTLE_WAIT: Duration = Duration::from_secs(5);
+
+/// What `repair` did
+#[derive(Debug, Clone)]
+pub struct RepairOutcome {
+    /// The steps run and the one that helped
+    pub ladder: LadderOutcome,
+    /// The device afterwards
+    pub state: DriverState,
+}
+
+/// Brings up a device that does not run (or whose new driver is not in
+/// effect yet) without a restart of Windows: the steps of `goal` in order,
+/// each once, until it runs (see `device_health::RepairGoal`). None of the
+/// steps changes the driver, so a repair that does not help leaves the
+/// device as it was. Needs administrator rights; changes a real device, so
+/// it is never called from tests.
+pub fn repair(instance_id: &str, goal: RepairGoal) -> Result<RepairOutcome, DriverError> {
+    if !is_elevated() {
+        return Err(DriverError::NotElevated);
+    }
+    require_usb(instance_id)?;
+    if locate(instance_id).is_none() {
+        return Err(DriverError::DeviceNotFound(instance_id.to_string()));
+    }
+    let before = driver_state(instance_id)?;
+    tracing::info!(
+        "driver: repair ({goal:?}) of a device on {} ({:?}), problem {:?}, restart pending {}",
+        before.driver.service,
+        before.kind,
+        before.status.problem,
+        before.status.need_restart
+    );
+    let ladder = if before.status.working() {
+        tracing::info!("driver: the device runs already; nothing to repair");
+        LadderOutcome::default()
+    } else {
+        bring_up(instance_id, goal.steps(), |s| s.status.working())
+    };
+    Ok(RepairOutcome { ladder, state: driver_state(instance_id)? })
+}
+
+/// What `move_to_device` did
+#[derive(Debug, Clone)]
+pub struct MoveOutcome {
+    /// The function is back on the driver Windows picks for it (false:
+    /// Windows put WinUSB on it again, from a driver package of its own)
+    pub function_restored: bool,
+    /// Assigning WinUSB to the device itself
+    pub assign: AssignOutcome,
+}
+
+/// WinUSB on one function of a composite device (`function_id`, a child of
+/// `instance_id`) moved to the device itself, which BlueCaster opens (issue
+/// #674): the function goes back to the driver Windows picks, then the
+/// device gets WinUSB as by `assign_winusb` (with its rollback). A failure
+/// in the second step leaves the function on Windows' driver, as Windows
+/// set the adapter up. Needs administrator rights; never called from tests.
+pub fn move_to_device(instance_id: &str, function_id: &str) -> Result<MoveOutcome, DriverError> {
+    if !is_elevated() {
+        return Err(DriverError::NotElevated);
+    }
+    require_usb(instance_id)?;
+    require_usb(function_id)?;
+    let device = locate(instance_id).ok_or_else(|| DriverError::DeviceNotFound(instance_id.to_string()))?;
+    let function = locate(function_id).ok_or_else(|| DriverError::DeviceNotFound(function_id.to_string()))?;
+    // Only a function of this very device
+    if parent_of(function) != Some(device) {
+        tracing::warn!("driver: the function to move is not one of the device's");
+        return Err(DriverError::DeviceNotFound(function_id.to_string()));
+    }
+    let now = driver_state(function_id)?;
+    let function_restored = if now.kind == DriverKind::WinUsb {
+        tracing::info!("driver: giving the function on WinUSB back to Windows before the device gets WinUSB");
+        let back = restore(function_id, None)?;
+        let restored = back.state.as_ref().is_some_and(|s| s.kind != DriverKind::WinUsb);
+        tracing::info!(
+            "driver: the function is now on {:?}",
+            back.state.as_ref().map(|s| s.driver.service.as_str()).unwrap_or("-")
+        );
+        restored
+    } else {
+        true
+    };
+    let assign = assign_winusb(instance_id)?;
+    Ok(MoveOutcome { function_restored, assign })
+}
+
+/// Runs the repair `steps` on a present device until `fixed` says the
+/// state is right (device_health::run_ladder: each step once)
+fn bring_up(instance_id: &str, steps: &[RepairStep], fixed: fn(&DriverState) -> bool) -> LadderOutcome {
+    let outcome = run_ladder(
+        steps,
+        |step| run_step(instance_id, step, fixed),
+        || driver_state(instance_id).is_ok_and(|s| fixed(&s)),
+    );
+    tracing::info!(
+        "driver: repair steps [{}], fixed by {:?}",
+        outcome
+            .tried
+            .iter()
+            .map(|(s, ran)| format!("{}{}", s.as_str(), if *ran { "" } else { " (refused)" }))
+            .collect::<Vec<_>>()
+            .join(", "),
+        outcome.fixed_by.map(RepairStep::as_str)
+    );
+    outcome
+}
+
+/// One repair step; false when Windows refused it. Waits up to SETTLE_WAIT
+/// for the device to come up after it.
+fn run_step(instance_id: &str, step: RepairStep, fixed: fn(&DriverState) -> bool) -> bool {
+    let started = Instant::now();
+    let ran = match step {
+        RepairStep::Enable => open(instance_id).is_ok_and(|(set, mut data)| {
+            property_change(&set, &mut data, DICS_ENABLE)
+                .inspect_err(|e| tracing::warn!("driver: enabling the device failed: {e}"))
+                .is_ok()
+        }),
+        RepairStep::Restart => {
+            open(instance_id).ok().and_then(|(set, mut data)| restart_device_ran(&set, &mut data)).is_some()
+        }
+        // Retry the installation of the device's subtree: completes an
+        // install that waits for a restart where Windows can
+        RepairStep::Reenumerate => locate(instance_id)
+            .is_some_and(|d| reenumerate_with(d, CM_REENUMERATE_ASYNCHRONOUS | CM_REENUMERATE_RETRY_INSTALLATION)),
+        // Waits for the device itself
+        RepairStep::CyclePort => replug(instance_id).is_some(),
+    };
+    if ran && step != RepairStep::CyclePort {
+        let wait = Instant::now();
+        while wait.elapsed() < SETTLE_WAIT && !driver_state(instance_id).is_ok_and(|s| fixed(&s)) {
+            std::thread::sleep(RESTORE_POLL);
+        }
+    }
+    tracing::info!(
+        "driver: repair step {} {} after {} ms",
+        step.as_str(),
+        if ran { "done" } else { "refused" },
+        started.elapsed().as_millis()
+    );
+    ran
+}
+
+/// The parent device node (a USB device's hub, a function's device)
+fn parent_of(devinst: u32) -> Option<u32> {
+    let mut parent = 0u32;
+    // SAFETY: valid devinst and out pointer.
+    (unsafe { CM_Get_Parent(&mut parent, devinst, 0) } == CR_SUCCESS).then_some(parent)
 }
 
 fn is_winusb_model(section: &str, _description: &str) -> bool {
@@ -1407,7 +1642,7 @@ fn hub_interface(devinst: u32) -> Option<Vec<u16>> {
 
 /// Present on WinUSB and working: the switch is done
 fn running_on_winusb(state: &DriverState) -> bool {
-    state.present && state.kind == DriverKind::WinUsb && state.problem_code.is_none()
+    state.present && state.kind == DriverKind::WinUsb && state.problem_code.is_none() && !state.status.need_restart
 }
 
 /// The devinst of a present device
@@ -1547,6 +1782,30 @@ mod tests {
         assert!(is_recorded_model(&old, "Composite.Dev", "USB Composite Device"));
         assert!(!is_recorded_model(&old, "Composite.Dev", "USB Generic Parent"));
         assert!(!is_recorded_model(&DriverRecord::default(), "Composite.Dev", ""));
+    }
+
+    #[test]
+    fn errors_tell_their_step_code_and_rollback() {
+        let e = DriverError::Win32 {
+            step: "DiInstallDevice",
+            source: windows::core::Error::from_hresult(windows::core::HRESULT(0x8007_0005_u32 as i32)),
+            rollback: Rollback::Restored,
+        };
+        assert_eq!(
+            (e.step(), e.win32_code(), e.rollback()),
+            (Some("DiInstallDevice"), Some(5), Some(Rollback::Restored))
+        );
+        // A SetupAPI error keeps its own value
+        let e = DriverError::Win32 {
+            step: "DiInstallDevice",
+            source: windows::core::Error::from_hresult(windows::core::HRESULT(0xE000_0248_u32 as i32)),
+            rollback: Rollback::NotNeeded,
+        };
+        assert_eq!(e.win32_code(), Some(0xE000_0248));
+        let e = DriverError::WinUsbModelNotFound { class: "{X}".into(), rollback: Rollback::Failed };
+        assert_eq!((e.step(), e.win32_code(), e.rollback()), (None, None, Some(Rollback::Failed)));
+        assert_eq!(DriverError::NotElevated.rollback(), None);
+        assert_eq!(Rollback::NotNeeded.as_str(), "not_needed");
     }
 
     #[test]
