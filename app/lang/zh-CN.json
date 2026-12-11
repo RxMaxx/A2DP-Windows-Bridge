@@ -500,6 +500,7 @@
   "ui.dev.feature_services": "显示服务",
   "ui.dev.feature_chip_tools": "芯片工具",
   "ui.dev.feature_tray_battery": "在托盘图标上显示电池电量",
+  "ui.dev.feature_realtek_package_patch": "对 RTL8761B 以外的 Realtek 芯片使用适配器驱动程序中的固件",
   "ui.dev.vendors_intro": "耳机厂商的专有协议。更改在下次开始串流时生效。",
   "ui.dev.vendor_mode": "厂商协议",
   "ui.dev.vendor_mode.auto": "自动",

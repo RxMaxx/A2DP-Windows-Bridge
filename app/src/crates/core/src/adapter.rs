@@ -508,8 +508,11 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
             config.realtek_firmware_file = own.or_else(|| realtek_driver_firmware(fw));
             // Another chip of BTstack's table: the patch of the adapter's
             // own driver package, by its content, only when the firmware
-            // folder has no usable file (a working folder setup stays)
+            // folder has no usable file (a working folder setup stays).
+            // Proven on the RTL8761B only: the others in developer mode
+            // (Developer > Features), else the folder or the download offer
             if config.realtek_firmware_file.is_none()
+                && settings.realtek_package_patch(fw)
                 && chips::firmware_file_state(&crate::paths::firmware_dir(config_dir).join(format!("{fw}.bin")))
                     != chips::FileState::Ok
                 && let Some(a) = detected.iter().find(|a| a.realtek_pid == Some(pid) && !a.device.in_use())

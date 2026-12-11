@@ -1283,7 +1283,7 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
                 bluecaster_core::adapter::realtek_driver_firmware(fw).or_else(|| {
                     check
                         .as_ref()
-                        .is_some_and(|c| !c.present)
+                        .is_some_and(|c| !c.present && settings.realtek_package_patch(fw))
                         .then(|| bt_host::realtek_btnic::own_package_firmware_if_ready(fw, vid, pid))
                         .flatten()
                 })

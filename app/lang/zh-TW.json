@@ -500,6 +500,7 @@
   "ui.dev.feature_services": "顯示服務",
   "ui.dev.feature_chip_tools": "晶片工具",
   "ui.dev.feature_tray_battery": "在系統匣圖示上顯示電池電量",
+  "ui.dev.feature_realtek_package_patch": "對 RTL8761B 以外的 Realtek 晶片使用介面卡驅動程式中的韌體",
   "ui.dev.vendors_intro": "各廠商耳機專屬的協定。變更會在下次開始串流時生效。",
   "ui.dev.vendor_mode": "廠商協定",
   "ui.dev.vendor_mode.auto": "自動",

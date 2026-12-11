@@ -981,6 +981,15 @@ pub fn own_package_patch_by_content(packages: &[crate::driver_package::Package],
     found.into_iter().map(|(p, _)| p).max_by_key(modified)
 }
 
+/// Whether taking the adapter's own package patch by its content
+/// ([`own_package_patch_by_content`]) is proven for the chip of `fw_stem`
+/// ("rtl8761bu_fw", ".bin" or not): the RTL8761B only. The other chips of
+/// BTstack's table take it in developer mode only (bluecaster_core's
+/// Settings::realtek_package_patch).
+pub fn package_patch_proven(fw_stem: &str) -> bool {
+    stem_project(fw_stem.strip_suffix(".bin").unwrap_or(fw_stem)) == Some(RTL8761B_PROJECT)
+}
+
 /// [`own_package_patch_by_content`] for USB `vid`:`pid` with this PC's
 /// driver packages as far as read (never waits)
 pub fn own_package_firmware_if_ready(fw_stem: &str, vid: u16, pid: u16) -> Option<PathBuf> {

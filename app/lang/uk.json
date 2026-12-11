@@ -500,6 +500,7 @@
   "ui.dev.feature_services": "Показувати служби",
   "ui.dev.feature_chip_tools": "Інструменти для мікросхеми",
   "ui.dev.feature_tray_battery": "Показувати рівень заряду на значку в області сповіщень",
+  "ui.dev.feature_realtek_package_patch": "Використовувати мікропрограму з драйвера адаптера для мікросхем Realtek, крім RTL8761B",
   "ui.dev.vendors_intro": "Протоколи навушників окремих виробників. Зміни набудуть чинності під час запуску наступного потоку.",
   "ui.dev.vendor_mode": "Протокол виробника",
   "ui.dev.vendor_mode.auto": "Авто",

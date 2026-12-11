@@ -762,6 +762,15 @@ impl Settings {
         self.debug_mode && self.dev_features.multi_output
     }
 
+    /// A Realtek chip of BTstack's table other than the RTL8761B may take
+    /// the patch of the adapter's own driver package without a config file
+    /// (Developer > Features); the RTL8761B always may
+    /// (bt_host::realtek_btnic::package_patch_proven)
+    pub fn realtek_package_patch(&self, fw_stem: &str) -> bool {
+        bt_host::realtek_btnic::package_patch_proven(fw_stem)
+            || (self.debug_mode && self.dev_features.realtek_package_patch)
+    }
+
     /// The experimental AFH blend modes run (else they run as Auto)
     pub fn afh_blend(&self) -> bool {
         self.debug_mode && self.dev_features.afh_blend
@@ -911,6 +920,21 @@ mod tests {
         assert!(!s.afh_blend() && !s.crossfeed() && !s.developer_codecs());
         // LE Audio is not one of them any more
         assert!(s.le_audio() && s.dual_mode());
+    }
+
+    #[test]
+    fn other_realtek_chips_take_their_package_patch_in_developer_mode_only() {
+        let mut s = Settings::default();
+        // The RTL8761B always may; the others not by default
+        assert!(s.realtek_package_patch("rtl8761bu_fw") && s.realtek_package_patch("rtl8761bu_fw.bin"));
+        assert!(!s.realtek_package_patch("rtl8852bu_fw") && !s.realtek_package_patch("rtl8821cu_fw.bin"));
+        // The switch alone, or developer mode alone, is not enough
+        s.dev_features.realtek_package_patch = true;
+        assert!(!s.realtek_package_patch("rtl8852bu_fw"));
+        s.debug_mode = true;
+        assert!(s.realtek_package_patch("rtl8852bu_fw"));
+        s.dev_features.realtek_package_patch = false;
+        assert!(!s.realtek_package_patch("rtl8852bu_fw") && s.realtek_package_patch("rtl8761bu_fw"));
     }
 
     #[test]

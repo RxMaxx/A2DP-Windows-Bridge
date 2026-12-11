@@ -500,6 +500,7 @@
   "ui.dev.feature_services": "サービスを表示",
   "ui.dev.feature_chip_tools": "チップツール",
   "ui.dev.feature_tray_battery": "トレイアイコンにバッテリー残量を表示",
+  "ui.dev.feature_realtek_package_patch": "RTL8761B 以外の Realtek チップにアダプターのドライバーのファームウェアを使用",
   "ui.dev.vendors_intro": "メーカー独自のイヤホン用プロトコルです。次にストリームを開始したときから反映されます。",
   "ui.dev.vendor_mode": "メーカー独自プロトコル",
   "ui.dev.vendor_mode.auto": "自動",

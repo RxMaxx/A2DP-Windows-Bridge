@@ -108,6 +108,13 @@ pub fn feature_groups() -> Vec<FeatureGroup> {
                     |s, v| s.dev_features.afh_blend = v,
                 ),
                 switch(
+                    "dev-feature-realtek-package-patch",
+                    "ui.dev.feature_realtek_package_patch",
+                    None,
+                    |s| s.dev_features.realtek_package_patch,
+                    |s, v| s.dev_features.realtek_package_patch = v,
+                ),
+                switch(
                     "dev-adapter-filter",
                     "ui.adapter.show_others",
                     Some("ui.adapter.show_others_hint"),
