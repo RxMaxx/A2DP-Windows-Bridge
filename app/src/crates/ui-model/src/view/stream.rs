@@ -796,15 +796,20 @@ pub fn error_copy_text(message: &Msg, code: Option<&str>) -> String {
 /// A firmware loader's errors whose fix is on the Adapter screen's
 /// firmware box: files to put in the firmware folder, a driver to install,
 /// a broken file to replace
-const FIRMWARE_ERRORS: [&str; 3] =
-    ["error.firmware_missing", "error.firmware_driver_missing", "error.firmware_invalid"];
+const FIRMWARE_ERRORS: [&str; 4] = [
+    "error.firmware_missing",
+    "error.firmware_driver_missing",
+    "error.firmware_not_in_driver",
+    "error.firmware_invalid",
+];
 
 /// Errors with a cause on the user's side (the device off or out of range,
 /// pairing, the adapter's setup, a choice the profile lacks): their fix is
 /// the answer, a bug report would only say "it does not connect"
-const USER_SIDE_ERRORS: [&str; 45] = [
+const USER_SIDE_ERRORS: [&str; 46] = [
     "error.firmware_missing",
     "error.firmware_driver_missing",
+    "error.firmware_not_in_driver",
     "error.firmware_invalid",
     "error.connect_no_answer",
     "error.connect_link_lost",

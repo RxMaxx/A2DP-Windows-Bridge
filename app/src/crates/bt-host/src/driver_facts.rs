@@ -180,6 +180,15 @@ pub fn availability(packages: &[Package], running_inf: &str) -> Availability {
     Availability { vendor_driver, vendor, versions }
 }
 
+/// Whether a vendor's Bluetooth driver package for this USB ID is
+/// installed, from the driver store as far as it was read (None until it
+/// was): the one answer behind "install the vendor's driver" in a firmware
+/// error and on the Adapters screen
+pub fn vendor_driver_installed(vid: u16, pid: u16) -> Option<bool> {
+    let index = crate::driver_package::this_pc_if_ready()?;
+    Some(availability(&index.packages(vid, pid), "").vendor_driver != VendorDriver::NotInstalled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

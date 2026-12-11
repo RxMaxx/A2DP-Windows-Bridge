@@ -1295,8 +1295,12 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: &[String]) ->
             let driver_fw = driver_path.as_ref().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
             let from_driver = driver_fw.is_some() && !settings.realtek_custom_firmware;
             // Another vendor's loader: whether its firmware is there now
+            // What to do while it is missing goes by the driver facts
+            // (driver_packages): install the vendor's driver, or a version
+            // of it that has the file
+            let driver_installed = driver_packages.as_ref().map(|p| p.vendor_driver != ipc::VendorDriver::NotInstalled);
             let firmware_source = bt_host::firmware_pick::preflight(vendor, vid, pid, &paths::firmware_dir(config_dir))
-                .map(|p| firmware_source(&p));
+                .map(|p| firmware_source(&p, vendor, driver_installed));
             // The driver's firmware and its version (issue #86): Realtek's
             // and the other vendors' as found now, else as their loader
             // last read it
@@ -1409,8 +1413,12 @@ fn firmware_change(old: &[AdapterInfo], new: &[AdapterInfo]) -> FirmwareChange {
 
 /// What the Adapters screen and the reports take of a firmware check before
 /// the start (bt_host::firmware_pick::preflight)
-fn firmware_source(p: &bt_host::firmware_pick::Preflight) -> ipc::FirmwareSource {
-    ipc::FirmwareSource {
+fn firmware_source(
+    p: &bt_host::firmware_pick::Preflight,
+    vendor: ChipVendor,
+    driver_installed: Option<bool>,
+) -> ipc::FirmwareSource {
+    let mut s = ipc::FirmwareSource {
         available: p.available,
         folder: p.folder,
         files: p.files.clone(),
@@ -1419,7 +1427,12 @@ fn firmware_source(p: &bt_host::firmware_pick::Preflight) -> ipc::FirmwareSource
         rejected_in_folder: p.rejected.iter().filter(|r| r.folder).map(|r| r.file.clone()).collect(),
         optional: p.optional,
         summary: p.summary(),
-    }
+        remedy: None,
+    };
+    let folder_family = vendor == ChipVendor::Intel;
+    s.remedy = bluecaster_core::preflight_remedy(vendor.name(), folder_family, &s, driver_installed)
+        .map(|m| Msg { key: m.key.into(), args: m.args });
+    s
 }
 
 /// The log line of v1 check_firmware_present for each file found invalid

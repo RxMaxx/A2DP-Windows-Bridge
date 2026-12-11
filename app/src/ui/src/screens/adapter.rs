@@ -33,9 +33,9 @@ use ui_model::t;
 use ui_model::view::adapter::{
     AfhMode, Tone, UseButton, adapter_use_button, afh_avoided, afh_channels_bad, afh_mode, afh_shown, afh_strictness,
     assign_enabled, assign_hint, chip_card, chip_hint, chip_setting, chosen_missing, custom_firmware, detected_chip,
-    driver_firmware, driver_firmware_line, driver_tooltip, health_line, is_active_adapter, is_chosen_adapter,
-    loader_line, packages_for, parse_afh_channels, restart_tag, set_adapter_label, show_choice, status_text,
-    status_tone, vendor_box,
+    driver_firmware, driver_firmware_line, driver_tooltip, error_on_card, firmware_hint, health_line,
+    is_active_adapter, is_chosen_adapter, loader_line, packages_for, parse_afh_channels, restart_tag,
+    set_adapter_label, show_choice, status_text, status_tone, vendor_box,
 };
 use ui_model::view::developer::feature;
 use ui_model::view::stream::hidden_by_hung;
@@ -1137,26 +1137,14 @@ fn vendor_firmware_box(snap: &Snapshot, a: &AdapterInfo, cx: &App) -> Vec<AnyEle
             .into_any_element()
     };
     let hint = |text: String| ui::hint(text, cx).into_any_element();
-    // Where its firmware comes from: the driver to install, or the files
-    let remedy = || {
-        if source == Some(VendorFirmware::Driver) {
-            t!("firmware.from_vendor_driver", &a.vendor)
-        } else {
-            t("firmware.intel_files")
-        }
-    };
-    // A broken file in the firmware folder is skipped: say which
-    let skipped = a
-        .firmware_source
-        .as_ref()
-        .and_then(|s| s.rejected_in_folder.first())
-        .map(|file| hint(t!("firmware.file_skipped", file)));
-    let mut out: Vec<AnyElement> = skipped.into_iter().collect();
+    // What to do, one line by precedence (the health line comes first)
+    let line = firmware_hint(a, outcome);
+    let mut out: Vec<AnyElement> = line.as_ref().map(|m| hint(tm(Some(m)))).into_iter().collect();
+    let available = firmware.source.as_ref().is_some_and(|s| s.available);
     if outcome == Some(LoaderOutcome::Failed) || source_missing(&firmware) {
-        out.extend([hint(remedy()), actions(source == Some(VendorFirmware::Folder))]);
-    } else if source == Some(VendorFirmware::Folder) && outcome != Some(LoaderOutcome::Ok) && firmware.source.is_none()
-    {
-        out.extend([hint(t("firmware.intel_files")), actions(true)]);
+        out.push(actions(source == Some(VendorFirmware::Folder)));
+    } else if source == Some(VendorFirmware::Folder) && outcome != Some(LoaderOutcome::Ok) && !available {
+        out.push(actions(true));
     } else if source == Some(VendorFirmware::Optional) {
         out.push(actions(false));
     } else if source == Some(VendorFirmware::Wifi) {
@@ -1264,6 +1252,7 @@ impl Render for Adapter {
         // The card the chip choice goes in; none for an adapter BlueCaster cannot
         // use, the choice then stands on its own below the cards
         let chip_at = chip_card(&sorted);
+        let on_cards = self.tab == AdapterTab::Adapters;
 
         let mut page = div()
             .id("adapter")
@@ -1325,10 +1314,12 @@ impl Render for Adapter {
             })
             .children(adapter_hung(cx))
             .when_some(
-                adapter
-                    .error
-                    .as_ref()
-                    .filter(|m| adapter.status == ipc::AdapterStatus::Error && !hidden_by_hung(&snap, Some(m))),
+                adapter.error.as_ref().filter(|m| {
+                    adapter.status == ipc::AdapterStatus::Error
+                        && !hidden_by_hung(&snap, Some(m))
+                        // Said on the adapter's card with its fix already
+                        && !(on_cards && error_on_card(&adapter.adapters, adapter.loader.as_ref(), m))
+                }),
                 |d, m| d.child(error_panel("adapter-error", None, m, None, cx)),
             );
 

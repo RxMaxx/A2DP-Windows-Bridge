@@ -7,12 +7,13 @@
 use std::collections::BTreeMap;
 
 use ipc::{
-    ActiveAdapter, AdapterInfo, AdapterState, AdapterStatus, DriverKind, LoaderStatus, RepairAction, ScriptCheck,
+    ActiveAdapter, AdapterInfo, AdapterState, AdapterStatus, DriverKind, LoaderStatus, Msg, RepairAction, ScriptCheck,
     Settings,
 };
 
 use crate::chips::{
-    AdapterFirmware, CHIP_NOT_REALTEK, ChipSetting, TagStatus, chip_target_index, is_auto_chip, vendor_firmware,
+    AdapterFirmware, CHIP_NOT_REALTEK, ChipSetting, LoaderOutcome, TagStatus, VendorFirmware, chip_target_index,
+    is_auto_chip, vendor_firmware,
 };
 use crate::i18n::t;
 use crate::t;
@@ -367,6 +368,58 @@ pub fn health_line(a: &AdapterInfo, developer: bool) -> Option<HealthLine> {
             _ => (f, t(repair_label_key(f))),
         });
     Some(HealthLine { text: crate::i18n::tm(Some(&h.message)), fix })
+}
+
+/// The line under another vendor's firmware tag that says what to do. One
+/// line per card, by precedence:
+///
+/// 1. nothing while the health line says what keeps the adapter from
+///    working: that is the step to take first, and its firmware may well be
+///    fine once it runs;
+/// 2. the remedy of firmware not found before the start
+///    (FirmwareSource::remedy): the very message a start would fail with,
+///    which goes by the driver facts (install the vendor's driver, or a
+///    version of it with the file);
+/// 3. a broken folder file skipped while the firmware came from elsewhere;
+/// 4. after a load that failed with no remedy known, or while Intel's files
+///    are not there: where the files go (Intel's), or the driver to install.
+pub fn firmware_hint(a: &AdapterInfo, outcome: Option<LoaderOutcome>) -> Option<Msg> {
+    if a.health.is_some() {
+        return None;
+    }
+    let source = a.firmware_source.as_ref();
+    if let Some(remedy) = source.and_then(|s| s.remedy.clone()) {
+        return Some(remedy);
+    }
+    let available = source.is_some_and(|s| s.available);
+    if available && let Some(file) = source.and_then(|s| s.rejected_in_folder.first()) {
+        return Some(Msg { key: "firmware.file_skipped".into(), args: vec![file.clone()] });
+    }
+    match vendor_firmware(&AdapterFirmware::from(a)) {
+        Some(VendorFirmware::Folder) if outcome != Some(LoaderOutcome::Ok) && !available => {
+            Some(Msg::new("firmware.intel_files"))
+        }
+        Some(VendorFirmware::Driver) if outcome == Some(LoaderOutcome::Failed) && !available => {
+            Some(Msg { key: "error.firmware_driver_missing".into(), args: vec![a.vendor.clone()] })
+        }
+        _ => None,
+    }
+}
+
+/// The messages an adapter's card shows: its health line and its firmware
+/// hint ([`firmware_hint`])
+pub fn card_messages(a: &AdapterInfo, outcome: Option<LoaderOutcome>) -> Vec<Msg> {
+    a.health.iter().map(|h| h.message.clone()).chain(firmware_hint(a, outcome)).collect()
+}
+
+/// The stack's error is on an adapter's card already (its health line, or
+/// the firmware remedy a failed start repeats): the page does not show it
+/// a second time
+pub fn error_on_card(adapters: &[AdapterInfo], loader: Option<&LoaderStatus>, error: &Msg) -> bool {
+    adapters.iter().any(|a| {
+        let outcome = crate::chips::loader_outcome(&AdapterFirmware::from(a), loader);
+        card_messages(a, outcome).iter().any(|m| m == error)
+    })
 }
 
 /// The "Replug or restart Windows" tag: Windows still has to load the new
@@ -1086,5 +1139,60 @@ mod tests {
             ..realtek()
         };
         assert_eq!(driver_tooltip(&a), "BTHUSB\nFilter drivers: brbtusb (Barrot), XFlt");
+    }
+
+    #[test]
+    fn one_line_says_what_to_do_on_a_card_and_the_page_does_not_repeat_it() {
+        use ipc::{AdapterHealth, AdapterIssue, FirmwareSource, LoaderStatus};
+        let remedy = Msg { key: "error.firmware_not_in_driver".into(), args: vec!["MediaTek".into()] };
+        let missing = FirmwareSource { remedy: Some(remedy.clone()), ..FirmwareSource::default() };
+        let mt = AdapterInfo {
+            vendor_note: note("firmware.vendor_mediatek"),
+            firmware_source: Some(missing.clone()),
+            ..adapter("MT7925", "MediaTek")
+        };
+        // The firmware's remedy, as the start would fail with it
+        assert_eq!(firmware_hint(&mt, None), Some(remedy.clone()));
+        // The adapter's health comes first: one line, its own
+        let disabled = AdapterInfo {
+            health: Some(AdapterHealth {
+                issue: AdapterIssue::Disabled,
+                message: Msg::new("error.adapter_disabled"),
+                fix: Some(RepairAction::Enable),
+            }),
+            ..mt.clone()
+        };
+        assert_eq!(firmware_hint(&disabled, None), None);
+        assert_eq!(card_messages(&disabled, None), vec![Msg::new("error.adapter_disabled")]);
+        // A broken folder file while the driver's firmware is there: named,
+        // not as an error
+        let skipped = AdapterInfo {
+            firmware_source: Some(FirmwareSource {
+                available: true,
+                rejected_in_folder: vec!["x.bin".into()],
+                ..FirmwareSource::default()
+            }),
+            ..mt.clone()
+        };
+        assert_eq!(firmware_hint(&skipped, None).map(|m| m.key), Some("firmware.file_skipped".into()));
+        // There and loaded: nothing to say
+        let found = AdapterInfo {
+            firmware_source: Some(FirmwareSource { available: true, ..FirmwareSource::default() }),
+            ..mt.clone()
+        };
+        assert_eq!(firmware_hint(&found, Some(LoaderOutcome::Ok)), None);
+        // Intel's files are named by the card itself
+        let intel = AdapterInfo {
+            vendor_note: note("firmware.vendor_intel"),
+            firmware_source: Some(FirmwareSource::default()),
+            ..adapter("Intel AX211", "Intel")
+        };
+        assert_eq!(firmware_hint(&intel, None).map(|m| m.key), Some("firmware.intel_files".into()));
+        // The page's error: not again when a card says it
+        let loader = LoaderStatus { vendor: "MediaTek".into(), step: String::new(), percent: None, ok: Some(false) };
+        assert!(error_on_card(std::slice::from_ref(&mt), Some(&loader), &remedy));
+        assert!(error_on_card(std::slice::from_ref(&disabled), None, &Msg::new("error.adapter_disabled")));
+        assert!(!error_on_card(std::slice::from_ref(&disabled), None, &remedy));
+        assert!(!error_on_card(std::slice::from_ref(&found), None, &Msg::new("error.btstack_init")));
     }
 }

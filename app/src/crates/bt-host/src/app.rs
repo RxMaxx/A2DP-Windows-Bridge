@@ -193,7 +193,12 @@ pub(crate) fn loader_failure(
             let files = if missing.is_empty() { vec![file.clone()] } else { missing };
             (
                 InitFailure::FirmwareMissing,
-                Some(crate::FirmwareFailure::Missing { vendor: vendor_s, files, folder: vendor == "Intel" }),
+                Some(crate::FirmwareFailure::Missing {
+                    vendor: vendor_s,
+                    files,
+                    folder: vendor == "Intel",
+                    driver_installed: None,
+                }),
             )
         }
         LoadError::Timeout(_) | LoadError::Command { .. } | LoadError::Rejected(_) | LoadError::Host(_)
@@ -642,7 +647,6 @@ impl HostApp {
     /// A chip bring-up (crate::bringup) on the transport installed already,
     /// then HCI init
     fn start_loader(&mut self, stack: &Stack, mut loader: Box<dyn ChipLoader>) {
-        crate::set_missing_firmware(None);
         crate::set_firmware_failure(None);
         self.loader_step = "";
         if !stack.raw_begin() {
@@ -798,9 +802,15 @@ impl HostApp {
                     bringup::LoadError::MissingFile(file) => loader.missing_files(file),
                     _ => Vec::new(),
                 };
-                let (failure, why) = loader_failure(vendor, &e, missing, &crate::driver_files::loaded_firmware(), step);
-                if let Some(crate::FirmwareFailure::Missing { files, folder: true, .. }) = &why {
-                    crate::set_missing_firmware(Some(files.join(", ")));
+                let (failure, mut why) =
+                    loader_failure(vendor, &e, missing, &crate::driver_files::loaded_firmware(), step);
+                // Whether the vendor's driver is there: "install it" or "its
+                // version has no firmware for this adapter"
+                if let Some(crate::FirmwareFailure::Missing { folder: false, driver_installed, .. }) = &mut why {
+                    *driver_installed = self
+                        .setup
+                        .firmware_adapter
+                        .and_then(|(vid, pid)| crate::driver_facts::vendor_driver_installed(vid, pid));
                 }
                 crate::set_firmware_failure(why);
                 self.init_failed(failure);
@@ -3570,7 +3580,8 @@ mod tests {
                 Some(FirmwareFailure::Missing {
                     vendor: "MediaTek".into(),
                     files: vec!["BT_RAM_CODE_MT7925_1_1_hdr.bin".into()],
-                    folder: false
+                    folder: false,
+                    driver_installed: None,
                 })
             )
         );

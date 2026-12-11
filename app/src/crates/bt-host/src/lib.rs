@@ -461,7 +461,7 @@ pub enum InitFailure {
     /// ends: the adapter must be unplugged and plugged back in
     NeedsReplug,
     /// A firmware loader did not find its files, or found only unusable
-    /// ones ([`firmware_failure`], [`missing_firmware`]), e.g. an Intel
+    /// ones ([`firmware_failure`]), e.g. an Intel
     /// controller in its bootloader after a cold boot
     FirmwareMissing,
     /// A firmware download started and stopped part way
@@ -474,8 +474,10 @@ pub enum InitFailure {
 pub enum FirmwareFailure {
     /// These files were not found. `folder`: they go in the firmware folder
     /// (Intel's, from linux-firmware); else the vendor's Windows driver has
-    /// them
-    Missing { vendor: String, files: Vec<String>, folder: bool },
+    /// them, and `driver_installed` tells whether a vendor's Bluetooth
+    /// package for the adapter's USB ID is installed
+    /// (driver_facts::vendor_driver_installed; None: not known)
+    Missing { vendor: String, files: Vec<String>, folder: bool, driver_installed: Option<bool> },
     /// The only file found in the firmware folder is not usable firmware
     Invalid { vendor: String, file: String },
     /// The download began and stopped at this step ("download")
@@ -492,18 +494,6 @@ pub fn firmware_failure() -> Option<FirmwareFailure> {
 
 pub(crate) fn set_firmware_failure(f: Option<FirmwareFailure>) {
     *FIRMWARE_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = f;
-}
-
-static MISSING_FIRMWARE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-/// The firmware files the last loader did not find ("ibt-0040-2120.sfi,
-/// ibt-0040-2120.ddc"), after a [`InitFailure::FirmwareMissing`]
-pub fn missing_firmware() -> Option<String> {
-    MISSING_FIRMWARE.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-pub(crate) fn set_missing_firmware(files: Option<String>) {
-    *MISSING_FIRMWARE.lock().unwrap_or_else(|e| e.into_inner()) = files;
 }
 
 /// How a connection attempt failed

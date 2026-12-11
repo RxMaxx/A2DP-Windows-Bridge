@@ -210,6 +210,7 @@ fn known_key(key: &str) -> &'static str {
         "error.btstack_no_answer" => "error.btstack_no_answer",
         "error.firmware_missing" => "error.firmware_missing",
         "error.firmware_driver_missing" => "error.firmware_driver_missing",
+        "error.firmware_not_in_driver" => "error.firmware_not_in_driver",
         "error.firmware_invalid" => "error.firmware_invalid",
         "error.firmware_load_failed" => "error.firmware_load_failed",
         _ => UNAVAILABLE,

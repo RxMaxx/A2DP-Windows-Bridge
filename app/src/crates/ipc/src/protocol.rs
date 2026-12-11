@@ -395,6 +395,12 @@ pub struct FirmwareSource {
     /// One line for reports: the choice and what was skipped and why
     #[serde(default)]
     pub summary: String,
+    /// While it is not there: what to do, as the start would fail with it
+    /// (error.firmware_*; bluecaster_core::service::preflight_remedy). None
+    /// for Intel's files, which the Adapters screen names itself.
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub remedy: Option<Msg>,
 }
 
 /// A Realtek firmware pair found in the settings folder
