@@ -179,7 +179,22 @@ pub(crate) struct AutoWatch {
     /// A missing capture side or a failed look-up was logged
     warned: bool,
     watcher: Option<Watcher>,
+    /// A paired sending PC asks for the microphone (PC audio link), after
+    /// [`REMOTE_IDLE`]'s hysteresis
+    remote: bool,
+    /// Since when no sending PC asks while `remote`
+    remote_idle_since: Option<Instant>,
+    /// When `remote` changes were last logged, and those not logged since
+    remote_logged: Option<Instant>,
+    remote_quiet: u32,
 }
+
+/// How long no paired sending PC must ask for the microphone before Auto
+/// counts it as gone: another PC switching its wish on and off does not
+/// bounce the headphones between their links
+const REMOTE_IDLE: Duration = Duration::from_secs(3);
+/// A sending PC's wishes are logged at most this often
+const REMOTE_LOG_EVERY: Duration = Duration::from_secs(10);
 
 impl AutoWatch {
     fn due(&self, now: Instant) -> bool {
@@ -237,9 +252,54 @@ impl AutoWatch {
         }
     }
 
-    /// Polls when due (or reads the watcher); returns whether someone
-    /// records now
-    pub(crate) fn poll(&mut self, mic_output: Option<&str>, now: Instant, wake: Option<&Waker>) -> bool {
+    /// Whether Auto wants the microphone: an application records, or a
+    /// paired sending PC asks for it
+    pub(crate) fn wanted(&self) -> bool {
+        self.recording || self.remote
+    }
+
+    /// A paired sending PC asks for the microphone (`asks`, now): on at
+    /// once, off after [`REMOTE_IDLE`]
+    fn remote_seen(&mut self, asks: bool, now: Instant) {
+        let before = self.remote;
+        if asks {
+            self.remote = true;
+            self.remote_idle_since = None;
+        } else if self.remote {
+            let since = *self.remote_idle_since.get_or_insert(now);
+            if now.duration_since(since) >= REMOTE_IDLE {
+                self.remote = false;
+                self.remote_idle_since = None;
+            }
+        }
+        if self.remote != before {
+            // Another PC decides when this changes: logged now and then
+            if self.remote_logged.is_none_or(|t| now.duration_since(t) >= REMOTE_LOG_EVERY) {
+                tracing::info!(
+                    asks = self.remote,
+                    not_logged = self.remote_quiet,
+                    "voice: auto: a paired PC asks for the microphone"
+                );
+                self.remote_logged = Some(now);
+                self.remote_quiet = 0;
+            } else {
+                self.remote_quiet += 1;
+            }
+        }
+    }
+
+    /// Polls when due (or reads the watcher); `remote`: a paired sending PC
+    /// asks for the microphone now. Returns whether Auto wants the
+    /// microphone now ([`AutoWatch::wanted`]).
+    pub(crate) fn poll(&mut self, mic_output: Option<&str>, now: Instant, wake: Option<&Waker>, remote: bool) -> bool {
+        self.remote_seen(remote, now);
+        let local = self.poll_local(mic_output, now, wake);
+        local || self.remote
+    }
+
+    /// Whether an application records now (polled when due, or read from
+    /// the watcher)
+    fn poll_local(&mut self, mic_output: Option<&str>, now: Instant, wake: Option<&Waker>) -> bool {
         let target = self.target.get_or_insert_with(|| resolve_mic_output(mic_output)).clone();
         let before = self.recording;
         let after = match &target {
@@ -623,6 +683,9 @@ struct VoiceLink {
     tap: MicTap,
     /// The microphone's processing, before the tap and the output
     dsp: MicDsp,
+    /// The PC audio link's way to the paired sending PCs that ask for the
+    /// microphone: gets what is decoded, raw
+    remote: Arc<crate::pc_link::RemoteMic>,
     /// The link's counters: the uplink capture goes there as A2DP's does
     stats: Arc<LinkStats>,
     /// The uplink's counters last added to them
@@ -637,6 +700,7 @@ impl VoiceLink {
         tap: MicTap,
         dsp: MicDsp,
         stats: Arc<LinkStats>,
+        remote: Arc<crate::pc_link::RemoteMic>,
     ) -> (VoiceLink, Box<dyn VoiceTx>, Box<dyn VoiceRx>) {
         let (tx, rx): (Slot<TxParts>, Slot<RxParts>) = Default::default();
         let now = Instant::now();
@@ -654,6 +718,7 @@ impl VoiceLink {
             summary_at: now,
             tap,
             dsp,
+            remote,
             stats: stats.clone(),
             counted: UplinkStats::default(),
             phase: Arc::default(),
@@ -673,7 +738,7 @@ impl VoiceLink {
         })?;
         let mut out = output.producer().ok_or_else(|| Msg::new("status.headset_mic_output_failed"))?;
         self.wire_processing(&mut out, rate);
-        out.set_tap(self.tap.clone(), rate);
+        self.wire_taps(&mut out, rate);
         let uplink = self.start_uplink(rate, source);
         *self.rx.lock().unwrap_or_else(|e| e.into_inner()) = Some(RxParts { decoder: VoiceDecoder::new(codec), out });
         *self.tx.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -689,6 +754,15 @@ impl VoiceLink {
             self.target
         );
         Ok(())
+    }
+
+    /// The microphone test's tap on `out` (at `rate`), and the paired
+    /// sending PCs that ask for the microphone (PC audio link): they get
+    /// it as it is decoded, on the BTstack thread (RemoteMic never waits)
+    fn wire_taps(&self, out: &mut PcmProducer, rate: u32) {
+        out.set_tap(self.tap.clone(), rate);
+        let remote = self.remote.clone();
+        out.set_copy(Box::new(move |pcm| remote.push(rate, 1, pcm)));
     }
 
     /// The microphone's processing on `out` (at `rate`): it runs where the
@@ -829,7 +903,7 @@ impl VoiceLink {
         })?;
         let mut out = output.producer().ok_or_else(|| Msg::new("status.headset_mic_output_failed"))?;
         self.wire_processing(&mut out, codec.rate());
-        out.set_tap(self.tap.clone(), codec.rate());
+        self.wire_taps(&mut out, codec.rate());
         if let Some(parts) = self.rx.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             parts.out = out;
         }
@@ -1029,17 +1103,18 @@ impl HeadsetMode {
         match self.mode {
             HeadsetMic::Off => false,
             HeadsetMic::On => true,
-            HeadsetMic::Auto => self.auto.recording && !self.hung_up,
+            HeadsetMic::Auto => self.auto.wanted() && !self.hung_up,
         }
     }
 
     /// Auto: polls the recording applications (at most every
-    /// [`AUTO_POLL`])
-    fn poll_auto(&mut self) {
+    /// [`AUTO_POLL`]); `remote`: a paired sending PC asks for the
+    /// microphone (PC audio link)
+    fn poll_auto(&mut self, remote: bool) {
         if self.mode != HeadsetMic::Auto {
             return;
         }
-        if !self.auto.poll(self.mic_output.as_deref(), Instant::now(), self.waker.as_ref()) {
+        if !self.auto.poll(self.mic_output.as_deref(), Instant::now(), self.waker.as_ref(), remote) {
             self.hung_up = false;
             // The next recording waits for the service level connection
             // afresh
@@ -1123,7 +1198,7 @@ impl HeadsetMode {
                 return self.leave(true, inner, host, a2dp, Some(Msg::new("status.headset_mic_failed")));
             }
         }
-        self.poll_auto();
+        self.poll_auto(inner.pc_link.remote_mic().wanted());
         match (self.wanted(), self.link.is_some()) {
             (true, false) if !self.held_off => self.enter(inner, host, source, a2dp),
             (false, true) => {
@@ -1312,8 +1387,13 @@ impl HeadsetMode {
         };
         tracing::info!("voice: the headphones opened the audio connection ({}), taking it over", codec.name());
         a2dp.suspend();
-        let (mut link, tx, rx) =
-            VoiceLink::new(target, inner.mic_test.tap(), inner.mic_dsp.clone(), host.stats().clone());
+        let (mut link, tx, rx) = VoiceLink::new(
+            target,
+            inner.mic_test.tap(),
+            inner.mic_dsp.clone(),
+            host.stats().clone(),
+            inner.pc_link.remote_mic(),
+        );
         if let Err(e) = host.voice_attach(tx, rx) {
             tracing::warn!("voice: cannot take the audio connection over: {e:?}");
             let _ = host.voice_stop();
@@ -1372,7 +1452,13 @@ impl HeadsetMode {
             tracing::info!("voice: headset mode on, suspending A2DP and asking for the audio connection");
         }
         a2dp.suspend();
-        let (link, tx, rx) = VoiceLink::new(target, inner.mic_test.tap(), inner.mic_dsp.clone(), host.stats().clone());
+        let (link, tx, rx) = VoiceLink::new(
+            target,
+            inner.mic_test.tap(),
+            inner.mic_dsp.clone(),
+            host.stats().clone(),
+            inner.pc_link.remote_mic(),
+        );
         match host.voice_start(tx, rx) {
             Ok(()) => {
                 self.link = Some(link);
@@ -1677,15 +1763,40 @@ mod tests {
         assert!(w.warned);
         let t0 = Instant::now();
         let mut w = AutoWatch::default();
-        assert!(w.poll(Some("out\\mic.wav"), t0, None));
+        assert!(w.poll(Some("out\\mic.wav"), t0, None, false));
         assert_eq!(w.target, Some(Some(MicTarget::Wav("out\\mic.wav".into()))));
+    }
+
+    #[test]
+    fn auto_wants_the_link_while_a_paired_pc_asks_and_a_while_after() {
+        let mut w = AutoWatch::default();
+        let t0 = Instant::now();
+        w.remote_seen(false, t0);
+        assert!(!w.wanted());
+        w.remote_seen(true, t0);
+        assert!(w.wanted(), "on at once");
+        w.remote_seen(false, t0 + Duration::from_secs(1));
+        w.remote_seen(false, t0 + Duration::from_secs(3));
+        assert!(w.wanted(), "a short pause keeps the link");
+        w.remote_seen(true, t0 + Duration::from_secs(3));
+        w.remote_seen(false, t0 + Duration::from_secs(4));
+        w.remote_seen(false, t0 + Duration::from_secs(4) + REMOTE_IDLE);
+        assert!(!w.wanted(), "off once nobody asked for a while");
+        // In Auto, through the session's poll: the paired PC alone is enough
+        let mut h = HeadsetMode::new(HeadsetMic::Auto, Some("{no such output}".into()), None);
+        h.auto.target = Some(None);
+        h.poll_auto(true);
+        assert!(h.wanted());
+        let mut off = HeadsetMode::new(HeadsetMic::Off, None, None);
+        off.poll_auto(true);
+        assert!(!off.wanted(), "Off never");
     }
 
     #[test]
     fn auto_wants_the_link_only_while_someone_records() {
         let mut h = HeadsetMode::new(HeadsetMic::Auto, Some("mic.wav".into()), None);
         assert!(!h.wanted());
-        h.poll_auto();
+        h.poll_auto(false);
         assert!(h.wanted());
         // Hung up by the headphones: not again until nobody records
         h.hung_up = true;
@@ -1694,14 +1805,19 @@ mod tests {
         assert!(HeadsetMode::new(HeadsetMic::On, None, None).wanted());
         // On and Off do not poll
         let mut on = HeadsetMode::new(HeadsetMic::On, Some("mic.wav".into()), None);
-        on.poll_auto();
+        on.poll_auto(false);
         assert!(on.auto.polled.is_none());
     }
 
     #[test]
     fn unarmed_shells_send_silence_and_drop_packets() {
-        let (link, mut tx, mut rx) =
-            VoiceLink::new(MicTarget::Wav("unused.wav".into()), MicTap::new(), MicDsp::new(), Arc::default());
+        let (link, mut tx, mut rx) = VoiceLink::new(
+            MicTarget::Wav("unused.wav".into()),
+            MicTap::new(),
+            MicDsp::new(),
+            Arc::default(),
+            Arc::default(),
+        );
         let mut out = [0x55u8; 60];
         tx.fill(&mut out);
         assert_eq!(out, [0u8; 60]);
@@ -1712,7 +1828,9 @@ mod tests {
     #[test]
     fn armed_shells_count_as_the_links_media() {
         let stats = Arc::<LinkStats>::default();
-        let (mut link, mut tx, mut rx) = VoiceLink::new(MicTarget::Test, MicTap::new(), MicDsp::new(), stats.clone());
+        let remote = Arc::<crate::pc_link::RemoteMic>::default();
+        let (mut link, mut tx, mut rx) =
+            VoiceLink::new(MicTarget::Test, MicTap::new(), MicDsp::new(), stats.clone(), remote.clone());
         // Nothing counts before the link is armed
         tx.fill(&mut [0u8; 60]);
         rx.packet(&[0u8; 60], 0);

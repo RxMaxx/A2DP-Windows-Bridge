@@ -806,7 +806,10 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.all_audio_devices = s.all_audio_devices;
     c.debug_mode = s.developer_mode;
     c.dev_features = s.dev_features;
+    // The paired PCs are the core's: kept whatever the client sends
+    let paired = std::mem::take(&mut c.pc_link.paired);
     c.pc_link.clone_from(&s.pc_link);
+    c.pc_link.paired = paired;
     c.shared_radio_enabled = s.shared_radio_enabled;
     c.shared_radio_adapter.clone_from(&s.shared_radio_adapter);
     c.shared_radio_peers = shared_radio_peers(&s.shared_radio_peers);
@@ -3689,6 +3692,13 @@ impl CoreState {
                 if v != s.pc_link {
                     self.publish(Event::PcLink(v));
                 }
+                // The link changed its list of paired PCs (a PC paired or
+                // was forgotten): saved already, the clients hear of it
+                let now = self.service.settings();
+                if now.pc_link.paired != s.settings.pc_link.paired || now.pc_link.send_to != s.settings.pc_link.send_to
+                {
+                    self.publish(Event::Settings(to_ipc_settings(&now)));
+                }
                 return;
             }
             // Another saved device connected while the one streamed was off
@@ -6301,17 +6311,43 @@ impl CoreState {
                 .await
             }
             Method::SinkStatus => Ok(json(&self.service.sink_status())),
-            // PC link v2: core agent: scan (lan_audio::discover / probe),
-            // pairing on the receiving PC (Receiver::open_pairing,
-            // close_pairing), pairing from the sending PC (lan_audio::pair
-            // on a worker thread, the key stored with DPAPI) and forget
-            Method::PcLinkScan { .. }
-            | Method::PcLinkPairingOpen
-            | Method::PcLinkPairingClose
-            | Method::PcLinkPair { .. }
-            | Method::PcLinkForget { .. } => {
+            // PC audio link: discovery and pairing block for seconds (worker
+            // threads; the link keeps one scan and one pairing at a time)
+            Method::PcLinkScan { host } => {
                 self.developer_only()?;
-                Err(err("pc_link.unavailable", "ipc.error.failed"))
+                blocking(Box::new(move |me| {
+                    let port = me.service.settings().pc_link.port;
+                    Ok(json(&me.service.pc_link().scan(port, host.as_deref())))
+                }))
+                .await
+            }
+            Method::PcLinkPairingOpen => {
+                self.developer_only()?;
+                self.service.pc_link().pairing_open().map(|c| json(&c)).map_err(|(code, key)| err(code, key))
+            }
+            Method::PcLinkPairingClose => {
+                self.developer_only()?;
+                self.service.pc_link().pairing_close();
+                Ok(Value::Null)
+            }
+            Method::PcLinkPair { id, code, host } => {
+                self.developer_only()?;
+                blocking(Box::new(move |me| {
+                    let port = me.service.settings().pc_link.port;
+                    me.service.pc_link().pair(&id, &code, host.as_deref(), port).map(|p| json(&p)).map_err(|f| {
+                        let (code, key) = f.codes();
+                        err(code, key)
+                    })
+                }))
+                .await
+            }
+            Method::PcLinkForget { id } => {
+                self.developer_only()?;
+                blocking(Box::new(move |me| {
+                    me.service.pc_link().forget(&id);
+                    Ok(Value::Null)
+                }))
+                .await
             }
             Method::OutputsAdd { address } => {
                 self.developer_only()?;
@@ -9227,6 +9263,24 @@ mod tests {
         assert!(merge_settings(&on, &ui).hid_host);
         ui.hid_host = false;
         assert!(!merge_settings(&on, &ui).hid_host);
+    }
+
+    #[test]
+    fn settings_set_keeps_the_cores_paired_pcs() {
+        let pc = |n: &str| ipc::PcLinkPaired { id: n.repeat(32), name: format!("PC {n}") };
+        let mut base = CoreSettings { debug_mode: true, ..CoreSettings::default() };
+        base.pc_link.paired = vec![pc("a"), pc("b")];
+        // A client that adds one, drops one, or sends none: the core's list
+        let mut ui = to_ipc_settings(&base);
+        ui.pc_link.paired = vec![pc("a"), pc("c")];
+        ui.pc_link.role = "send".into();
+        ui.pc_link.send_to = "b".repeat(32);
+        let merged = merge_settings(&base, &ui);
+        assert_eq!(merged.pc_link.paired, [pc("a"), pc("b")]);
+        // The rest of the link's settings are the client's
+        assert_eq!((merged.pc_link.role.as_str(), merged.pc_link.send_to.as_str()), ("send", "b".repeat(32).as_str()));
+        ui.pc_link.paired.clear();
+        assert_eq!(merge_settings(&base, &ui).pc_link.paired, [pc("a"), pc("b")]);
     }
 
     #[test]

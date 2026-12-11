@@ -28,6 +28,8 @@ codec = { workspace = true, features = ["default"] }
 # cli.rs: --eq's points
 dsp.workspace = true
 ipc.workspace = true
+# cli.rs: the PC audio link's identities and discovery (--pc-link-pair)
+lan-audio.workspace = true
 win-sys.workspace = true
 input-helper.workspace = true
 audio-capture.workspace = true

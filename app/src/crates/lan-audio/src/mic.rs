@@ -77,7 +77,7 @@ impl MicFeed {
     }
 
     /// Queues interleaved s16 `pcm` of `channels` (1 or 2) at `rate` (8000,
-    /// 16000, 32000, 44100 or 48000). Never blocks or allocates; a full
+    /// 16000, 24000, 32000, 44100 or 48000). Never blocks or allocates; a full
     /// queue drops the newest frames and counts them. False when nothing
     /// was queued: another format, or no one wants it.
     pub fn push(&mut self, rate: u32, channels: u16, pcm: &[i16]) -> bool {

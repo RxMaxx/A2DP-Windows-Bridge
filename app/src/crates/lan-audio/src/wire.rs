@@ -85,7 +85,7 @@
 //!   length (1), name (64, zero padded).
 //! - `BYE` S→R: empty; S stops, R frees the slot at once.
 //! - `REPORT` R→S, once a second: audio packets received (8) and lost (8).
-//! - `MIC` R→S: seq (4), rate (4: 8000, 16000, 32000, 44100 or 48000),
+//! - `MIC` R→S: seq (4), rate (4: 8000, 16000, 24000, 32000, 44100 or 48000),
 //!   channels (1: 1 or 2), 3 zero bytes, interleaved s16 (5 ms).
 //!
 //! # Checks
@@ -180,7 +180,7 @@ pub fn is_supported_rate(rate: u32) -> bool {
 
 /// The sample rates of the microphone direction
 pub fn is_mic_rate(rate: u32) -> bool {
-    matches!(rate, 8_000 | 16_000 | 32_000 | 44_100 | 48_000)
+    matches!(rate, 8_000 | 16_000 | 24_000 | 32_000 | 44_100 | 48_000)
 }
 
 /// Frames in 5 ms at `rate` (220 at 44.1 kHz)

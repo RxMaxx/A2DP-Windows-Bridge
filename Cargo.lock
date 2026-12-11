@@ -785,6 +785,7 @@ dependencies = [
  "ureq",
  "voice-link",
  "win-sys",
+ "zeroize",
 ]
 
 [[package]]
@@ -804,6 +805,7 @@ dependencies = [
  "hci-transport",
  "input-helper",
  "ipc",
+ "lan-audio",
  "le-audio",
  "pipeline",
  "serde",

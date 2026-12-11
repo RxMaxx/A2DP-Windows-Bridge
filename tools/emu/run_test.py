@@ -79,7 +79,7 @@ bluecaster-core.exe --cli --scan lists it:
 Outputs go to tools/emu/out/scan-<case>/.
 
     python tools/emu/run_test.py --voice [cvsd msbc lc3swb cvsd-roundtrip cvsd-auto lc3swb-msbc lc3swb-cvsd msbc-gain
-                                          msbc-agent cvsd-agent-killed]
+                                          msbc-agent cvsd-agent-killed msbc-pc-link]
 
 runs the HFP audio cases instead (headset mode: bluecaster-core --headset-mic
 --mic-output <out>/mic.wav): emu_sink.py --hfp <codec> adds a hands-free
@@ -115,6 +115,11 @@ cvsd-agent-killed: cvsd with --session-agent and the agent killed 1.5 s
 after it opened the microphone's output: the core opens the output and the
 uplink capture again through the next agent; the next agent's mic.wav
 (written anew) holds the tone, the sink the test tone.
+msbc-pc-link: msbc on a PC that receives over the PC audio link (developer
+mode): a second core sends the test tone (--pc-link-send, test pairing) and
+asks for the headset microphone (--pc-link-mic <out>/mic-sender.wav); this
+core streams what arrives (-m pc_link). Also: mic-sender.wav, the
+microphone as the sending core received it, holds the 1.5 kHz tone.
 Outputs go to tools/emu/out/voice-<case>/.
 
     python tools/emu/run_test.py --le-pairing [link-key link-key-ct2 no-link-key replaces-classic drops-authenticated]
@@ -2542,6 +2547,7 @@ VOICE_CASES = {
     'msbc-gain': ('mSBC', 8000 / 60),
     'msbc-agent': ('mSBC', 8000 / 60),
     'cvsd-agent-killed': ('CVSD', 16000 / 60),
+    'msbc-pc-link': ('mSBC', 8000 / 60),
 }
 # Cases with the session agent (--session-agent): the microphone decoded in
 # the core, written to mic.wav by the agent. -killed: the agent killed this
@@ -2664,18 +2670,24 @@ def run_voice_case(args, case, port):
     agent = case in VOICE_AGENT
     if agent:
         headset += ['--session-agent']
+    # PC audio link: the stream's source is what a second core sends, which
+    # asks for the headset microphone
+    pc_link = case.endswith('-pc-link')
+    source, sender, sender_detail = ['--test-tone'], None, []
+    if pc_link:
+        sender, source = start_pc_link_sender(args, out, port)
     sink = start_sink(port, sink_capture, os.path.join(out, 'sink.log'), extra=['--hfp', hf_case])
     try:
         env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'), BLUECASTER_LOG='debug')
-        if agent:
+        if agent or pc_link:
             env['BLUECASTER_INSTANCE'] = f'emu-voice-{case}-{port}'  # its own agent pipe
         killer = (start_voice_agent_killer(os.path.join(out, 'bluecaster.log'), VOICE_AGENT_KILL[case])
                   if case in VOICE_AGENT_KILL else None)
         with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8', errors='replace') as log:
             try:
                 rc = subprocess.run(
-                    [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', SINK_ADDRESS, '-c', 'sbc',
-                     '--test-tone', '--duration', str(duration), '--hci-capture-keep', 'audio', '--hci-capture', src_capture]
+                    [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', SINK_ADDRESS, '-c', 'sbc']
+                    + source + ['--duration', str(duration), '--hci-capture-keep', 'audio', '--hci-capture', src_capture]
                     + headset + ['--mic-output', mic_wav],
                     stdout=log, stderr=subprocess.STDOUT, env=env, timeout=duration + 90).returncode
             except subprocess.TimeoutExpired:
@@ -2683,6 +2695,8 @@ def run_voice_case(args, case, port):
     finally:
         sink.terminate()
         sink.wait(10)
+        if sender:
+            failures += stop_pc_link_sender(sender, out, sender_detail)
     if rc != 0:
         failures.append(f'BlueCaster exited with {rc} (see bluecaster.log)')
     bc_log, sink_log = read_text(os.path.join(out, 'bluecaster.log')), read_text(os.path.join(out, 'sink.log'))
@@ -2743,7 +2757,53 @@ def run_voice_case(args, case, port):
             failures.append('the session agent was not killed')
     elif 'voice render:' in bc_log:
         failures.append('bluecaster.log: the microphone went through a session agent without --session-agent')
+    if pc_link:
+        detail += sender_detail
+        if 'pc link: listening on UDP port' not in bc_log:
+            failures.append('bluecaster.log: the PC audio link did not listen')
     return failures, ' | '.join(detail)
+
+
+def start_pc_link_sender(args, out, port):
+    """The sending core of the -pc-link cases: the test tone over the PC
+    audio link (a test pairing), asking for the headset microphone, which
+    it writes to <out>/mic-sender.wav. Returns it (process, log) and the
+    receiving core's source arguments."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(('127.0.0.1', 0))
+        udp = str(s.getsockname()[1])
+    key = os.urandom(32).hex()
+    env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config-sender'), BLUECASTER_LOG='debug',
+               BLUECASTER_INSTANCE=f'emu-voice-pc-link-sender-{port}')
+    log = open(os.path.join(out, 'sender.log'), 'w', encoding='utf-8', errors='replace')
+    process = subprocess.Popen(
+        [args.bluecaster, '--cli', '--pc-link-send', '127.0.0.1', '--pc-link-port', udp, '--pc-link-key', key,
+         '--test-tone', '--pc-link-mic', os.path.join(out, 'mic-sender.wav'), '--duration', '300'],
+        stdout=log, stderr=subprocess.STDOUT, env=env)
+    return (process, log), ['-m', 'pc_link', '--pc-link-port', udp, '--pc-link-key', key]
+
+
+def stop_pc_link_sender(sender, out, detail):
+    """Ends the sending core once the microphone stopped arriving (its
+    file is closed then) and checks what it received"""
+    process, log = sender
+    # The microphone leaves a second after its last packet; its file closes
+    time.sleep(3)
+    if process.poll() is None:
+        process.kill()
+    process.wait(10)
+    log.close()
+    failures = []
+    sent = read_text(os.path.join(out, 'sender.log'))
+    if 'pc link: sending, answered true' not in sent:
+        failures.append('sender.log: the receiving core never answered')
+    if not re.search(r'^pc link: microphone: arriving true, [1-9]', sent, re.M):
+        failures.append('sender.log: the headset microphone never arrived')
+    ok, notes = mic_tone_check(os.path.join(out, 'mic-sender.wav'))
+    detail.append(f'mic-sender.wav {notes}')
+    if not ok:
+        failures.append(f"mic-sender.wav: the sink's 1.5 kHz tone not found ({notes})")
+    return failures
 
 
 def roundtrip_checks(args, out, sink_capture, bc_log, detail):
