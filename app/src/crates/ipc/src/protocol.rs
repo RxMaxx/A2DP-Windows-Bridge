@@ -1623,6 +1623,14 @@ pub struct DevDebug {
     #[ts(optional = nullable)]
     #[serde(default)]
     pub le_buffer_margin: Option<u8>,
+    /// LE Audio (unicast): the jitter buffer covers the sender's lead, not
+    /// the controller's queue
+    #[serde(default)]
+    pub le_short_prefill: bool,
+    /// LE Audio jitter buffer: gives back what it holds beyond its first
+    /// prefill
+    #[serde(default)]
+    pub le_buffer_trim: bool,
     /// LE Audio: a CIS that plays a frame behind the others is not
     /// realigned
     #[serde(default)]

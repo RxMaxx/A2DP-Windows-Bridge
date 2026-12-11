@@ -450,6 +450,14 @@ pub struct DevDebug {
     /// LE Audio jitter buffer: frames buffered over the controller queue
     /// at the start (0..=7); None: the default (3)
     pub le_buffer_margin: Option<u8>,
+    /// LE Audio (unicast): the jitter buffer covers the sender's lead, not
+    /// the SDUs the controller queues per CIS (a MediaTek controller's 12:
+    /// 100 ms less audio held back)
+    pub le_short_prefill: bool,
+    /// LE Audio jitter buffer: a set is dropped once the buffer held more
+    /// than its first prefill for a while (what underruns and clock drift
+    /// added)
+    pub le_buffer_trim: bool,
     /// LE Audio: a CIS that plays a frame behind the others is left as it
     /// is (bt-host's iso_send realigns it otherwise)
     pub le_realign_off: bool,

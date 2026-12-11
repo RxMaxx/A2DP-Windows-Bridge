@@ -394,6 +394,13 @@ mod tests {
             ("CIG", settings_call(|x| x.dev_debug.le_latency_c_to_p_ms = 20)),
             ("LE buffer", settings_call(|x| x.dev_debug.le_buffer_margin = Some(2))),
             (
+                "LE buffer switches",
+                settings_call(|x| {
+                    x.dev_debug.le_short_prefill = true;
+                    x.dev_debug.le_buffer_trim = true;
+                }),
+            ),
+            (
                 "sound and screens",
                 settings_call(|x| {
                     x.dev_features.crossfeed = true;

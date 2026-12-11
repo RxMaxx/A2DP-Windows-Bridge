@@ -1028,7 +1028,19 @@ impl Developer {
                             false,
                             cx,
                         ))
-                        .child(self.num_field(Num::MtkQueue, "ui.dev.mtk_iso_queue", None, false, cx)),
+                        .child(self.num_field(Num::MtkQueue, "ui.dev.mtk_iso_queue", None, false, cx))
+                        .child(ui::toggle(
+                            "dev-le-short-prefill",
+                            t("ui.dev.le_short_prefill"),
+                            Some(t("ui.dev.le_short_prefill_hint").into()),
+                            d.le_short_prefill,
+                            false,
+                            |v, _, cx| {
+                                let v = *v;
+                                app::save_settings(move |s| s.dev_debug.le_short_prefill = v, cx);
+                            },
+                            cx,
+                        )),
                 )
             })
             // LE Audio stream experiments: the CIG's latency, RTN and packing,
@@ -1055,6 +1067,14 @@ impl Developer {
                             "ui.dev.le_buffer_margin",
                             Some("ui.dev.le_buffer_margin_hint"),
                             false,
+                            cx,
+                        ))
+                        .child(toggle(
+                            "dev-le-buffer-trim",
+                            "ui.dev.le_buffer_trim",
+                            d.le_buffer_trim,
+                            false,
+                            |s, v| s.dev_debug.le_buffer_trim = v,
                             cx,
                         ))
                         // On unless turned off: saved as le_realign_off

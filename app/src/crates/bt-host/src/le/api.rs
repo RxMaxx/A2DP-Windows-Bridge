@@ -446,15 +446,18 @@ impl BtHost {
         // with a sink direction)
         let queue = Arc::new(Mutex::new(SduQueue::new()));
         let sending = plan.sink_cis().count();
-        // The CIS sender takes one set per interval, its lead ahead of real
-        // time, however many SDUs the controller may hold: the prefill covers
-        // that lead, not the controller's queue (a MediaTek controller's 12
-        // SDUs per CIS made it 150 ms of audio instead of 50)
-        let ahead = queue_depth(iso_count, sending).clamp(1, super::iso_send::LEAD_SETS as u8);
-        tracing::debug!("LE Audio: jitter buffer for {sending} CIS, the sender {ahead} set(s) ahead");
+        // The prefill covers the SDUs the controller queues per CIS. The CIS
+        // sender takes one set per interval, its lead ahead of real time,
+        // however many the controller may hold: with Developer > Debug's
+        // switch the prefill covers that lead instead (a MediaTek
+        // controller's 12 SDUs per CIS make it 150 ms of audio, not 50)
+        let depth = queue_depth(iso_count, sending).max(1);
+        let ahead = if super::bap::short_prefill() { depth.min(super::iso_send::LEAD_SETS as u8) } else { depth };
+        tracing::debug!("LE Audio: jitter buffer for {sending} CIS, {ahead} set(s) taken at once");
         {
             let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
             q.set_prefill_extra(super::bap::buffer_margin());
+            q.set_trim(super::bap::buffer_trim());
             q.configure(ahead, silence(&plan));
             // A vendor codec's developer replay: its frames in place of the
             // audio, one per SDU interval
@@ -576,6 +579,7 @@ impl BtHost {
         {
             let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
             q.set_prefill_extra(super::bap::buffer_margin());
+            q.set_trim(super::bap::buffer_trim());
             q.configure(depth, silence(&plan));
         }
         let status =
@@ -640,6 +644,7 @@ impl BtHost {
         {
             let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
             q.set_prefill_extra(super::bap::buffer_margin());
+            q.set_trim(super::bap::buffer_trim());
             q.configure(depth, silence(&plan));
         }
         let status =
