@@ -1,5 +1,5 @@
-//! Home's rules: the bars over the cards (firmware, another adapter, Hi-Res),
-//! the error shown, and what each device's card shows and does. The parts
+//! Home's rules: the bars over the cards (firmware, another adapter, Hi-Res,
+//! the maker's app hint), the error shown, and what each device's card shows and does. The parts
 //! other screens use are in `view::stream` (entry_state, hidden_by_hung,
 //! headset_chip).
 
@@ -11,7 +11,7 @@ use crate::profile::{AudioEntry, codecs_on_request, known_codecs};
 use crate::view::codecs::{codec_shown, picked_codec, shown_profile, streaming_codec};
 use crate::view::multi;
 use crate::view::stream::{
-    adapter_drivers, entry_name, entry_state, hidden_by_hung, shows_battery, source_text, status_text,
+    FALLBACK_APP, adapter_drivers, entry_name, entry_state, hidden_by_hung, shows_battery, source_text, status_text,
 };
 
 /// Adapters whose firmware files are missing from the settings folder or
@@ -77,6 +77,18 @@ pub fn receiver_hint(snap: &Snapshot, quality: Option<&crate::view::stream::Link
     let poor = quality
         .is_some_and(|q| q.status == QualityStatus::Bad && !q.pc_busy && q.causes.contains(&QualityCause::Drops));
     poor && snap.stream.state == StreamState::Streaming && receiver_near_adapter(snap)
+}
+
+/// The codec chosen fell back, and the headphones' maker's app may have it
+/// turned off (the core's [`FALLBACK_APP`] message): where to turn it on,
+/// over the cards while that stream plays, so nobody has to hover the
+/// codec's warning icon to read it
+pub fn app_hint_text(snap: &Snapshot) -> Option<String> {
+    let s = &snap.stream;
+    let fell_back = s.info.as_ref().is_some_and(|i| i.requested_codec.is_some());
+    (s.state == StreamState::Streaming && fell_back && s.message.key == FALLBACK_APP)
+        .then(|| crate::i18n::tm(Some(&s.message)))
+        .filter(|text| !text.is_empty())
 }
 
 /// OPPO earbuds turned Hi-Res on and reconnected once for it (issue #237):

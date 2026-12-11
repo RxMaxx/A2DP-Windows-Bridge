@@ -8625,6 +8625,7 @@ mod tests {
                 le_audio_asked: false,
                 vendor: None,
                 assumed: Vec::new(),
+                switch_asked: Vec::new(),
             },
         );
         let list = saved_devices(&dir, &scanned, &codecs);

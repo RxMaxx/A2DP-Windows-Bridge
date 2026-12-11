@@ -595,6 +595,9 @@ pub struct CodecBadge {
     /// Before the details' box, on its line (the card's EQ button, above
     /// the microphone's button, so both boxes start at one edge)
     pub lead: Option<AnyElement>,
+    /// The maker's app hint is on the screen already (Home's bar): the
+    /// warning's tooltip gives the plain reason instead
+    pub hint_shown: bool,
 }
 
 /// The codec in two lines (issue #86): its name, then what it runs with in
@@ -610,7 +613,7 @@ pub fn codec_badge(opts: CodecBadge, cx: &App) -> Option<AnyElement> {
     // The bit rate lowered while the link is slow after the microphone (#86)
     let slow = s.slow_link;
     let message_key = s.message.key.as_str();
-    let help = model::fallback_help(i, message_key);
+    let help = model::fallback_help(i, &s.message, opts.hint_shown);
     let note = model::fallback_note(i, message_key);
     let key = (!note.is_empty()).then(|| format!("{}|{}|{note}", s.profile.as_deref().unwrap_or(""), i.codec));
     let fresh = note_fresh(key, cx);

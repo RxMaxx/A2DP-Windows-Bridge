@@ -1861,6 +1861,9 @@ impl Inner {
         // Kept with what it offers until the record is cleared
         codecs.hi_res_asked |= known.get(&addr.to_uppercase()).is_some_and(|k| k.hi_res_asked);
         codecs.le_audio_asked |= known.get(&addr.to_uppercase()).is_some_and(|k| k.le_audio_asked);
+        if codecs.switch_asked.is_empty() {
+            codecs.switch_asked = known.get(&addr.to_uppercase()).map(|k| k.switch_asked.clone()).unwrap_or_default();
+        }
         // Learnt from its Device ID, not from the codecs
         if codecs.vendor.is_none() {
             codecs.vendor = known.get(&addr.to_uppercase()).and_then(|k| k.vendor.clone());
@@ -1988,6 +1991,23 @@ impl Inner {
     pub fn set_le_audio_asked(&self, addr: &str) {
         let mut known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
         known.entry(addr.to_uppercase()).or_default().le_audio_asked = true;
+        self.save_codecs(&known);
+    }
+
+    /// A maker's setting was asked for this codec already and did not bring
+    /// it ([`stream::KnownCodecs::switch_asked`])
+    pub fn switch_asked(&self, addr: &str, kind: codec::CodecKind) -> bool {
+        let known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
+        known.get(&addr.to_uppercase()).is_some_and(|k| k.switch_asked.iter().any(|c| c == kind.key()))
+    }
+
+    pub fn set_switch_asked(&self, addr: &str, kind: codec::CodecKind) {
+        let mut known = self.codecs.lock().unwrap_or_else(|e| e.into_inner());
+        let asked = &mut known.entry(addr.to_uppercase()).or_default().switch_asked;
+        if asked.iter().any(|c| c == kind.key()) {
+            return;
+        }
+        asked.push(kind.key().to_string());
         self.save_codecs(&known);
     }
 

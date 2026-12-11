@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Mutex;
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -270,6 +271,15 @@ impl Render for Home {
                 cx,
             )
         });
+        // The maker's app may hide the codec chosen: where to turn it on,
+        // while that stream plays
+        let app_hint = model::app_hint_text(&snap).map(|text| {
+            let words = SharedString::from(text);
+            // Named by its words, as it has no title
+            ui::banner(BannerKind::Warn, None, Some(div().child(words.clone()).into_any_element()), None, None, cx)
+                .aria_label(words)
+                .test_support()
+        });
         let entries = audio_entries(&snap);
         if !self.receiver_hint && model::receiver_hint(&snap, quality_now(cx).as_ref()) {
             self.receiver_hint = true;
@@ -347,6 +357,7 @@ impl Render for Home {
             .children(other_radio(&snap, cx))
             .children(receiver)
             .children(hi_res)
+            .children(app_hint)
             .child(devices)
             .into_any_element()
     }
@@ -570,6 +581,8 @@ impl Render for DeviceCard {
                         picker: Some(codec_picker(&entry, cx)),
                         stretch: true,
                         lead: Some(crate::ui::media_eq::eq_chip(&entry, cx)),
+                        // Home says the maker's app hint over the cards
+                        hint_shown: model::app_hint_text(&snap).is_some(),
                         ..CodecBadge::default()
                     },
                     cx,
@@ -930,3 +943,6 @@ fn choose(entry: &AudioEntry, id: &str, cx: &mut App) {
     })
     .detach();
 }
+
+#[cfg(test)]
+mod interaction_tests;

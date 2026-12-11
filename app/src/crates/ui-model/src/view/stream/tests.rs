@@ -189,6 +189,26 @@ fn says_beside_the_codec_why_the_chosen_one_is_not_used() {
     assert_eq!(fallback_note(&sbc_info(), "status.connected"), "");
 }
 
+#[test]
+fn a_makers_app_that_may_hide_the_codec_is_named_in_the_tooltip() {
+    let ldac = StreamInfo { requested_codec: Some("LDAC".into()), ..sbc_info() };
+    let hint = msg("status.connected_fallback_app", &["LDAC", "Sony"]);
+    let help = fallback_help(&ldac, &hint, false);
+    assert!(help.contains("LDAC") && help.contains("Sony app"), "{help}");
+    // Where the hint is on the screen already (Home), the tooltip does not
+    // repeat it: the plain reason instead
+    let beside = fallback_help(&ldac, &hint, true);
+    assert!(beside.starts_with("The device did not offer LDAC"), "{beside}");
+    assert!(!beside.contains("Sony app"), "{beside}");
+    // The note beside the codec and the status line stay as for any fallback
+    assert_eq!(fallback_note(&ldac, &hint.key), "(LDAC is unsupported)");
+    assert_eq!(status_text(StreamState::Streaming, &hint, None), "Connected");
+    // Other reasons keep their own tooltip
+    let plain = fallback_help(&ldac, &msg("status.connected_fallback", &["LDAC", "SBC"]), false);
+    assert!(plain.starts_with("The device did not offer LDAC"), "{plain}");
+    assert_eq!(fallback_help(&sbc_info(), &hint, false), "");
+}
+
 // ---- the main window's helpers ----
 
 #[test]
