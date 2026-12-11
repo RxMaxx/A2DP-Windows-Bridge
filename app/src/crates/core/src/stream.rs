@@ -1529,8 +1529,9 @@ fn ask_records(host: &BtHost, device: [u8; 6]) -> Option<Vec<SdpRecord>> {
 }
 
 /// Earbuds of a vendor's protocol: by the maker's id in their Device ID
-/// record, never by their name (the user may choose that), unless developer
-/// mode says always or never
+/// record, or by the maker's own service ([`vendor::Vendor::claim`]); never
+/// by their name (the user may choose that). Developer mode may say always
+/// or never.
 fn vendor_made(host: &BtHost, req: &StreamRequest, records: &mut Records, id: &str) -> bool {
     let Some(v) = vendor::vendor(id) else { return false };
     match vendor::mode(id) {
@@ -1545,34 +1546,30 @@ fn vendor_made(host: &BtHost, req: &StreamRequest, records: &mut Records, id: &s
         vendor::Mode::Auto => {}
     }
     let listed = records.get(host, req.device);
-    let Some(d) = listed.and_then(bt_host::device_id) else {
-        let own = listed.is_some_and(|r| v.lists_own_service(r));
-        if own {
-            tracing::info!("{}: no Device ID from the device, their own service listed", v.name);
-        } else {
-            tracing::info!("{}: no Device ID from the device, left alone", v.name);
-        }
-        return own;
-    };
-    let made = v.made(d);
+    let d = listed.and_then(bt_host::device_id);
     // Earbuds whose Device ID names their chip's maker (vivo TWS 5 Pro:
-    // Bestechnic, issue #814) are theirs by their own service
-    let own = !made && v.service_over_device_id && listed.is_some_and(|r| v.lists_own_service(r));
-    tracing::info!(
-        "{}: Device ID {}:{:04X}:{:04X} ({})",
-        v.name,
-        d.source,
-        d.vendor,
-        d.product,
-        if made {
-            "theirs"
-        } else if own {
-            "another maker's, their own service listed"
-        } else {
-            "not theirs"
+    // Bestechnic, issue #814) are theirs by their own service, for the
+    // vendors that say so (Vendor::service_over_device_id)
+    let claim = v.claim(d, listed.is_some_and(|r| v.lists_own_service(r)));
+    match d {
+        None if claim.theirs() => {
+            tracing::info!("{}: no Device ID from the device, their own service listed", v.name)
         }
-    );
-    made || own
+        None => tracing::info!("{}: no Device ID from the device, left alone", v.name),
+        Some(d) => tracing::info!(
+            "{}: Device ID {}:{:04X}:{:04X} ({})",
+            v.name,
+            d.source,
+            d.vendor,
+            d.product,
+            match claim {
+                vendor::Claim::DeviceId => "theirs",
+                vendor::Claim::ServiceOverDeviceId => "another maker's, their own service listed",
+                _ => "not theirs",
+            }
+        ),
+    }
+    claim.theirs()
 }
 
 /// Whether the device lists a codec AirPods never offer (they list SBC and AAC)

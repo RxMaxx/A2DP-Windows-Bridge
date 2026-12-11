@@ -513,9 +513,9 @@ NEGOTIATION = {
     # Sony headphones that list LDAC only in their sound quality mode (the
     # generic codec switch, vendor::CodecSwitch; developer mode only for now):
     # LDAC chosen sets it and connects again, on either generation (the
-    # first one told by its control service, without a Device ID), also when
-    # they ask to confirm and restart for it; left alone with the mode on,
-    # when they answer nothing, or with another maker's Device ID; set back
+    # first one told by its control service, without a Device ID, or beside
+    # a chip maker's), also when they ask to confirm and restart for it; left
+    # alone with the mode on, or when they answer nothing; set back
     # when LDAC still does not come, and not asked again once the mode was
     # on already. The hint names Sony's app whenever LDAC falls back on them,
     # also with developer mode off (protocol unused)
@@ -527,14 +527,14 @@ NEGOTIATION = {
     'sony-no-mode': ('ldac', SONY_SINK + ['--sony', 'off', '--sony-silent'], 'aac', SONY_NAME),
     'sony-no-ldac': ('ldac', SONY_SINK + ['--sony', 'off', '--sony-no-ldac'], 'aac', SONY_NAME),
     'sony-already-set': ('ldac', SONY_SINK + ['--sony', 'on', '--sony-no-ldac'], 'aac', SONY_NAME + ['--sessions', '2']),
-    'sony-other-vendor': ('ldac', SONY_SINK + ['--sony', 'off'] + OTHER_VENDOR, 'aac', SONY_NAME),
+    'sony-chip-device-id': ('ldac', SONY_SINK + ['--sony', 'off'] + OTHER_VENDOR, 'ldac', SONY_NAME),
     'sony-developer-off': ('ldac', SONY_SINK + ['--sony', 'off'], 'aac', SONY_NAME),
     # Nothing earbuds that list LDAC or LHDC V5 only while their hi-res codec
     # setting selects it (developer mode only for now): the codec chosen sets
     # it and connects again, also when they restart for it or list no Device
-    # ID (their control service tells them); left alone with the setting on,
-    # when they answer nothing, when their model lacks the codec, or with
-    # another maker's Device ID; set back when the codec still does not
+    # ID or a chip maker's (their control service tells them); left alone
+    # with the setting on, when they answer nothing, or when their model
+    # lacks the codec; set back when the codec still does not
     # come. The hint names Nothing's app, also with developer mode off
     'nothing-ldac': ('ldac', NOTHING_SINK + ['--nothing', 'standard'], 'ldac', NOTHING_NAME),
     'nothing-lhdc': ('lhdcv5', NOTHING_SINK + ['--nothing', 'standard'], 'lhdcv5', NOTHING_NAME),
@@ -546,15 +546,15 @@ NEGOTIATION = {
     'nothing-no-ldac': ('ldac', NOTHING_SINK + ['--nothing', 'standard', '--nothing-no-codec'], 'aac', NOTHING_NAME),
     'nothing-model-lacks': ('ldac', NOTHING_SINK + ['--nothing', 'standard', '--nothing-model', 'B155'], 'aac',
                             NOTHING_NAME),
-    'nothing-other-vendor': ('ldac', NOTHING_SINK + ['--nothing', 'standard'] + OTHER_VENDOR, 'aac', NOTHING_NAME),
+    'nothing-chip-device-id': ('ldac', NOTHING_SINK + ['--nothing', 'standard'] + OTHER_VENDOR, 'ldac', NOTHING_NAME),
     'nothing-developer-off': ('ldac', NOTHING_SINK + ['--nothing', 'standard'], 'aac', NOTHING_NAME),
     # Soundcore earbuds that list LDAC only while it is turned on (the
     # generic codec switch; developer mode only for now): LDAC chosen turns
     # it on and connects again, whether the setting is read on its own, from
     # the state, or not at all (taken as off), also when they restart for it,
-    # and when only their service's UUID prefix tells them (no Device ID);
-    # left alone with LDAC on, when they answer nothing, or with another
-    # maker's Device ID; set back off when LDAC still does not come
+    # and when only their service's UUID prefix tells them (no Device ID, or
+    # a chip maker's); left alone with LDAC on, or when they answer nothing;
+    # set back off when LDAC still does not come
     'soundcore-ldac': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off'], 'ldac', SOUNDCORE_NAME),
     'soundcore-ldac-state': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-model', 'b3035'], 'ldac',
                              SOUNDCORE_NAME),
@@ -566,7 +566,8 @@ NEGOTIATION = {
     'soundcore-restart': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-restart'], 'ldac', SOUNDCORE_NAME),
     'soundcore-no-mode': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-silent'], 'aac', SOUNDCORE_NAME),
     'soundcore-no-ldac': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-no-ldac'], 'aac', SOUNDCORE_NAME),
-    'soundcore-other-vendor': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off'] + OTHER_VENDOR, 'aac', SOUNDCORE_NAME),
+    'soundcore-chip-device-id': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off'] + OTHER_VENDOR, 'ldac',
+                                 SOUNDCORE_NAME),
     'soundcore-already-set': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'on', '--soundcore-no-ldac'], 'aac',
                               SOUNDCORE_NAME + ['--sessions', '2']),
     'soundcore-developer-off': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off'], 'aac', SOUNDCORE_NAME),
@@ -588,6 +589,10 @@ NEGOTIATION = {
                            EARFUN_NAME + ['--sessions', '2']),
     'earfun-other-vendor': ('ldac', EARFUN_SINK + ['--earfun', 'aptx'] + OTHER_VENDOR, 'aptxhd', EARFUN_NAME),
     'earfun-developer-off': ('ldac', EARFUN_SINK + ['--earfun', 'aptx'], 'aptxhd', EARFUN_NAME),
+    # Another maker's Device ID and no maker's service: every codec switch
+    # leaves the device alone (developer mode on)
+    'switch-not-theirs': ('ldac', ['--codecs', 'sbc', 'aac', '--log-level', 'INFO'] + OTHER_VENDOR, 'aac',
+                          ['--fallback']),
     # "Always" on another maker's serial port service: one read, nothing written
     'earfun-always-not-earfun': ('ldac', HUAWEI_SINK + ['--huawei', 'off'] + OTHER_VENDOR, 'aac', EARFUN_NAME),
     # Renamed, by the user or in the earbuds: the Device ID tells them, never
@@ -698,15 +703,15 @@ DEV_SETTINGS = {
     # Sony's protocol is developer mode only until tried with real headphones
     **{case: {'debug_mode': True} for case in ('sony-ldac', 'sony-ldac-v1', 'sony-ldac-mode-on', 'sony-restart',
                                                 'sony-no-mode', 'sony-no-ldac', 'sony-already-set',
-                                                'sony-other-vendor')},
+                                                'sony-chip-device-id', 'switch-not-theirs')},
     **{case: {'debug_mode': True} for case in ('nothing-ldac', 'nothing-lhdc', 'nothing-ldac-no-device-id',
                                                 'nothing-ldac-mode-on', 'nothing-restart', 'nothing-no-mode',
-                                                'nothing-no-ldac', 'nothing-model-lacks', 'nothing-other-vendor')},
+                                                'nothing-no-ldac', 'nothing-model-lacks', 'nothing-chip-device-id')},
     # Soundcore's too
     **{case: {'debug_mode': True} for case in ('soundcore-ldac', 'soundcore-ldac-state', 'soundcore-ldac-unread',
                                                 'soundcore-ldac-no-device-id', 'soundcore-ldac-mode-on',
                                                 'soundcore-restart', 'soundcore-no-mode', 'soundcore-no-ldac',
-                                                'soundcore-already-set', 'soundcore-other-vendor')},
+                                                'soundcore-already-set', 'soundcore-chip-device-id')},
     **{case: {'debug_mode': True} for case in ('earfun-ldac', 'earfun-aptx', 'earfun-ldac-mode-on', 'earfun-restart',
                                                 'earfun-no-mode', 'earfun-no-ldac', 'earfun-already-set',
                                                 'earfun-other-vendor')},
@@ -799,7 +804,8 @@ LOG_CHECKS = {
                                   ('bluecaster.log', SONY_HINT, True)],
     'sony-already-set': SONY_CLEAN + [('sink.log', 'Sony control: 0C e602', 1), ('sink.log', 'Sony control: 0C e8', False),
                                       ('bluecaster.log', SONY_HINT, 4)],
-    'sony-other-vendor': [('sink.log', 'Sony control', False), ('bluecaster.log', SONY_HINT, False)],
+    'sony-chip-device-id': SONY_CLEAN + [('sink.log', SONY_V2_SQ, 1), ('sink.log', SONY_V2_STABLE, False),
+                                         ('bluecaster.log', "Sony: Device ID 1:000A:0001 (another maker's, their own service listed)", 1)],
     'sony-developer-off': [('sink.log', 'Sony control', False), ('bluecaster.log', SONY_HINT, True),
                            ('bluecaster.log', 'Sony: its protocol is used only in developer mode', 1)],
     'nothing-ldac': NOTHING_CLEAN + [('sink.log', NOTHING_LDAC, 1), ('sink.log', NOTHING_STANDARD, False),
@@ -826,7 +832,8 @@ LOG_CHECKS = {
     'nothing-model-lacks': NOTHING_CLEAN + [('sink.log', 'Nothing control: F01C', False),
                                             ('bluecaster.log', 'Nothing: model B155 has no LDAC', 1),
                                             ('bluecaster.log', NOTHING_HINT, True)],
-    'nothing-other-vendor': [('sink.log', 'Nothing control', False), ('bluecaster.log', NOTHING_HINT, False)],
+    'nothing-chip-device-id': NOTHING_CLEAN + [('sink.log', NOTHING_LDAC, 1), ('sink.log', NOTHING_STANDARD, False),
+                                               ('bluecaster.log', "Nothing: Device ID 1:000A:0001 (another maker's, their own service listed)", 1)],
     'nothing-developer-off': [('sink.log', 'Nothing control', False), ('bluecaster.log', NOTHING_HINT, True),
                               ('bluecaster.log', 'Nothing: its protocol is used only in developer mode', 1)],
     'soundcore-ldac': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
@@ -853,7 +860,10 @@ LOG_CHECKS = {
     'soundcore-already-set': SOUNDCORE_CLEAN + [('sink.log', 'Soundcore control: 017f', 1),
                                                 ('sink.log', 'Soundcore control: 01ff', False),
                                                 ('bluecaster.log', SOUNDCORE_HINT, True)],
-    'soundcore-other-vendor': [('sink.log', 'Soundcore control', False), ('bluecaster.log', SOUNDCORE_HINT, False)],
+    'soundcore-chip-device-id': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
+                                                   ('bluecaster.log', "Soundcore: Device ID 1:000A:0001 (another maker's, their own service listed)", 1)],
+    'switch-not-theirs': [('bluecaster.log', f'{v}: Device ID 1:000A:0001 (not theirs)', 1)
+                          for v in ('Sony', 'Nothing', 'Soundcore', 'EarFun')],
     'soundcore-developer-off': [('sink.log', 'Soundcore control', False), ('bluecaster.log', SOUNDCORE_HINT, True),
                                 ('bluecaster.log', 'Soundcore: its protocol is used only in developer mode', 1)],
     'earfun-ldac': [('sink.log', EARFUN_LDAC, 1), ('sink.log', EARFUN_APTX, False),

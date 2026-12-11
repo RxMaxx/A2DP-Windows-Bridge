@@ -70,7 +70,8 @@ pub struct Vendor {
     pub services: &'static [&'static str],
     /// Its own service counts also when a Device ID record names another
     /// maker: earbuds whose record gives their chip's maker (vivo TWS 5 Pro:
-    /// Bestechnic, issue #814)
+    /// Bestechnic, issue #814; Sony, Nothing and Soundcore earbuds may do the
+    /// same). See [`Vendor::claim`].
     pub service_over_device_id: bool,
     /// Developer mode's switches of its own (ids; the UI labels them)
     pub options: &'static [&'static str],
@@ -151,7 +152,7 @@ pub const VENDORS: &[Vendor] = &[
         name: "Sony",
         ids: &[(ID_SOURCE_BLUETOOTH, 0x012D), (ID_SOURCE_USB, 0x054C)],
         services: &[sony::SERVICE_V2, sony::SERVICE_V1],
-        service_over_device_id: false,
+        service_over_device_id: true,
         options: &[],
         switch: Some(sony::SWITCH),
         untested: true,
@@ -162,7 +163,7 @@ pub const VENDORS: &[Vendor] = &[
         name: "Nothing",
         ids: &[(ID_SOURCE_BLUETOOTH, 0x0CCB)],
         services: &[nothing::SERVICE],
-        service_over_device_id: false,
+        service_over_device_id: true,
         options: &[],
         switch: Some(nothing::SWITCH),
         untested: true,
@@ -174,7 +175,7 @@ pub const VENDORS: &[Vendor] = &[
         name: "Soundcore",
         ids: &[(ID_SOURCE_BLUETOOTH, 0x0CC2)],
         services: &[soundcore::SERVICES],
-        service_over_device_id: false,
+        service_over_device_id: true,
         options: &[],
         switch: Some(soundcore::SWITCH),
         untested: true,
@@ -254,11 +255,52 @@ pub fn of(d: DeviceId) -> Option<&'static Vendor> {
     VENDORS.iter().find(|v| v.made(d))
 }
 
+/// What makes a device a vendor's, or not ([`Vendor::claim`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Claim {
+    /// Its Device ID is one of the vendor's
+    DeviceId,
+    /// It lists the vendor's own service and gives no Device ID
+    ServiceWithoutDeviceId,
+    /// It lists the vendor's own service, and its Device ID names another
+    /// maker (often the chip's): only for vendors with
+    /// [`Vendor::service_over_device_id`]
+    ServiceOverDeviceId,
+    /// Neither: another maker's Device ID, or no Device ID and no service of
+    /// the vendor's
+    Neither,
+}
+
+impl Claim {
+    /// Whether the device is the vendor's
+    pub fn theirs(self) -> bool {
+        self != Claim::Neither
+    }
+}
+
+impl Vendor {
+    /// Whether a device with this Device ID (if any), listing the vendor's
+    /// own service or not, is the vendor's while its mode is Auto: its
+    /// Device ID is one of the vendor's; or it gives no Device ID and lists
+    /// the vendor's own service; or, for a vendor with
+    /// [`Vendor::service_over_device_id`], it lists that service whatever
+    /// maker its Device ID names
+    pub fn claim(&self, d: Option<DeviceId>, lists_own_service: bool) -> Claim {
+        match d {
+            Some(d) if self.made(d) => Claim::DeviceId,
+            None if lists_own_service => Claim::ServiceWithoutDeviceId,
+            Some(_) if lists_own_service && self.service_over_device_id => Claim::ServiceOverDeviceId,
+            _ => Claim::Neither,
+        }
+    }
+}
+
 /// When a vendor's protocol is used
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
-    /// For the earbuds whose Device ID tells them
+    /// For the earbuds whose Device ID or own service tells them
+    /// ([`Vendor::claim`])
     #[default]
     Auto,
     /// For any earbuds, whatever their Device ID
@@ -345,10 +387,11 @@ mod tests {
         let vivo = vendor(VIVO).unwrap();
         assert!(vivo.lists_own_service(&[record("00000837-D102-11E1-9B23-00025B00A5A5")]));
         assert!(!vivo.lists_own_service(&[record(oppo::OWN_SERVICE)]));
-        // Only vivo's service counts over another maker's Device ID: the
-        // TWS 5 Pro's names Bestechnic (issue #814)
+        // Only vivo's service counts over another maker's Device ID among
+        // the tested vendors: the TWS 5 Pro's names Bestechnic (issue #814).
+        // Sony's, Nothing's and Soundcore's too (developer mode only)
         let over: Vec<&str> = VENDORS.iter().filter(|v| v.service_over_device_id).map(|v| v.id).collect();
-        assert_eq!(over, [VIVO]);
+        assert_eq!(over, [VIVO, SONY, NOTHING, SOUNDCORE]);
         // Either of Sony's two control services
         let sony = vendor(SONY).unwrap();
         assert!(sony.lists_own_service(&[record("956C7B26-D49A-4BA8-B03F-B17D393CB6E2")]));
@@ -375,6 +418,34 @@ mod tests {
         assert!(!vendor(SONY).unwrap().lists_own_service(&[record("0cf12d31-fac3-4553-bd80-d6832e7b3947")]));
         // Without the star, a whole UUID only
         assert!(!service_matches("0cf12d31-fac3-4553-bd80-d6832e7", "0cf12d31-fac3-4553-bd80-d6832e7b3947"));
+    }
+
+    #[test]
+    fn own_service_over_a_chip_makers_device_id() {
+        let id = |vendor| Some(DeviceId { source: ID_SOURCE_BLUETOOTH, vendor, product: 1 });
+        for v in [VIVO, SONY, NOTHING, SOUNDCORE] {
+            let v = vendor(v).unwrap();
+            let own = Some(DeviceId { source: v.ids[0].0, vendor: v.ids[0].1, product: 1 });
+            assert_eq!(v.claim(own, false), Claim::DeviceId, "{}", v.id);
+            assert_eq!(v.claim(None, true), Claim::ServiceWithoutDeviceId, "{}", v.id);
+            // The chip's maker (Qualcomm, Airoha, Bestechnic), or another
+            // vendor's id: the service tells them
+            for other in [0x000A, 0x0094, 0x02B0, 0x027D] {
+                assert_eq!(v.claim(id(other), true), Claim::ServiceOverDeviceId, "{}", v.id);
+                assert_eq!(v.claim(id(other), false), Claim::Neither, "{}", v.id);
+            }
+            assert_eq!(v.claim(None, false), Claim::Neither, "{}", v.id);
+        }
+        // OPPO goes by the Device ID when there is one (and Huawei, Apple
+        // and EarFun list no service of their own)
+        let oppo = vendor(OPPO).unwrap();
+        assert_eq!(oppo.claim(id(0x000A), true), Claim::Neither);
+        assert_eq!(oppo.claim(None, true), Claim::ServiceWithoutDeviceId);
+        assert_eq!(oppo.claim(id(0x079A), false), Claim::DeviceId);
+        for v in [HUAWEI, APPLE, EARFUN] {
+            assert!(vendor(v).unwrap().services.is_empty());
+        }
+        assert!(Claim::ServiceOverDeviceId.theirs() && !Claim::Neither.theirs());
     }
 
     #[test]
