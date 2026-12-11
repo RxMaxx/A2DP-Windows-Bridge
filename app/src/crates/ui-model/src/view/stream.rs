@@ -804,12 +804,17 @@ pub fn bug_report_for(snap: &Snapshot, info: &str, extra: BugReport) -> String {
     bug_report_url(&BugReport {
         version: snap.update.current_version.clone(),
         info: info.to_owned(),
-        adapter: adapter.map(|a| format!("{} ({:04X}:{:04X})", a.display_name, a.vid, a.pid)),
+        adapter: extra.adapter.or_else(|| adapter.map(crate::links::adapter_field)),
         headphones: extra.headphones,
         codec: extra.codec.or_else(|| profile.map(|p| p.codec.clone())),
         capture_mode: extra.capture_mode.or_else(|| profile.map(|p| p.capture_mode.clone())),
         what_happened: extra.what_happened,
         bundle: extra.bundle,
+        windows: extra.windows,
+        // Windows' own radio beside BlueCaster's tells it too, when the
+        // core's facts did not
+        other_adapter: extra.other_adapter.or_else(|| snap.adapter.other_radio.as_ref().map(|_| true)),
+        wifi: extra.wifi,
     })
 }
 

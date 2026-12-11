@@ -59,6 +59,26 @@ pub fn other_radio_text(snap: &Snapshot) -> Option<String> {
     Some(crate::t!(key, &r.name))
 }
 
+/// The adapter in use shares a USB hub (not the PC's own ports) with a
+/// 2.4 GHz receiver of a wireless mouse or keyboard (issue #252)
+pub fn receiver_near_adapter(snap: &Snapshot) -> bool {
+    let Some(active) = snap.adapter.active_instance.as_deref() else { return false };
+    snap.adapter.near_receiver.iter().any(|id| id.eq_ignore_ascii_case(active))
+}
+
+/// Home's hint to move the adapter away from a 2.4 GHz receiver: only
+/// with the receiver on the adapter's hub and the link losing packets now
+/// (the quality's "poor": packets dropped on the way to the headphones, not
+/// audio the PC lost). The caller keeps it shown once it appeared, until
+/// dismissed or the adapter moved: a link that recovers for a moment must
+/// not make it come and go.
+pub fn receiver_hint(snap: &Snapshot, quality: Option<&crate::view::stream::LinkQuality>) -> bool {
+    use crate::view::stream::{QualityCause, QualityStatus};
+    let poor = quality
+        .is_some_and(|q| q.status == QualityStatus::Bad && !q.pc_busy && q.causes.contains(&QualityCause::Drops));
+    poor && snap.stream.state == StreamState::Streaming && receiver_near_adapter(snap)
+}
+
 /// OPPO earbuds turned Hi-Res on and reconnected once for it (issue #237):
 /// said for the stream it happened in, until dismissed
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
