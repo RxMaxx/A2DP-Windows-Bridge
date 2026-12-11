@@ -324,6 +324,8 @@ NOTHING_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'Noth
 NOTHING_NAME = ['--device-name', 'Nothing Ear', '--fallback']
 SOUNDCORE_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'Liberty 4 NC']
 SOUNDCORE_NAME = ['--device-name', 'Liberty 4 NC', '--fallback']
+EARFUN_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'EarFun Air Pro 4']
+EARFUN_NAME = ['--device-name', 'EarFun Air Pro 4', '--fallback']
 OPPO_NAME =['--device-name', 'OPPO Enco Free4']
 OPPO_TWICE = OPPO_NAME + ['--sessions', '2']
 # AirPods' control channel (issue #595; emu_sink.py AirPodsEarbuds): the
@@ -568,6 +570,26 @@ NEGOTIATION = {
     'soundcore-already-set': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'on', '--soundcore-no-ldac'], 'aac',
                               SOUNDCORE_NAME + ['--sessions', '2']),
     'soundcore-developer-off': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off'], 'aac', SOUNDCORE_NAME),
+    # EarFun earbuds that list LDAC or the aptX family, as their codec
+    # setting chooses (the generic codec switch; developer mode only for
+    # now): LDAC or aptX chosen sets it and connects again, also when they
+    # restart for it; left alone with the setting as wanted, when they answer
+    # nothing, or with another maker's Device ID; set back when LDAC still
+    # does not come, and not asked again once the setting was as wanted. The
+    # hint names EarFun's app whenever LDAC falls back on them, also with
+    # developer mode off (protocol unused)
+    'earfun-ldac': ('ldac', EARFUN_SINK + ['--earfun', 'aptx'], 'ldac', EARFUN_NAME),
+    'earfun-aptx': ('aptx', EARFUN_SINK + ['--earfun', 'ldac'], 'aptx', EARFUN_NAME),
+    'earfun-ldac-mode-on': ('ldac', EARFUN_SINK + ['--earfun', 'ldac'], 'ldac', EARFUN_NAME),
+    'earfun-restart': ('ldac', EARFUN_SINK + ['--earfun', 'aptx', '--earfun-restart'], 'ldac', EARFUN_NAME),
+    'earfun-no-mode': ('ldac', EARFUN_SINK + ['--earfun', 'aptx', '--earfun-silent'], 'aptxhd', EARFUN_NAME),
+    'earfun-no-ldac': ('ldac', EARFUN_SINK + ['--earfun', 'aptx', '--earfun-no-ldac'], 'aptxhd', EARFUN_NAME),
+    'earfun-already-set': ('ldac', EARFUN_SINK + ['--earfun', 'ldac', '--earfun-no-ldac'], 'aac',
+                           EARFUN_NAME + ['--sessions', '2']),
+    'earfun-other-vendor': ('ldac', EARFUN_SINK + ['--earfun', 'aptx'] + OTHER_VENDOR, 'aptxhd', EARFUN_NAME),
+    'earfun-developer-off': ('ldac', EARFUN_SINK + ['--earfun', 'aptx'], 'aptxhd', EARFUN_NAME),
+    # "Always" on another maker's serial port service: one read, nothing written
+    'earfun-always-not-earfun': ('ldac', HUAWEI_SINK + ['--huawei', 'off'] + OTHER_VENDOR, 'aac', EARFUN_NAME),
     # Renamed, by the user or in the earbuds: the Device ID tells them, never
     # the name
     'oppo-renamed': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'] + OTHER_NAME, 'lhdcv5',
@@ -685,9 +707,15 @@ DEV_SETTINGS = {
                                                 'soundcore-ldac-no-device-id', 'soundcore-ldac-mode-on',
                                                 'soundcore-restart', 'soundcore-no-mode', 'soundcore-no-ldac',
                                                 'soundcore-already-set', 'soundcore-other-vendor')},
+    **{case: {'debug_mode': True} for case in ('earfun-ldac', 'earfun-aptx', 'earfun-ldac-mode-on', 'earfun-restart',
+                                                'earfun-no-mode', 'earfun-no-ldac', 'earfun-already-set',
+                                                'earfun-other-vendor')},
+    'earfun-always-not-earfun': {'debug_mode': True, 'dev_vendors': {'earfun': {'mode': 'always'}}},
 }
 SONY_V2_SQ, SONY_V2_STABLE = 'Sony control: 0C e80200', 'Sony control: 0C e80201'
 SONY_V1_SQ = 'Sony control: 0C e8010000'
+EARFUN_LDAC, EARFUN_APTX = 'EarFun control: 000A/032E 08', 'EarFun control: 000A/032E 01'
+EARFUN_HINT = 'To use LDAC, turn it on in the EarFun app.'
 SONY_HINT = 'To use LDAC, turn it on in the Sony app.'
 # Every exchange well formed: the host acknowledged each notification with
 # the right bit and kept its own sequence
@@ -828,6 +856,25 @@ LOG_CHECKS = {
     'soundcore-other-vendor': [('sink.log', 'Soundcore control', False), ('bluecaster.log', SOUNDCORE_HINT, False)],
     'soundcore-developer-off': [('sink.log', 'Soundcore control', False), ('bluecaster.log', SOUNDCORE_HINT, True),
                                 ('bluecaster.log', 'Soundcore: its protocol is used only in developer mode', 1)],
+    'earfun-ldac': [('sink.log', EARFUN_LDAC, 1), ('sink.log', EARFUN_APTX, False),
+                    ('bluecaster.log', 'EarFun: codec setting is aptX', 1),
+                    ('bluecaster.log', 'EarFun: codec setting LDAC written (answered)', 1),
+                    ('bluecaster.log', EARFUN_HINT, False)],
+    'earfun-aptx': [('sink.log', EARFUN_APTX, 1), ('sink.log', EARFUN_LDAC, False),
+                    ('bluecaster.log', 'EarFun: codec setting is LDAC', 1)],
+    'earfun-ldac-mode-on': [('sink.log', 'EarFun control', False), ('bluecaster.log', EARFUN_HINT, False)],
+    'earfun-restart': [('sink.log', EARFUN_LDAC, 1), ('sink.log', 'EarFun control: restarting for codec setting 08', 1),
+                       ('bluecaster.log', 'EarFun: codec setting LDAC written, the earbuds restart', 1)],
+    'earfun-no-mode': [('sink.log', 'EarFun control: 000A/032F', 1), ('sink.log', 'EarFun control: 000A/032E', False),
+                       ('bluecaster.log', 'EarFun: no answer to the codec read', 1), ('bluecaster.log', EARFUN_HINT, True)],
+    'earfun-no-ldac': [('sink.log', EARFUN_LDAC, 1), ('sink.log', EARFUN_APTX, 1), ('bluecaster.log', EARFUN_HINT, True)],
+    'earfun-already-set': [('sink.log', 'EarFun control: 000A/032F', 1), ('sink.log', 'EarFun control: 000A/032E', False),
+                           ('bluecaster.log', EARFUN_HINT, True)],
+    'earfun-other-vendor': [('sink.log', 'EarFun control', False), ('bluecaster.log', EARFUN_HINT, False)],
+    'earfun-developer-off': [('sink.log', 'EarFun control', False), ('bluecaster.log', EARFUN_HINT, True),
+                             ('bluecaster.log', 'EarFun: its protocol is used only in developer mode', 1)],
+    'earfun-always-not-earfun': [('sink.log', 'Huawei control: ', 1),
+                                 ('bluecaster.log', 'EarFun: no answer to the codec read', 1)],
     'oppo-renamed': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2),
                      ('bluecaster.log', 'OPPO: Device ID 1:079A:0001 (theirs)', 1)],
     'airpods': AIRPODS_UP + [('sink.log', 'AirPods: listening mode set to 3', 1),

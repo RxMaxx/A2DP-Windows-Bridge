@@ -69,7 +69,8 @@ BLUECASTER_ADDRESS = '00:A2:D0:00:00:01'
 # by it, never by the name.
 VENDOR_DEVICE_IDS = {'huawei': (1, 0x027D, 0x0001), 'oppo': (1, 0x079A, 0x0001), 'airpods': (1, 0x004C, 0x2014),
                      'vivo': (1, 0x0837, 0x0001), 'sony': (1, 0x012D, 0x0001),
-                     'nothing': (1, 0x0CCB, 0x0001), 'soundcore': (1, 0x0CC2, 0x0001)}
+                     'nothing': (1, 0x0CCB, 0x0001), 'soundcore': (1, 0x0CC2, 0x0001),
+                     'earfun': (1, 0x0D72, 0x0001)}
 SINK_ADDRESS = '00:A2:D0:00:00:02'
 # A second BlueCaster on the link (--second-port): the A2DP sink tool's
 # BlueCaster to BlueCaster case
@@ -1001,6 +1002,8 @@ class NothingEarbuds:
         await asyncio.sleep(4)
         await self.device.set_connectable(True)
         log.info('Nothing control: accepting connections again')
+
+
 def soundcore_packet(command, body):
     """A packet of the earbuds' protocol, from the earbuds (app/src/crates/core/src/vendor/soundcore.rs)."""
     data = b'\x09\xff\x00\x00\x01' + command + struct.pack('<H', 10 + len(body)) + body
@@ -1088,6 +1091,81 @@ class SoundcoreEarbuds:
         await asyncio.sleep(5)
         await self.device.set_connectable(True)
         log.info('Soundcore control: accepting connections again')
+
+
+def earfun_packet(command, payload):
+    """A packet of the earbuds' protocol (app/src/crates/core/src/vendor/earfun.rs)."""
+    return bytes([0xFF, 0x04, 0x00, len(payload)]) + struct.pack('>HH', 0x000A, command) + payload
+
+
+class EarfunEarbuds:
+    """The serial port service of EarFun earbuds: their codec setting (0x00
+    stable connection, 0x01 aptX, 0x03 aptX Adaptive, 0x08 LDAC) decides
+    the codecs listed: LDAC with 0x08 only, aptX and aptX HD with 0x01, aptX
+    and aptX Adaptive with 0x03. Answers carry the top bit and a status
+    byte. silent: nothing answered. no_ldac: the setting changes, LDAC is
+    never listed. restart: a write drops the link, and no connection is
+    accepted for 5 s."""
+
+    VALUES = {'stable': 0x00, 'aptx': 0x01, 'aptxad': 0x03, 'ldac': 0x08}
+    CODECS = {'ldac', 'aptx', 'aptxhd', 'aptxad'}
+
+    def __init__(self, device, setting, silent, no_ldac, restart):
+        self.device, self.value = device, self.VALUES[setting]
+        self.silent, self.no_ldac, self.restart = silent, no_ldac, restart
+        self.connection = None
+        self.buf = b''
+        device.on('connection', self.on_connection)
+        served = Server(device).listen(self.on_dlc, 0)
+        device.sdp_service_records[0x0001000B] = make_service_sdp_records(
+            0x0001000B, served, UUID.from_16_bits(0x1101))
+
+    def listed(self, name):
+        """Whether the sink lists codec `name` with the setting in force."""
+        if self.value == 0x08:
+            return name == 'ldac' and not self.no_ldac
+        if self.value == 0x01:
+            return name in ('aptx', 'aptxhd')
+        if self.value in (0x03, 0x13):
+            return name in ('aptx', 'aptxad')
+        return False
+
+    def on_connection(self, connection):
+        self.connection = connection
+
+    def on_dlc(self, dlc):
+        log.info('EarFun control channel open')
+        self.buf = b''
+        dlc.sink = lambda data: self.on_data(dlc, data)
+
+    def on_data(self, dlc, data):
+        self.buf += data
+        while len(self.buf) >= 8:
+            length = self.buf[3]
+            if len(self.buf) < 8 + length:
+                return
+            vendor, command = struct.unpack('>HH', self.buf[4:8])
+            payload, self.buf = self.buf[8:8 + length], self.buf[8 + length:]
+            log.info('EarFun control: %04X/%04X %s', vendor, command, payload.hex())
+            if self.silent or vendor != 0x000A:
+                continue
+            if command == 0x032F:
+                dlc.write(earfun_packet(0x832F, bytes([0, self.value])))
+            elif command == 0x032E and payload:
+                self.value = payload[0]
+                if self.restart:
+                    log.info('EarFun control: restarting for codec setting %02X', self.value)
+                    asyncio.ensure_future(self.restart_link())
+                else:
+                    dlc.write(earfun_packet(0x832E, b'\0'))
+
+    async def restart_link(self):
+        await asyncio.sleep(0.2)
+        await self.connection.disconnect()
+        await self.device.set_connectable(False)
+        await asyncio.sleep(5)
+        await self.device.set_connectable(True)
+        log.info('EarFun control: accepting connections again')
 
 
 class EchoService:
@@ -1352,6 +1430,9 @@ async def main(args):
     if args.soundcore:
         soundcore = SoundcoreEarbuds(device, args.soundcore == 'on', args.soundcore_model, args.soundcore_silent,
                                      args.soundcore_no_ldac, args.soundcore_restart)
+    earfun = None
+    if args.earfun:
+        earfun = EarfunEarbuds(device, args.earfun, args.earfun_silent, args.earfun_no_ldac, args.earfun_restart)
     if args.airpods:
         AirPodsEarbuds(device, args.airpods, args.airpods_opens, args.airpods_silent_connect,
                        args.airpods_no_adaptive)
@@ -1520,9 +1601,15 @@ async def main(args):
                                                                          args.aptxad_r2, args.aptxad_rates,
                                                                          oppo is not None and not oppo.unlimited,
                                                                          args.aptxll_ext, args.ssc_flags)):
+            # Huawei's, Sony's and Soundcore's setting adds LDAC, Nothing's
+            # adds LDAC or LHDC V5 to --codecs; EarFun's alone decides its
+            # codecs, whatever --codecs says
             ldac_on = (huawei and huawei.ldac) or (sony and sony.ldac) or (soundcore and soundcore.ldac)
             vendor_on = nothing is not None and nothing.lists(name)
-            if args.codecs and name not in args.codecs and not (name == 'ldac' and ldac_on) and not vendor_on:
+            if earfun and name in EarfunEarbuds.CODECS:
+                if not earfun.listed(name):
+                    continue
+            elif args.codecs and name not in args.codecs and not (name == 'ldac' and ldac_on) and not vendor_on:
                 continue
             # BTstack 1.8.1 keeps at most 10 discovered SEPs (a2dp.c
             # AVDTP_MAX_SEP_NUM) and overflows its array beyond that: aptX
@@ -1970,6 +2057,12 @@ if __name__ == '__main__':
     parser.add_argument('--soundcore-no-ldac', action='store_true', help='with --soundcore, never list LDAC')
     parser.add_argument('--soundcore-restart', action='store_true',
                         help='with --soundcore, drop the link after a write and refuse connections for 5 s')
+    parser.add_argument('--earfun', choices=list(EarfunEarbuds.VALUES),
+                        help='serve the serial port service of EarFun earbuds, codec setting as given')
+    parser.add_argument('--earfun-silent', action='store_true', help='with --earfun, answer nothing')
+    parser.add_argument('--earfun-no-ldac', action='store_true', help='with --earfun, never list LDAC')
+    parser.add_argument('--earfun-restart', action='store_true',
+                        help='with --earfun, drop the link at a codec write and refuse connections for 5 s')
     parser.add_argument('--airpods', choices=sorted(AirPodsEarbuds.MODELS),
                         help="serve AirPods' control channel (L2CAP PSM 0x1001) as this model")
     parser.add_argument('--airpods-opens', action='store_true',

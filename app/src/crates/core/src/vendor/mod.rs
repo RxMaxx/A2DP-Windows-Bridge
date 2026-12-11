@@ -16,6 +16,7 @@
 
 pub mod apple;
 mod channel;
+pub mod earfun;
 pub mod huawei;
 pub mod nothing;
 pub mod oppo;
@@ -88,6 +89,7 @@ pub const VIVO: &str = "vivo";
 pub const SONY: &str = "sony";
 pub const NOTHING: &str = "nothing";
 pub const SOUNDCORE: &str = "soundcore";
+pub const EARFUN: &str = "earfun";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -175,6 +177,19 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(soundcore::SWITCH),
+        untested: true,
+    },
+    // EarFun: LDAC or the aptX family, as their codec setting chooses. Their
+    // Device ID record may name the chip's maker instead; their control
+    // service is the common serial port one.
+    Vendor {
+        id: EARFUN,
+        name: "EarFun",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0D72)],
+        services: &[],
+        service_over_device_id: false,
+        options: &[],
+        switch: Some(earfun::SWITCH),
         untested: true,
     },
 ];
@@ -342,6 +357,8 @@ mod tests {
         let nothing = vendor(NOTHING).unwrap();
         assert!(nothing.lists_own_service(&[record("AEAC4A03-DFF5-498F-843A-34487CF133EB")]));
         assert!(!nothing.lists_own_service(&[record(sony::SERVICE_V2)]));
+        // EarFun's serial port service is not theirs alone
+        assert!(!vendor(EARFUN).unwrap().lists_own_service(&[record("00001101-0000-1000-8000-00805f9b34fb")]));
     }
 
     #[test]
@@ -364,7 +381,7 @@ mod tests {
     fn switches_and_hints() {
         // Untested switches so far
         let switched: Vec<_> = VENDORS.iter().filter(|v| v.switch.is_some()).map(|v| (v.id, v.untested)).collect();
-        assert_eq!(switched, [(SONY, true), (NOTHING, true), (SOUNDCORE, true)]);
+        assert_eq!(switched, [(SONY, true), (NOTHING, true), (SOUNDCORE, true), (EARFUN, true)]);
         let id = |source, vendor| DeviceId { source, vendor, product: 0 };
         assert_eq!(app_hint(id(1, 0x012D), CodecKind::Ldac), Some("Sony"));
         assert_eq!(app_hint(id(2, 0x054C), CodecKind::Ldac), Some("Sony"));
@@ -399,6 +416,7 @@ mod tests {
         assert_eq!(of(id(2, 0x054C)).map(|v| v.id), Some(SONY));
         assert_eq!(of(id(1, 0x0CCB)).map(|v| v.id), Some(NOTHING));
         assert_eq!(of(id(1, 0x0CC2)).map(|v| v.id), Some(SOUNDCORE));
+        assert_eq!(of(id(1, 0x0D72)).map(|v| v.id), Some(EARFUN));
         // A chip maker's id (Qualcomm)
         assert_eq!(of(id(1, 0x000A)).map(|v| v.id), None);
         for v in VENDORS {
