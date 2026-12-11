@@ -15,6 +15,7 @@ pub mod compat;
 pub mod crossfeed;
 pub mod default_input;
 pub mod devices;
+pub mod environment;
 mod health;
 pub mod hid;
 pub mod le_channels;
