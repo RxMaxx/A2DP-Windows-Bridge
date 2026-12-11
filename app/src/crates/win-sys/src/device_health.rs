@@ -10,11 +10,14 @@
 
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_DEVNODE_STATUS_FLAGS, CM_Get_Child, CM_Get_DevNode_PropertyW, CM_Get_DevNode_Status, CM_Get_Device_IDW,
-    CM_Get_Sibling, CM_PROB, CR_SUCCESS, DN_DRIVER_LOADED, DN_HAS_PROBLEM, DN_NEED_RESTART, DN_STARTED,
+    CM_Get_Parent, CM_Get_Sibling, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_PROB, CR_SUCCESS, DN_DRIVER_LOADED,
+    DN_HAS_PROBLEM, DN_NEED_RESTART, DN_STARTED,
 };
 use windows::Win32::Devices::Properties::{
     DEVPKEY_Device_ProblemStatus, DEVPROP_TYPE_INT32, DEVPROP_TYPE_NTSTATUS, DEVPROP_TYPE_UINT32, DEVPROPTYPE,
 };
+
+use windows::core::HSTRING;
 
 use crate::driver::{DriverInfo, DriverKind};
 use crate::usb_adapters::{DevInfoSet, UsbClass, parse_usb_class_id};
@@ -137,6 +140,21 @@ pub fn interface_number(instance_id: &str) -> Option<u8> {
     let upper = instance_id.to_ascii_uppercase();
     let at = upper.find("&MI_")? + 4;
     u8::from_str_radix(upper.get(at..at + 2)?, 16).ok()
+}
+
+/// The device node of a present device, by its instance ID
+pub(crate) fn locate(instance_id: &str) -> Option<u32> {
+    let mut devinst = 0u32;
+    // SAFETY: NUL-terminated ID and out pointer.
+    let cr = unsafe { CM_Locate_DevNodeW(&mut devinst, &HSTRING::from(instance_id), CM_LOCATE_DEVNODE_NORMAL) };
+    (cr == CR_SUCCESS).then_some(devinst)
+}
+
+/// The parent device node (a USB device's hub, a function's device)
+pub(crate) fn parent(devinst: u32) -> Option<u32> {
+    let mut parent = 0u32;
+    // SAFETY: valid devinst and out pointer.
+    (unsafe { CM_Get_Parent(&mut parent, devinst, 0) } == CR_SUCCESS).then_some(parent)
 }
 
 /// The device instance ID of a device node

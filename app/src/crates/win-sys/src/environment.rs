@@ -16,8 +16,7 @@ use std::time::Duration;
 
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_GETIDLIST_FILTER_ENUMERATOR, CM_GETIDLIST_FILTER_PRESENT, CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW,
-    CM_Get_Device_IDW, CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_Open_DevNode_Key,
-    CM_REGISTRY_HARDWARE, CR_SUCCESS, RegDisposition_OpenExisting,
+    CM_Open_DevNode_Key, CM_REGISTRY_HARDWARE, CR_SUCCESS, RegDisposition_OpenExisting,
 };
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HLOCAL, LocalFree, WIN32_ERROR};
 use windows::Win32::System::Power::{
@@ -406,24 +405,7 @@ pub fn device_power(instance_id: &str) -> Vec<(&'static str, u32)> {
     DEVICE_POWER_VALUES.iter().filter_map(|&(sub, name)| key_dword(&key, sub, name).map(|v| (name, v))).collect()
 }
 
-fn locate(instance_id: &str) -> Option<u32> {
-    let mut devinst = 0u32;
-    // SAFETY: NUL-terminated instance ID and an out value
-    let cr = unsafe { CM_Locate_DevNodeW(&mut devinst, &HSTRING::from(instance_id), CM_LOCATE_DEVNODE_NORMAL) };
-    (cr == CR_SUCCESS).then_some(devinst)
-}
-
-fn device_id(devinst: u32) -> Option<String> {
-    let mut buf = [0u16; 512];
-    // SAFETY: a device node and a buffer with its length
-    (unsafe { CM_Get_Device_IDW(devinst, &mut buf, 0) } == CR_SUCCESS).then(|| crate::autostart::utf16_string(&buf))
-}
-
-fn parent(devinst: u32) -> Option<u32> {
-    let mut p = 0u32;
-    // SAFETY: a device node and an out value
-    (unsafe { CM_Get_Parent(&mut p, devinst, 0) } == CR_SUCCESS).then_some(p)
-}
+use crate::device_health::{device_id, locate, parent};
 
 /// A present USB device (not one function of a composite device) and the
 /// hub it is plugged into

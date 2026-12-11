@@ -53,18 +53,18 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_Device_Interface_List_SizeW, CM_Get_Device_Interface_ListW,
 };
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_Query_And_Remove_SubTreeW,
-    CM_REENUMERATE_ASYNCHRONOUS, CM_REENUMERATE_FLAGS, CM_REENUMERATE_RETRY_INSTALLATION, CM_REENUMERATE_SYNCHRONOUS,
-    CM_REMOVE_NO_RESTART, CM_REMOVE_UI_NOT_OK, CM_Reenumerate_DevNode, CM_Set_DevNode_PropertyW,
-    CMP_WaitNoPendingInstallEvents, CR_SUCCESS, DI_ENUMSINGLEINF, DI_FLAGSEX_ALLOWEXCLUDEDDRVS, DI_NEEDREBOOT,
-    DI_NEEDRESTART, DICS_ENABLE, DICS_FLAG_GLOBAL, DICS_PROPCHANGE, DIF_PROPERTYCHANGE, DIGCF_ALLCLASSES,
-    DIGCF_PRESENT, DIIDFLAG_NOFINISHINSTALLUI, DIREG_DEV, DIUNINSTALLDRIVER_FLAGS, DiInstallDevice, DiUninstallDevice,
-    DiUninstallDriverW, PNP_VETO_TYPE, SETUP_DI_STATE_CHANGE, SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA,
-    SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W, SP_DRVINFO_DETAIL_DATA_W, SP_PROPCHANGE_PARAMS, SPDIT_CLASSDRIVER,
-    SPDRP_CLASSGUID, SetupDiBuildDriverInfoList, SetupDiCallClassInstaller, SetupDiCreateDevRegKeyW,
-    SetupDiDestroyDriverInfoList, SetupDiEnumDeviceInfo, SetupDiEnumDriverInfoW, SetupDiGetClassDevsW,
-    SetupDiGetDeviceInstallParamsW, SetupDiGetDriverInfoDetailW, SetupDiOpenDevRegKey, SetupDiSetClassInstallParamsW,
-    SetupDiSetDeviceInstallParamsW, SetupDiSetDeviceRegistryPropertyW, SetupDiSetSelectedDriverW,
+    CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_Query_And_Remove_SubTreeW, CM_REENUMERATE_ASYNCHRONOUS,
+    CM_REENUMERATE_FLAGS, CM_REENUMERATE_RETRY_INSTALLATION, CM_REENUMERATE_SYNCHRONOUS, CM_REMOVE_NO_RESTART,
+    CM_REMOVE_UI_NOT_OK, CM_Reenumerate_DevNode, CM_Set_DevNode_PropertyW, CMP_WaitNoPendingInstallEvents, CR_SUCCESS,
+    DI_ENUMSINGLEINF, DI_FLAGSEX_ALLOWEXCLUDEDDRVS, DI_NEEDREBOOT, DI_NEEDRESTART, DICS_ENABLE, DICS_FLAG_GLOBAL,
+    DICS_PROPCHANGE, DIF_PROPERTYCHANGE, DIGCF_ALLCLASSES, DIGCF_PRESENT, DIIDFLAG_NOFINISHINSTALLUI, DIREG_DEV,
+    DIUNINSTALLDRIVER_FLAGS, DiInstallDevice, DiUninstallDevice, DiUninstallDriverW, PNP_VETO_TYPE,
+    SETUP_DI_STATE_CHANGE, SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W,
+    SP_DRVINFO_DETAIL_DATA_W, SP_PROPCHANGE_PARAMS, SPDIT_CLASSDRIVER, SPDRP_CLASSGUID, SetupDiBuildDriverInfoList,
+    SetupDiCallClassInstaller, SetupDiCreateDevRegKeyW, SetupDiDestroyDriverInfoList, SetupDiEnumDeviceInfo,
+    SetupDiEnumDriverInfoW, SetupDiGetClassDevsW, SetupDiGetDeviceInstallParamsW, SetupDiGetDriverInfoDetailW,
+    SetupDiOpenDevRegKey, SetupDiSetClassInstallParamsW, SetupDiSetDeviceInstallParamsW,
+    SetupDiSetDeviceRegistryPropertyW, SetupDiSetSelectedDriverW,
 };
 use windows::Win32::Devices::Properties::{
     DEVPKEY_Device_Address, DEVPKEY_Device_DriverInfPath, DEVPKEY_Device_SafeRemovalRequiredOverride,
@@ -80,10 +80,11 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Registry::{KEY_READ, REG_DWORD, REG_MULTI_SZ};
 use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
-use windows::core::{BOOL, GUID, HSTRING, PCWSTR};
+use windows::core::{BOOL, GUID, PCWSTR};
 
 use crate::autostart::RegKey;
 use crate::device_health::{DevNodeStatus, LadderOutcome, RepairGoal, RepairStep, run_ladder};
+use crate::device_health::{locate, parent as parent_of};
 use crate::elevation::is_elevated;
 use crate::generated_package::{self, Generated, InfUser, Refusal};
 use crate::usb_adapters::{DevInfoSet, OwnedHandle, format_guid, parse_multi_sz};
@@ -1380,12 +1381,6 @@ fn run_step(instance_id: &str, step: RepairStep, fixed: fn(&DriverState) -> bool
 }
 
 /// The parent device node (a USB device's hub, a function's device)
-fn parent_of(devinst: u32) -> Option<u32> {
-    let mut parent = 0u32;
-    // SAFETY: valid devinst and out pointer.
-    (unsafe { CM_Get_Parent(&mut parent, devinst, 0) } == CR_SUCCESS).then_some(parent)
-}
-
 fn is_winusb_model(section: &str, _description: &str) -> bool {
     section.eq_ignore_ascii_case(WINUSB_SECTION)
 }
@@ -1557,11 +1552,7 @@ fn undo_assign(
 fn uninstall_and_reenumerate(set: &DevInfoSet, data: &SP_DEVINFO_DATA, instance_id: &str) -> Result<bool, DriverError> {
     // The parent (the hub port) must be found before the device is gone
     let devnode = locate(instance_id);
-    let parent = devnode.and_then(|dev| {
-        let mut parent = 0u32;
-        // SAFETY: valid devinst and out pointer.
-        (unsafe { CM_Get_Parent(&mut parent, dev, 0) } == CR_SUCCESS).then_some(parent)
-    });
+    let parent = devnode.and_then(parent_of);
     tracing::debug!("driver: uninstalling {instance_id} (parent devnode {parent:?})");
     if let Some(devnode) = devnode {
         stop_device(devnode);
@@ -1829,11 +1820,7 @@ fn replug(instance_id: &str) -> Option<DriverState> {
 fn hub_port(devinst: u32) -> Option<(Vec<u16>, u32)> {
     let mut dev = devinst;
     for _ in 0..4 {
-        let mut parent = 0u32;
-        // SAFETY: valid devinst and out pointer.
-        if unsafe { CM_Get_Parent(&mut parent, dev, 0) } != CR_SUCCESS {
-            return None;
-        }
+        let parent = parent_of(dev)?;
         if let Some(path) = hub_interface(parent) {
             // A USB device's address is its port number on the hub
             let mut ty = DEVPROPTYPE::default();
@@ -1898,14 +1885,6 @@ fn hub_interface(devinst: u32) -> Option<Vec<u16>> {
 /// Present on WinUSB and working: the switch is done
 fn running_on_winusb(state: &DriverState) -> bool {
     state.present && state.kind == DriverKind::WinUsb && state.problem_code.is_none() && !state.status.need_restart
-}
-
-/// The devinst of a present device
-fn locate(instance_id: &str) -> Option<u32> {
-    let mut devinst = 0u32;
-    // SAFETY: NUL-terminated ID and out pointer.
-    let cr = unsafe { CM_Locate_DevNodeW(&mut devinst, &HSTRING::from(instance_id), CM_LOCATE_DEVNODE_NORMAL) };
-    (cr == CR_SUCCESS).then_some(devinst)
 }
 
 fn open(instance_id: &str) -> Result<(DevInfoSet, SP_DEVINFO_DATA), DriverError> {
