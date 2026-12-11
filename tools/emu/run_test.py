@@ -1897,6 +1897,19 @@ LINK_CASES = {
         ('sink.log', r'stream opened \(ldac\)', True),
         ('sink.log', r'A2DP closed.*stream opened', False),
     ]),
+    # ...on BlueCaster's own A2DP connection, while BTstack discovers the
+    # capabilities, which it then leaves unfinished (EDIFIER W830NB, issue
+    # #775): the reconnect waited 30 s for them
+    'device-stream-on-discover': (['--turn-off-after', '4', '--opens-stream-on-discover'],
+                                  ['-c', 'ldac', '--duration', '16', '--wait-off'], [
+        ('sink.log', r'turned on.*stream opened \(ldac\)', True),
+        ('bluecaster.log', r'opened the stream itself during the capability discovery'
+                           r'.*opened the stream itself, starting LDAC on it.*reconnected on attempt 1', True),
+        ('bluecaster.log', r'connection timed out|reconnect attempt 1 failed', False),
+        # BTstack took the START accept for the DISCOVER answer and sent
+        # nothing: every packet after the reconnect was dropped
+        ('bluecaster.log', r'stream health 1 summary:.*encode: [^|]*drops 0 \|', True),
+    ]),
     # Headphones that page the PC after its Disconnect and open A2DP
     # themselves, then end the link when the PC closes that connection (Sony,
     # issue #602): Connect goes over their connection
