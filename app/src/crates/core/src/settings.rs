@@ -353,6 +353,11 @@ pub struct Settings {
     pub remote_sink: String,
 
     pub last_profile: String,
+    /// A session of `last_profile` was running when BlueCaster last stopped
+    /// without the user's Disconnect or Exit (the PC shut down or
+    /// restarted): the next start connects it again while reconnecting is
+    /// on (issue #829)
+    pub resume_session: bool,
 
     /// LE Audio: BTstack starts with LE (SM, GATT, ISO) and LE Audio
     /// profiles can stream. Kept in step with `le_mode` (on unless
@@ -611,6 +616,7 @@ impl Default for Settings {
             afh: default_afh(),
             remote_sink: String::new(),
             last_profile: String::new(),
+            resume_session: false,
             le_audio_experimental: true,
             le_mode: LE_MODE_BOTH.to_owned(),
             device_modes: BTreeMap::new(),

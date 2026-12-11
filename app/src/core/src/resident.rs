@@ -664,6 +664,8 @@ pub fn run(args: &[String]) -> i32 {
             .expect("spawning the service event thread");
     }
     state.watch_idle_listen();
+    // The session that ran when the PC shut down (issue #829)
+    state.resume_last_session();
     {
         let state = state.clone();
         let quit = proxy.clone();

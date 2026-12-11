@@ -905,4 +905,5 @@ Dans le journal, `signaling connection failed (0x66)` signifie que le casque a g
 #### Reconnexion {#reconnecting}
 
 - BlueCaster rétablit automatiquement une connexion perdue, jusqu'à 10 tentatives, ainsi qu'à la sortie de veille du PC.
+- BlueCaster reconnecte le casque à l'ouverture de session Windows s'il était encore connecté lors de l'arrêt ou du redémarrage du PC. Ce n'est pas le cas après **Déconnecter** ou **Quitter**.
 - Désactivez **Périphériques audio > Reconnecter automatiquement** si vous faites passer le casque du PC à un téléphone en l'éteignant puis en le rallumant. BlueCaster libère alors l'adaptateur après une connexion perdue. Reconnectez le casque avec **Connecter** dans l'Accueil.

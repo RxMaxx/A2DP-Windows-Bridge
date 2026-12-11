@@ -3341,6 +3341,14 @@ impl Service {
         }
     }
 
+    /// A stack runs, or an adapter is there to start one on (USB adapters
+    /// come some seconds after Windows starts)
+    pub fn adapter_available(&self) -> bool {
+        self.host().is_some()
+            || self.inner.opts.hci_tcp.is_some()
+            || crate::adapter::free_winusb_present(&self.inner.adapter_to_open(), self.inner.adapter_filter())
+    }
+
     /// Starts the stack while nothing streams or scans, so that saved
     /// headphones that are turned on find the PC and connect to it
     /// ([`ServiceEvent::DeviceBack`]). Nothing is sent to any device. Only
