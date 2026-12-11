@@ -2130,9 +2130,13 @@ fn parse_key(text: &str) -> Option<[u8; 32]> {
 fn pc_link_receive(a: &Args, service: &Service) {
     let port = a.pc_link_port.unwrap_or(ipc::PC_LINK_PORT);
     let link = service.pc_link();
-    let (me, pairings) = match a.pc_link_key {
-        Some(key) => bluecaster_core::pc_link::test_receive(key),
-        None => (link.identity(), link.stored_pairings()),
+    let (me, pairings) = match (a.pc_link_key, link.identity()) {
+        (Some(key), _) => bluecaster_core::pc_link::test_receive(key),
+        (None, Some(me)) => (me, link.stored_pairings()),
+        (None, None) => {
+            eoutln!("pc link: error.pc_link_keys_unreadable");
+            return;
+        }
     };
     if a.pc_link_key.is_none() && pairings.is_empty() && !a.pc_link_pairing {
         eoutln!("pc link: no PC paired in the settings folder (pair with --pc-link-pairing, or use --pc-link-key)");
@@ -2188,9 +2192,13 @@ fn pc_link_pairing(
     let s = bluecaster_core::settings::Settings::load(&dir).pc_link;
     let to =
         if s.send_to.trim().is_empty() { s.paired.last().map(|p| p.id.clone()).unwrap_or_default() } else { s.send_to };
-    match link.paired_with(&to) {
-        Some(p) => Some((link.identity(), p)),
-        None => {
+    match (link.paired_with(&to), link.identity()) {
+        (Some(p), Some(me)) => Some((me, p)),
+        (Some(_), None) => {
+            eoutln!("pc link: error.pc_link_keys_unreadable");
+            None
+        }
+        (None, _) => {
             eoutln!("pc link: no PC paired in the settings folder (pair with --pc-link-pair, or use --pc-link-key)");
             None
         }
@@ -2209,7 +2217,10 @@ fn pc_link_send(a: &Args, host: &str, running: &AtomicBool) -> i32 {
     let dir = bluecaster_core::paths::config_dir();
     link.set_store(&dir, std::sync::Arc::new(FileOwner::new(&dir, |_| {})));
     let Some((me, pairing)) = pc_link_pairing(a, host, port, &link) else { return 2 };
-    let mic = MicConfig { on: a.pc_link_mic.is_some(), output: a.pc_link_mic.clone().unwrap_or_default() };
+    // The test switch: a path ending in .wav is a file written here
+    let output = a.pc_link_mic.clone().unwrap_or_default();
+    let file = output.to_ascii_lowercase().ends_with(".wav");
+    let mic = MicConfig { on: a.pc_link_mic.is_some(), output, file };
     let config = Config::Send { host: host.trim().to_string(), port, source, me, pairing: Some(pairing), mic };
     link.force(config, &tx);
     outln!("pc link: sending {} to port {port}", if a.test_tone { "the test tone" } else { "this PC's audio" });

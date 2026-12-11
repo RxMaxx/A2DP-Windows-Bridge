@@ -22,9 +22,9 @@ use crate::crypto::{self, Bucket, OpenError, Opener, Sealer};
 use crate::mic::{MicFeed, MicShared, MicSource, SeqTrack, mic_ring};
 use crate::pairing::{self, Desk};
 use crate::wire::{
-    self, AUDIO_PREFIX, DIR_TO_RECEIVER, DIR_TO_SENDER, HEADER, HELLO_WANTS_MIC, Header, ID_LEN, KEY_LEN, MAC_LEN,
-    MAX_DATAGRAM, MAX_FRAMES, MAX_NAME, MIC_PREFIX, NONCE_LEN, PAIR_START_LEN, REPORT_PLAIN, SESSION_ACCEPT_LEN, id_at,
-    kind,
+    self, AUDIO_PREFIX, COOKIE_LEN, DIR_TO_RECEIVER, DIR_TO_SENDER, HEADER, HELLO_WANTS_MIC, Header, ID_LEN, KEY_LEN,
+    MAC_LEN, MAX_DATAGRAM, MAX_FRAMES, MAX_NAME, MIC_PREFIX, NONCE_LEN, PAIR_START_LEN, REPORT_PLAIN,
+    SESSION_ACCEPT_LEN, SESSION_COOKIE_LEN, id_at, kind,
 };
 use crate::{Identity, PAIRING_OPEN_FOR, Pairing, PeerId};
 
@@ -48,8 +48,6 @@ const LOG_EVERY: Duration = Duration::from_secs(10);
 /// Joins and restarts are logged at most this often (a sender restarting on
 /// every packet does not fill the log)
 const JOIN_LOG_EVERY: Duration = Duration::from_secs(5);
-/// Handshakes answered and waiting for their first sealed packet
-pub(crate) const MAX_PENDING: usize = 8;
 /// A handshake without a sealed packet within this is dropped
 const PENDING_TTL: Duration = Duration::from_secs(5);
 /// Handshake nonces remembered: an init seen again is a replay
@@ -169,11 +167,31 @@ pub struct ReceiverConfig {
     pub pairings: Vec<Pairing>,
 }
 
-/// A paired PC, with its handshake key
+/// The cookie secret is replaced this often; a cookie holds for one to
+/// two of these
+const COOKIE_ROTATE: Duration = Duration::from_secs(5);
+
+/// A paired PC, with its handshake key, its own accept budget and its own
+/// handshake in progress: one PC's traffic (or recordings of it) cannot
+/// take another's turn
 struct Known {
     id: PeerId,
     long_term: Zeroizing<[u8; KEY_LEN]>,
     handshake: Zeroizing<[u8; KEY_LEN]>,
+    accepts: Bucket,
+    pending: Option<Pending>,
+}
+
+impl Known {
+    fn new(p: &Pairing) -> Known {
+        Known {
+            id: p.peer_id,
+            long_term: Zeroizing::new(p.key),
+            handshake: crypto::handshake_key(&p.key),
+            accepts: Bucket::new(4, 2),
+            pending: None,
+        }
+    }
 }
 
 /// A handshake answered, waiting for its first sealed packet
@@ -211,10 +229,12 @@ struct Slot {
 pub(crate) struct Engine {
     me: Identity,
     known: Vec<Known>,
-    pending: [Option<Pending>; MAX_PENDING],
     recent: [[u8; NONCE_LEN]; RECENT_NONCES],
     recent_next: usize,
-    accepts: Bucket,
+    /// The cookie secrets: the current one and the one before
+    cookie_secrets: Zeroizing<[[u8; KEY_LEN]; 2]>,
+    cookie_rotated: Instant,
+    cookies: Bucket,
     announces: Bucket,
     pub(crate) desk: Desk,
     slots: [Slot; MAX_PEERS],
@@ -231,10 +251,11 @@ impl Engine {
         let mut e = Engine {
             me,
             known: Vec::new(),
-            pending: Default::default(),
             recent: [[0; NONCE_LEN]; RECENT_NONCES],
             recent_next: 0,
-            accepts: Bucket::new(10, 10),
+            cookie_secrets: Zeroizing::new([[0; KEY_LEN]; 2]),
+            cookie_rotated: now,
+            cookies: Bucket::new(400, 2000),
             announces: Bucket::new(10, 20),
             desk: Desk::default(),
             slots: std::array::from_fn(|_| Slot {
@@ -261,28 +282,58 @@ impl Engine {
             out: [0; MAX_DATAGRAM],
             pcm: [0; MAX_FRAMES * 2],
         };
+        crypto::random(&mut e.cookie_secrets[0]);
+        crypto::random(&mut e.cookie_secrets[1]);
         e.set_pairings(pairings, &mut NoHandler);
         e
     }
 
+    /// A new cookie secret every [`COOKIE_ROTATE`]
+    fn rotate_cookies(&mut self, now: Instant) {
+        let age = now.saturating_duration_since(self.cookie_rotated);
+        if age < COOKIE_ROTATE {
+            return;
+        }
+        let secrets = &mut *self.cookie_secrets;
+        if age >= 2 * COOKIE_ROTATE {
+            crypto::random(&mut secrets[1]);
+        } else {
+            secrets[1] = secrets[0];
+        }
+        crypto::random(&mut secrets[0]);
+        self.cookie_rotated = now;
+    }
+
+    /// The cookie of an init from `from` with `sender` and `nonce`, under
+    /// secret `which` (0 current, 1 the one before)
+    fn cookie(&self, which: usize, from: SocketAddr, sender: &PeerId, nonce: &[u8]) -> [u8; COOKIE_LEN] {
+        let (ip, port) = match from {
+            SocketAddr::V4(a) => (a.ip().to_ipv6_mapped().octets(), a.port()),
+            SocketAddr::V6(a) => (a.ip().octets(), a.port()),
+        };
+        let m = crypto::mac(&self.cookie_secrets[which], &[b"bcpl2 cookie", &ip, &port.to_le_bytes(), sender, nonce]);
+        let mut c = [0u8; COOKIE_LEN];
+        c.copy_from_slice(&m[..COOKIE_LEN]);
+        c
+    }
+
     /// The paired PCs from now on; senders no longer paired leave at once
     pub(crate) fn set_pairings(&mut self, pairings: &[Pairing], handler: &mut dyn PeerHandler) {
+        // A PC still paired with the same key keeps its handshake and
+        // budget; any other is made anew (a PC no longer listed, also one
+        // paired here a moment ago, goes with its handshake)
+        let mut old = std::mem::take(&mut self.known);
         self.known = pairings
             .iter()
             .take(MAX_PAIRINGS)
-            .map(|p| Known {
-                id: p.peer_id,
-                long_term: Zeroizing::new(p.key),
-                handshake: crypto::handshake_key(&p.key),
+            .map(|p| match old.iter().position(|k| k.id == p.peer_id && *k.long_term == p.key) {
+                Some(i) => old.swap_remove(i),
+                None => Known::new(p),
             })
             .collect();
+        drop(old);
         let known = &self.known;
         let still = |id: &PeerId| known.iter().any(|k| k.id == *id);
-        for e in self.pending.iter_mut() {
-            if e.as_ref().is_some_and(|p| !still(&p.peer)) {
-                *e = None;
-            }
-        }
         for (i, slot) in self.slots.iter_mut().enumerate() {
             if slot.active && !still(&slot.peer) {
                 slot.leave();
@@ -298,11 +349,7 @@ impl Engine {
         if self.known.len() >= MAX_PAIRINGS {
             self.known.remove(0);
         }
-        self.known.push(Known {
-            id: p.peer_id,
-            long_term: Zeroizing::new(p.key),
-            handshake: crypto::handshake_key(&p.key),
-        });
+        self.known.push(Known::new(p));
     }
 
     /// Whether a join or restart may be logged now; counts the others
@@ -368,6 +415,9 @@ impl Engine {
         }
     }
 
+    /// A session init. Before any state: the PC must be paired, the MAC
+    /// must check out, and the init must carry a current cookie for its
+    /// source address; without one it gets only a cookie (no state).
     fn session_init(&mut self, b: &[u8], from: SocketAddr, now: Instant, send: &mut dyn FnMut(&[u8], SocketAddr)) {
         let sender = id_at(b, HEADER);
         if id_at(b, HEADER + ID_LEN) != self.me.id {
@@ -383,42 +433,52 @@ impl Engine {
             self.stats.unauthenticated += 1;
             return;
         }
+        let o = HEADER + 2 * ID_LEN;
         let mut nonce_s = [0u8; NONCE_LEN];
-        nonce_s.copy_from_slice(&b[HEADER + 2 * ID_LEN..HEADER + 2 * ID_LEN + NONCE_LEN]);
+        nonce_s.copy_from_slice(&b[o..o + NONCE_LEN]);
+        let given = &b[o + NONCE_LEN..o + NONCE_LEN + COOKIE_LEN];
+        self.rotate_cookies(now);
+        let fresh = (0..2).any(|w| crypto::same(&self.cookie(w, from, &sender, &nonce_s), given));
+        if !fresh {
+            // Only a cookie, at a limited rate, shorter than the init
+            if !self.cookies.take(now) {
+                return;
+            }
+            let cookie = self.cookie(0, from, &sender, &nonce_s);
+            let c = &mut self.out;
+            wire::write_header(c, kind::SESSION_COOKIE, 0, 0, 0);
+            c[HEADER..HEADER + ID_LEN].copy_from_slice(&sender);
+            c[HEADER + ID_LEN..o].copy_from_slice(&self.me.id);
+            c[o..o + NONCE_LEN].copy_from_slice(&nonce_s);
+            c[o + NONCE_LEN..SESSION_COOKIE_LEN].copy_from_slice(&cookie);
+            send(&self.out[..SESSION_COOKIE_LEN], from);
+            return;
+        }
         if self.recent.contains(&nonce_s) {
             self.stats.replayed += 1;
             return;
         }
         self.recent[self.recent_next] = nonce_s;
         self.recent_next = (self.recent_next + 1) % RECENT_NONCES;
-        if !self.accepts.take(now) {
-            self.stats.refused += 1;
+        if !self.known[known].accepts.take(now) {
             return;
         }
         let session = loop {
             let s = crypto::random_u32();
             let used = self.slots.iter().any(|x| x.active && x.session == s)
-                || self.pending.iter().flatten().any(|p| p.session == s);
+                || self.known.iter().any(|k| k.pending.as_ref().is_some_and(|p| p.session == s));
             if s != 0 && !used {
                 break s;
             }
         };
         let mut nonce_r = [0u8; NONCE_LEN];
         crypto::random(&mut nonce_r);
-        let k = &self.known[known];
+        let k = &mut self.known[known];
         let (to_receiver, to_sender) =
             crypto::session_keys(&k.long_term, &sender, &self.me.id, &nonce_s, &nonce_r, session);
-        // One handshake per PC; else a free place, else the oldest
-        let place = self
-            .pending
-            .iter()
-            .position(|p| p.as_ref().is_some_and(|p| p.peer == sender))
-            .or_else(|| self.pending.iter().position(Option::is_none))
-            .unwrap_or_else(|| {
-                let oldest = self.pending.iter().flatten().map(|p| p.created).min();
-                self.pending.iter().position(|p| p.as_ref().map(|p| p.created) == oldest).unwrap_or(0)
-            });
-        self.pending[place] = Some(Pending {
+        // This PC's own place: a fresh init (its cookie proves it) replaces
+        // its older handshake, never another PC's
+        k.pending = Some(Pending {
             session,
             peer: sender,
             opener: Opener::new(&to_receiver, DIR_TO_RECEIVER),
@@ -432,8 +492,8 @@ impl Engine {
         o[HEADER + 2 * ID_LEN..HEADER + 2 * ID_LEN + NONCE_LEN].copy_from_slice(&nonce_s);
         o[HEADER + 2 * ID_LEN + NONCE_LEN..HEADER + 2 * ID_LEN + 2 * NONCE_LEN].copy_from_slice(&nonce_r);
         let body = SESSION_ACCEPT_LEN - MAC_LEN;
-        let m = crypto::mac(&k.handshake[..], &[&o[..body]]);
-        o[body..SESSION_ACCEPT_LEN].copy_from_slice(&m);
+        let m = crypto::mac(&self.known[known].handshake[..], &[&self.out[..body]]);
+        self.out[body..SESSION_ACCEPT_LEN].copy_from_slice(&m);
         self.stats.handshakes += 1;
         send(&self.out[..SESSION_ACCEPT_LEN], from);
     }
@@ -446,15 +506,17 @@ impl Engine {
                 Ok(_) => i,
                 Err(e) => return self.count(e),
             }
-        } else if let Some(p) = self.pending.iter().position(|p| p.as_ref().is_some_and(|p| p.session == h.session)) {
-            let Some(pending) = self.pending[p].as_mut() else { return };
+        } else if let Some(p) =
+            self.known.iter().position(|k| k.pending.as_ref().is_some_and(|p| p.session == h.session))
+        {
+            let Some(pending) = self.known[p].pending.as_mut() else { return };
             if let Err(e) = pending.opener.open(buf, h) {
                 return self.count(e);
             }
             // Authentic: the session is real and fresh. It takes a slot
             // (a BYE ends it at once)
             if h.kind == kind::BYE {
-                self.pending[p] = None;
+                self.known[p].pending = None;
                 return;
             }
             let rate = match h.kind {
@@ -493,7 +555,7 @@ impl Engine {
         }
     }
 
-    /// The pending handshake `p` takes a slot: this PC's old one (a
+    /// The pending handshake of known PC `p` takes a slot: this PC's old one (a
     /// restart), or a free one; None (kept pending) when all are taken
     fn promote(
         &mut self,
@@ -503,7 +565,7 @@ impl Engine {
         now: Instant,
         handler: &mut dyn PeerHandler,
     ) -> Option<usize> {
-        let peer = self.pending[p].as_ref()?.peer;
+        let peer = self.known[p].pending.as_ref()?.peer;
         let index = match self.slots.iter().position(|s| s.active && s.peer == peer) {
             Some(i) => {
                 self.slots[i].leave();
@@ -522,7 +584,7 @@ impl Engine {
                 }
             },
         };
-        let pending = self.pending[p].take()?;
+        let pending = self.known[p].pending.take()?;
         let rate = if wire::is_supported_rate(rate) { rate } else { 0 };
         let slot = &mut self.slots[index];
         slot.active = true;
@@ -603,9 +665,9 @@ impl Engine {
                 handler.left(i);
             }
         }
-        for p in self.pending.iter_mut() {
-            if p.as_ref().is_some_and(|p| now.saturating_duration_since(p.created) >= PENDING_TTL) {
-                *p = None;
+        for k in self.known.iter_mut() {
+            if k.pending.as_ref().is_some_and(|p| now.saturating_duration_since(p.created) >= PENDING_TTL) {
+                k.pending = None;
             }
         }
     }
@@ -692,7 +754,7 @@ impl Engine {
 
     #[cfg(test)]
     fn pending_count(&self) -> usize {
-        self.pending.iter().flatten().count()
+        self.known.iter().filter(|k| k.pending.is_some()).count()
     }
 }
 
@@ -722,6 +784,15 @@ enum Command {
     ClosePairing,
 }
 
+/// The pairing code while it is kept: wiped when dropped, never shown
+struct HiddenCode(Zeroizing<String>);
+
+impl std::fmt::Debug for HiddenCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<hidden>")
+    }
+}
+
 #[derive(Debug)]
 struct Shared {
     stop: AtomicBool,
@@ -730,7 +801,7 @@ struct Shared {
     status: Mutex<[Option<PeerInfo>; MAX_PEERS]>,
     stats: Mutex<ReceiverStats>,
     /// Pairing open: its code (as the receive thread has it)
-    pairing: Mutex<Option<PairingCode>>,
+    pairing: Mutex<Option<(HiddenCode, Instant)>>,
     /// Datagrams the socket could not take (too long)
     oversized: AtomicU64,
 }
@@ -823,7 +894,8 @@ impl Receiver {
     /// open one is replaced). The code is to be shown to the user.
     pub fn open_pairing(&self) -> PairingCode {
         let code = PairingCode { code: pairing::new_code(), until: Instant::now() + PAIRING_OPEN_FOR };
-        *self.shared.pairing.lock().unwrap_or_else(|e| e.into_inner()) = Some(code.clone());
+        *self.shared.pairing.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((HiddenCode(Zeroizing::new(code.code.clone())), code.until));
         let _ = self.commands.send(Command::OpenPairing(code.clone()));
         code
     }
@@ -835,7 +907,10 @@ impl Receiver {
 
     /// Pairing is open: its code and deadline
     pub fn pairing(&self) -> Option<PairingCode> {
-        self.shared.pairing.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|c| c.until > Instant::now())
+        let p = self.shared.pairing.lock().unwrap_or_else(|e| e.into_inner());
+        p.as_ref()
+            .filter(|(_, until)| *until > Instant::now())
+            .map(|(code, until)| PairingCode { code: code.0.to_string(), until: *until })
     }
 
     /// What happened to pairing since the last call (a [`PairingEvent::Paired`]
@@ -997,16 +1072,19 @@ impl ReceiveLoop {
             let current = engine.desk.current();
             let mut p = shared.pairing.lock().unwrap_or_else(|e| e.into_inner());
             let same = match (p.as_ref(), current) {
-                (Some(a), Some((code, until))) => a.code == code && a.until == until,
+                (Some((a, a_until)), Some((code, until))) => a.0.as_str() == code && *a_until == until,
                 (None, None) => true,
                 _ => false,
             };
             if !same {
-                *p = current.map(|(code, until)| PairingCode { code: code.to_owned(), until });
+                *p = current.map(|(code, until)| (HiddenCode(Zeroizing::new(code.to_owned())), until));
             }
         }
         engine.stats.refused +=
-            engine.accepts.take_refused() + engine.announces.take_refused() + engine.desk.take_refused();
+            engine.cookies.take_refused() + engine.announces.take_refused() + engine.desk.take_refused();
+        for k in engine.known.iter_mut() {
+            engine.stats.refused += k.accepts.take_refused();
+        }
         *shared.stats.lock().unwrap_or_else(|e| e.into_inner()) = engine.stats;
         if let Ok(mut status) = shared.status.lock() {
             engine.publish(&mut status);
@@ -1058,9 +1136,17 @@ mod tests {
             Client { id: p.peer_id, key: p.key, nonce: [0; NONCE_LEN], session: None, audio_seq: 0 }
         }
 
+        /// A new init without a cookie
         fn init(&mut self) -> Vec<u8> {
             crypto::random(&mut self.nonce);
+            self.init_with(&[0; COOKIE_LEN])
+        }
+
+        /// The same init again with `cookie`
+        fn init_with(&self, cookie: &[u8]) -> Vec<u8> {
             let mut o = vec![0u8; SESSION_INIT_LEN];
+            let at = HEADER + 2 * ID_LEN + NONCE_LEN;
+            o[at..at + COOKIE_LEN].copy_from_slice(cookie);
             wire::write_header(&mut o, kind::SESSION_INIT, 0, 0, 0);
             o[HEADER..HEADER + ID_LEN].copy_from_slice(&self.id);
             o[HEADER + ID_LEN..HEADER + 2 * ID_LEN].copy_from_slice(&RECEIVER);
@@ -1128,6 +1214,17 @@ mod tests {
         }
     }
 
+    /// The cookie of a SESSION_COOKIE answer
+    fn cookie_of(b: &[u8]) -> Vec<u8> {
+        assert_eq!(wire::parse_header(b).unwrap().kind, kind::SESSION_COOKIE);
+        assert_eq!(b.len(), SESSION_COOKIE_LEN);
+        b[HEADER + 2 * ID_LEN + NONCE_LEN..].to_vec()
+    }
+
+    fn kind_of(b: &[u8]) -> u8 {
+        wire::parse_header(b).unwrap().kind
+    }
+
     struct Fixture {
         engine: Engine,
         log: Log,
@@ -1175,11 +1272,20 @@ mod tests {
             out
         }
 
+        /// The full init of `c` from `from`: a new nonce, the receiver's
+        /// cookie for it, the init with the cookie
+        fn cookied_init(&mut self, c: &mut Client, from: SocketAddr) -> Vec<u8> {
+            let first = self.send(&c.init(), from);
+            assert_eq!(first.len(), 1, "a cookie");
+            c.init_with(&cookie_of(&first[0]))
+        }
+
         /// A client with a session set up (no slot yet)
         fn connect(&mut self, c: &mut Client, from: SocketAddr) {
-            let init = c.init();
+            let init = self.cookied_init(c, from);
             let answers = self.send(&init, from);
             assert_eq!(answers.len(), 1, "an accept");
+            assert_eq!(wire::parse_header(&answers[0]).unwrap().kind, kind::SESSION_ACCEPT);
             assert!(c.accept(&answers[0]));
         }
 
@@ -1271,36 +1377,150 @@ mod tests {
         let p = pairing(1);
         let mut f = Fixture::new(std::slice::from_ref(&p));
         let mut c = Client::new(&p);
-        let init = c.init();
+        let init = f.cookied_init(&mut c, addr(1));
         let accept = f.send(&init, addr(1));
         assert!(c.accept(&accept[0]));
-        // The same init again, from anywhere: no answer
+        // The same init again from there: nothing; from elsewhere: its
+        // cookie does not hold there, only a cookie
         assert!(f.send(&init, addr(1)).is_empty());
-        assert!(f.send(&init, addr(77)).is_empty());
-        assert_eq!(f.engine.stats.replayed, 2);
+        assert_eq!(f.engine.stats.replayed, 1);
+        let other = f.send(&init, addr(77));
+        assert_eq!(other.iter().map(|b| kind_of(b)).collect::<Vec<_>>(), [kind::SESSION_COOKIE]);
         let audio = c.audio(3);
         f.send(&audio, addr(1));
         f.send(&audio, addr(1));
         f.send(&audio, addr(66));
         assert_eq!(f.take_log(), ["join 0 48000", "audio 0 3"]);
-        assert_eq!(f.engine.stats.replayed, 4);
-        // An old init replayed once the nonce memory moved on: answered
-        // (bounded), but the replayer cannot seal for that session
-        for _ in 0..RECENT_NONCES {
-            let mut other = Client::new(&p);
-            f.ms += 200;
-            f.send(&other.init(), addr(2));
+        assert_eq!(f.engine.stats.replayed, 3);
+        // Once the cookie secret changed twice the recorded init is good for
+        // nothing but a cookie, from anywhere
+        f.ms += 10_000;
+        for from in [addr(1), addr(88)] {
+            let answers = f.send(&init, from);
+            assert_eq!(answers.iter().map(|b| kind_of(b)).collect::<Vec<_>>(), [kind::SESSION_COOKIE]);
         }
-        f.ms += 1000;
-        let answers = f.send(&init, addr(88));
-        assert_eq!(answers.len(), 1);
-        // The recorded audio of the first session does not fit it
-        let session = wire::parse_header(&answers[0]).unwrap().session;
-        let mut moved = audio.clone();
-        moved[8..12].copy_from_slice(&session.to_le_bytes());
-        f.send(&moved, addr(88));
+        assert_eq!(f.engine.pending_count(), 0);
+        assert_eq!(f.engine.stats.handshakes, 1);
+    }
+
+    #[test]
+    fn cookies_hold_for_their_address_and_a_few_seconds() {
+        let p = pairing(1);
+        let mut f = Fixture::new(std::slice::from_ref(&p));
+        let mut c = Client::new(&p);
+        let first = f.send(&c.init(), addr(1));
+        // Never longer than the init
+        assert!(first[0].len() <= SESSION_INIT_LEN);
+        let init = c.init_with(&cookie_of(&first[0]));
+        // From another address: refused (a cookie for that address only)
+        let answers = f.send(&init, addr(2));
+        assert_eq!(kind_of(&answers[0]), kind::SESSION_COOKIE);
+        assert_ne!(cookie_of(&answers[0]), cookie_of(&first[0]));
+        assert_eq!(f.engine.pending_count(), 0);
+        // Expired: two secret changes later
+        f.ms = 10_001;
+        assert_eq!(kind_of(&f.send(&init, addr(1))[0]), kind::SESSION_COOKIE);
+        assert_eq!(f.engine.pending_count(), 0);
+        // Fresh: one change later still good
+        let first = f.send(&c.init(), addr(1));
+        let init = c.init_with(&cookie_of(&first[0]));
+        f.ms += 6_000;
+        assert_eq!(kind_of(&f.send(&init, addr(1))[0]), kind::SESSION_ACCEPT);
+        assert_eq!(f.engine.pending_count(), 1);
+        // A changed cookie: refused
+        let mut bad = c.init_with(&[7; COOKIE_LEN]);
+        assert_eq!(kind_of(&f.send(&bad, addr(1))[0]), kind::SESSION_COOKIE);
+        bad[HEADER + 2 * ID_LEN] ^= 1;
+        assert!(f.send(&bad, addr(1)).is_empty(), "its MAC no longer fits");
+    }
+
+    #[test]
+    fn cookie_replies_are_bounded_in_size_and_rate() {
+        let p = pairing(1);
+        let mut f = Fixture::new(std::slice::from_ref(&p));
+        let mut c = Client::new(&p);
+        let recorded: Vec<Vec<u8>> = (0..100).map(|_| c.init()).collect();
+        let (mut received, mut answered, mut answers) = (0usize, 0usize, 0usize);
+        // 10,000 a second for 2 s
+        for i in 0..20_000u32 {
+            f.ms = u64::from(i) / 10;
+            let from = SocketAddr::from(([10, 1, (i >> 8) as u8, i as u8], 2000));
+            let b = &recorded[i as usize % recorded.len()];
+            received += b.len();
+            for a in f.send(b, from) {
+                assert!(a.len() <= b.len());
+                answered += a.len();
+                answers += 1;
+            }
+        }
+        assert!(answered <= received);
+        assert!(answers <= 400 + 2000 * 2, "{answers} cookies in 2 s");
+        assert_eq!((f.engine.pending_count(), f.engine.stats.handshakes), (0, 0));
+    }
+
+    /// Recordings of PC A replayed hard do not keep B, or A itself, from
+    /// connecting
+    #[test]
+    fn recorded_inits_starve_no_one() {
+        let (pa, pb) = (pairing(1), pairing(2));
+        let mut f = Fixture::new(&[pa.clone(), pb.clone()]);
+        let mut a = Client::new(&pa);
+        // 1000 distinct inits of A recorded, 20 of them with the cookie of
+        // their time (A connecting over and over)
+        let mut recorded: Vec<Vec<u8>> = (0..980).map(|_| a.init()).collect();
+        for _ in 0..20 {
+            f.ms += 300;
+            recorded.push(f.cookied_init(&mut a, addr(1)));
+        }
+        f.ms = 20_000;
+        let (mut b, mut a2) = (Client::new(&pb), Client::new(&pa));
+        // 1000 a second for 6 s, from spoofed addresses and from A's own
+        for i in 0..6_000u32 {
+            f.ms = 20_000 + u64::from(i);
+            let from = if i % 2 == 0 { addr(1) } else { SocketAddr::from(([10, 9, (i >> 8) as u8, i as u8], 4000)) };
+            f.send(&recorded[i as usize % recorded.len()], from);
+            if i == 3_000 {
+                // Each within one attempt
+                f.connect(&mut b, addr(2));
+                f.connect(&mut a2, addr(1));
+            }
+        }
+        f.send(&b.audio(1), addr(2));
+        f.send(&a2.audio(2), addr(1));
+        let log = f.take_log();
+        assert!(log.contains(&"audio 0 1".to_string()) && log.contains(&"audio 1 2".to_string()), "{log:?}");
+        // Only the 20 old and the 2 new handshakes were ever accepted
+        assert!(f.engine.stats.handshakes <= 22, "{:?}", f.engine.stats);
+    }
+
+    #[test]
+    fn a_pc_paired_here_but_not_stored_is_dropped_by_set_pairings() {
+        let mut f = Fixture::new(&[]);
+        f.engine.desk.open("246810", f.now() + PAIRING_OPEN_FOR);
+        let mut pc = crate::pairing::tests::Client::new(crate::pairing::tests::me(5), RECEIVER, "246810");
+        let reply = f.send(&pc.start, addr(5)).remove(0);
+        let confirm = pc.confirm(&reply);
+        let result = f.send(&confirm, addr(5)).remove(0);
+        let key = pc.finish(&result).expect("paired");
+        // Accepted at once, before the owner stored it
+        let p = Pairing { peer_id: [5; ID_LEN], name: String::new(), key };
+        let mut c = Client::new(&p);
+        f.connect(&mut c, addr(5));
+        f.send(&c.audio(1), addr(5));
+        assert_eq!(f.take_log(), ["join 0 48000", "audio 0 1"]);
+        // A second handshake waiting too
+        let mut c2 = Client::new(&p);
+        f.connect(&mut c2, addr(6));
+        assert_eq!(f.engine.pending_count(), 1);
+        // The owner could not store it: the list without it
+        f.engine.set_pairings(&[], &mut f.log);
+        assert_eq!(f.take_log(), ["left 0"]);
+        assert_eq!((f.active(), f.engine.pending_count()), (0, 0));
+        // Its sessions and its handshakes are refused from now on
+        f.send(&c.audio(2), addr(5));
+        f.send(&c2.audio(3), addr(6));
         assert!(f.take_log().is_empty());
-        assert!(f.engine.stats.unauthenticated >= 1);
+        assert!(f.send(&c.init(), addr(5)).is_empty());
     }
 
     #[test]
@@ -1468,6 +1688,7 @@ mod tests {
         // with random-MAC inits, probes and pairing starts mixed in
         let mut c = Client::new(&p);
         let recorded: Vec<Vec<u8>> = (0..500).map(|_| c.init()).collect();
+        let mut cookies = 0usize;
         let mut probe = [0u8; PROBE_LEN];
         wire::encode_probe(&mut probe);
         let mut junk = Client::new(&Pairing { peer_id: p.peer_id, name: String::new(), key: [7; KEY_LEN] });
@@ -1490,17 +1711,20 @@ mod tests {
             for a in f.send(&b, from) {
                 answered += a.len();
                 answers += 1;
+                cookies += usize::from(kind_of(&a) == kind::SESSION_COOKIE);
             }
-            assert!(f.engine.pending_count() <= MAX_PENDING);
+            assert_eq!(f.engine.pending_count(), 0);
             assert!(f.engine.desk.exchanges() <= crate::pairing::MAX_EXCHANGES);
         }
         assert_eq!(f.active(), 0, "no slot for anyone");
-        // Byte ratio: at most what came in (here far less)
-        assert!(answered * 10 <= received, "{answered} of {received} bytes answered");
-        // Rate: 10 s of handshake answers (10 + 10/s) and announces (10 +
-        // 20/s); pairing is closed: its refusals at 8 + 8/s
-        let limit = (10 + 10 * 10) + (10 + 20 * 10) + (8 + 8 * 10);
+        // Byte ratio: at most what came in
+        assert!(answered <= received, "{answered} of {received} bytes answered");
+        // Rate: 10 s of cookies (400 + 2000/s; the recordings get nothing
+        // else) and announces (10 + 20/s); pairing is closed: its
+        // refusals at 8 + 8/s
+        let limit = (400 + 2000 * 10) + (10 + 20 * 10) + (8 + 8 * 10);
         assert!(answers <= limit, "{answers} answers, at most {limit}");
+        assert_eq!((f.engine.stats.handshakes, answers - cookies <= 10 + 200 + 88), (0, true));
         // The memory: fixed tables, whatever came
         assert!(f.engine.known.len() == 1 && f.engine.recent.len() == RECENT_NONCES);
     }

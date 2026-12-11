@@ -186,6 +186,10 @@ pub trait MicHandler: Send + 'static {
     fn audio(&mut self, rate: u32, channels: u16, pcm: &[i16]);
     /// No microphone for a second, or the session ended
     fn left(&mut self);
+    /// About every 200 ms on the send thread, also while no microphone
+    /// arrives: for work that must not wait for the next packet (an output
+    /// that finished opening after the microphone left)
+    fn tick(&mut self) {}
 }
 
 #[cfg(test)]

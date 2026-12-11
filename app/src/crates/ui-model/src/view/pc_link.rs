@@ -8,8 +8,8 @@
 //! second.
 
 use ipc::{
-    AudioDevice, ErrorInfo, PC_LINK_PORT, PcLinkFound, PcLinkPairProgress, PcLinkPaired, PcLinkPairingCode, PcLinkPeer,
-    PcLinkState, Settings,
+    AudioDevice, ErrorInfo, PC_LINK_PORT, PcLinkFound, PcLinkPairProgress, PcLinkPaired, PcLinkPairingCode,
+    PcLinkPairingOpen, PcLinkPeer, PcLinkState, Settings,
 };
 
 use super::developer::feature;
@@ -187,12 +187,63 @@ pub fn time_left(seconds: u32) -> String {
 }
 
 /// The lines under the code: the time left, then the wrong codes so far
-pub fn pairing_lines(p: &PcLinkPairingCode) -> Vec<String> {
+pub fn pairing_lines(p: &PcLinkPairingOpen) -> Vec<String> {
     let mut lines = vec![t!("ui.dev.pc_link_time_left", time_left(p.seconds_left))];
     if p.failures > 0 {
         lines.push(t!("ui.dev.pc_link_wrong_codes", p.failures, PAIRING_ATTEMPTS));
     }
     lines
+}
+
+/// The pairing code this window got from pc_link.pairing_open: the only
+/// place it is kept (the state that every client reads has none). Shown
+/// while the state says pairing is open; dropped when pairing closes, when
+/// it was opened anew elsewhere (its time went up), on Cancel and on a role
+/// change. No Debug: the code is never logged.
+#[derive(Default)]
+pub struct HeldCode {
+    code: Option<String>,
+    /// The state has said pairing is open since the code came
+    seen_open: bool,
+    /// The seconds left last told (the answer's, then the state's)
+    last_left: Option<u32>,
+}
+
+impl HeldCode {
+    /// The answer of pc_link.pairing_open
+    pub fn set(&mut self, answer: &PcLinkPairingCode) {
+        self.code = Some(answer.code.clone());
+        self.seen_open = false;
+        self.last_left = Some(answer.seconds_left);
+    }
+
+    pub fn clear(&mut self) {
+        *self = HeldCode::default();
+    }
+
+    /// The state's pairing, each time the state changes
+    pub fn follow(&mut self, pairing: Option<&PcLinkPairingOpen>) {
+        if self.code.is_none() {
+            return;
+        }
+        match pairing {
+            // More time than before: pairing was opened again, with
+            // another code
+            Some(p) if self.last_left.is_some_and(|left| p.seconds_left > left) => self.clear(),
+            Some(p) => {
+                self.seen_open = true;
+                self.last_left = Some(p.seconds_left);
+            }
+            // Closed (the answer may come before the state says open)
+            None if self.seen_open => self.clear(),
+            None => {}
+        }
+    }
+
+    /// The code to show: only while pairing is open
+    pub fn shown(&self, pairing: Option<&PcLinkPairingOpen>) -> Option<String> {
+        pairing.and(self.code.as_deref()).map(code_text)
+    }
 }
 
 /// How the last pairing went, as a line
@@ -260,7 +311,7 @@ pub fn receive_status(s: &PcLinkState) -> String {
 
 /// The error keys the core reports for the PC audio link: the link's state,
 /// pairing (the methods' errors and the last pairing), the microphone
-pub const ERROR_KEYS: [&str; 18] = [
+pub const ERROR_KEYS: [&str; 19] = [
     "error.pc_link_no_host",
     "error.pc_link_unresolved",
     "error.pc_link_port_in_use",
@@ -269,6 +320,7 @@ pub const ERROR_KEYS: [&str; 18] = [
     "error.pc_link_not_paired",
     "error.pc_link_not_found",
     "error.pc_link_not_accepted",
+    "error.pc_link_keys_unreadable",
     "error.pc_link_wrong_code",
     "error.pc_link_pairing_closed",
     "error.pc_link_pairing_attempts",
@@ -418,11 +470,40 @@ mod tests {
 
     #[test]
     fn open_pairing_shows_the_time_left_and_wrong_codes() {
-        let mut p = PcLinkPairingCode { code: "042917".into(), seconds_left: 105, failures: 0 };
+        let mut p = PcLinkPairingOpen { seconds_left: 105, failures: 0 };
         assert_eq!(pairing_lines(&p), ["Time left: 1:45"]);
         p.seconds_left = 9;
         p.failures = 2;
         assert_eq!(pairing_lines(&p), ["Time left: 0:09", "Wrong codes: 2 of 3"]);
+    }
+
+    #[test]
+    fn the_code_shows_only_in_the_window_that_opened_pairing_while_open() {
+        let open = |left: u32| PcLinkPairingOpen { seconds_left: left, failures: 0 };
+        let answer = PcLinkPairingCode { code: "042917".into(), seconds_left: 120, failures: 0 };
+        let mut held = HeldCode::default();
+        // Another window (or before this one asked): open, but no code here
+        assert_eq!(held.shown(Some(&open(100))), None);
+        held.set(&answer);
+        // The answer may come before the state says open
+        held.follow(None);
+        assert_eq!(held.shown(Some(&open(120))), Some("042 917".into()));
+        assert_eq!(held.shown(None), None, "closed: nothing shown");
+        held.follow(Some(&open(119)));
+        held.follow(Some(&open(90)));
+        assert_eq!(held.shown(Some(&open(90))), Some("042 917".into()));
+        // Opened again elsewhere: more time, another code
+        held.follow(Some(&open(120)));
+        assert_eq!(held.shown(Some(&open(120))), None);
+        // Closed after it was open: dropped
+        held.set(&answer);
+        held.follow(Some(&open(118)));
+        held.follow(None);
+        assert_eq!(held.shown(Some(&open(118))), None);
+        // Cancel, a role change
+        held.set(&answer);
+        held.clear();
+        assert_eq!(held.shown(Some(&open(118))), None);
     }
 
     #[test]
@@ -452,6 +533,19 @@ mod tests {
         assert_eq!(request_error_text(&e("pc_link.busy", "")), t("error.pc_link_busy"));
         assert_eq!(request_error_text(&e("pc_link.unavailable", "")), t("status.error"));
         assert_eq!(request_error_text(&e("ipc.timeout", "")), t("status.error"));
+        // What pc_link.pair and pc_link.pairing_open fail with besides
+        assert_eq!(request_error_text(&e("pc_link.socket", "error.pc_link_socket")), t("error.pc_link_socket"));
+        assert_eq!(request_error_text(&e("pc_link.socket", "")), t("error.pc_link_socket"));
+        assert_eq!(request_error_text(&e("pc_link.store_failed", "")), t("status.error"));
+        let failed = ErrorInfo {
+            code: "pc_link.store_failed".into(),
+            message: Msg { key: "ipc.error.failed".into(), args: vec!["disk".into()] },
+        };
+        assert_eq!(request_error_text(&failed), "Request failed: disk");
+        assert_eq!(
+            request_error_text(&e("pc_link.not_receiving", "error.pc_link_not_receiving")),
+            t("error.pc_link_not_receiving")
+        );
     }
 
     #[test]

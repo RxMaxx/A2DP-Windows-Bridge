@@ -343,3 +343,142 @@ fn the_microphone_goes_back_to_the_sender_that_asks() {
         f.join().unwrap();
     }
 }
+
+/// Forwards between a sender and a receiver until told to stop; records the
+/// kind of every datagram the sender sends and when
+struct Proxy {
+    addr: SocketAddr,
+    forward: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    seen: Arc<Mutex<Vec<(Instant, u8)>>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Proxy {
+    fn start(receiver: SocketAddr) -> Proxy {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        let addr = socket.local_addr().unwrap();
+        let forward = Arc::new(AtomicBool::new(true));
+        let stop = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let thread = {
+            let (forward, stop, seen) = (forward.clone(), stop.clone(), seen.clone());
+            thread::spawn(move || {
+                let mut sender: Option<SocketAddr> = None;
+                let mut buf = [0u8; 4096];
+                while !stop.load(Ordering::Relaxed) {
+                    let Ok((len, from)) = socket.recv_from(&mut buf) else { continue };
+                    if from.port() == receiver.port() {
+                        if let Some(s) = sender
+                            && forward.load(Ordering::Relaxed)
+                        {
+                            let _ = socket.send_to(&buf[..len], s);
+                        }
+                    } else {
+                        sender = Some(from);
+                        if len > 5 {
+                            seen.lock().unwrap().push((Instant::now(), buf[5]));
+                        }
+                        if forward.load(Ordering::Relaxed) {
+                            let _ = socket.send_to(&buf[..len], receiver);
+                        }
+                    }
+                }
+            })
+        };
+        Proxy { addr, forward, stop, seen, thread: Some(thread) }
+    }
+
+    /// The kinds sent since `since`
+    fn kinds_since(&self, since: Instant) -> Vec<u8> {
+        self.seen.lock().unwrap().iter().filter(|(t, _)| *t >= since).map(|(_, k)| *k).collect()
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// A receiver that stops answering gets nothing but a handshake a second;
+/// a new address gets nothing sealed before a handshake there succeeds
+#[test]
+fn a_silent_or_new_address_gets_only_handshakes() {
+    let config = ReceiverConfig { port: 0, me: receiving_pc(), pairings: Vec::new() };
+    let receiver = Receiver::start(config, Box::new(Quiet)).unwrap();
+    let me = sending_pc(7);
+    let (pairing, _) = pair_with(&receiver, &me);
+    let proxy = Proxy::start(local(&receiver));
+    let config = SenderConfig { target: proxy.addr, me, pairing, want_mic: false };
+    let (sender, sink) = Sender::start(config, None).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let feeder = feed_ramp(sink, stop.clone());
+    assert!(wait_for(Duration::from_secs(5), || sender.stats().answered), "{:?}", sender.stats());
+
+    // The receiving PC goes silent (nothing comes back)
+    proxy.forward.store(false, Ordering::Relaxed);
+    thread::sleep(Duration::from_millis(3_500));
+    let since = Instant::now();
+    let dropped = sender.stats().dropped_frames;
+    thread::sleep(Duration::from_secs(3));
+    let kinds = proxy.kinds_since(since);
+    assert!(kinds.iter().all(|&k| k == lan_audio::wire::kind::SESSION_INIT), "{kinds:x?}");
+    assert!(kinds.len() <= 4, "{} datagrams in 3 s", kinds.len());
+    assert!(sender.stats().dropped_frames > dropped, "the audio meanwhile is dropped and counted");
+    assert!(!sender.stats().connected);
+
+    // It answers again: the stream comes back
+    proxy.forward.store(true, Ordering::Relaxed);
+    assert!(wait_for(Duration::from_secs(5), || sender.stats().answered && sender.stats().connected));
+
+    // Another address that never answers: only handshakes go there
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    silent.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    sender.set_target(silent.local_addr().unwrap());
+    let until = Instant::now() + Duration::from_millis(2_500);
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    while Instant::now() < until {
+        if let Ok((len, _)) = silent.recv_from(&mut buf)
+            && len > 5
+        {
+            got.push(buf[5]);
+        }
+    }
+    assert!(!got.is_empty(), "no handshake to the new address");
+    assert!(got.iter().all(|&k| k == lan_audio::wire::kind::SESSION_INIT), "{got:x?}");
+    assert!(got.len() <= 3, "{} datagrams in 2.5 s", got.len());
+    assert!(!sender.stats().connected);
+    stop.store(true, Ordering::Relaxed);
+    feeder.join().unwrap();
+}
+
+struct Ticks(Arc<std::sync::atomic::AtomicUsize>);
+
+impl MicHandler for Ticks {
+    fn joined(&mut self, _: u32, _: u16) {}
+    fn audio(&mut self, _: u32, _: u16, _: &[i16]) {}
+    fn left(&mut self) {}
+    fn tick(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn the_microphone_handler_ticks_without_a_microphone() {
+    let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let pairing = Pairing { peer_id: [0xA1; 16], name: String::new(), key: [1; 32] };
+    let config =
+        SenderConfig { target: SocketAddr::from(([127, 0, 0, 1], 9)), me: sending_pc(8), pairing, want_mic: true };
+    let (sender, _sink) = Sender::start(config, Some(Box::new(Ticks(ticks.clone())))).unwrap();
+    thread::sleep(Duration::from_millis(1_100));
+    let n = ticks.load(Ordering::Relaxed);
+    // About every 200 ms
+    assert!((3..=8).contains(&n), "{n} ticks in 1.1 s");
+    drop(sender);
+}

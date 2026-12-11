@@ -22,8 +22,8 @@ use crate::convert::{Downmix, frame, whole_frames};
 use crate::crypto::{self, OpenError, Opener, Sealer};
 use crate::mic::{MicHandler, SeqTrack};
 use crate::wire::{
-    self, AUDIO_PREFIX, DIR_TO_RECEIVER, DIR_TO_SENDER, FRAME_BYTES, HEADER, HELLO_PLAIN, HELLO_WANTS_MIC, ID_LEN,
-    KEY_LEN, MAC_LEN, MAX_DATAGRAM, MAX_FRAMES, MIC_PREFIX, NONCE_LEN, SESSION_INIT_LEN, TAG, id_at, kind,
+    self, AUDIO_PREFIX, COOKIE_LEN, DIR_TO_RECEIVER, DIR_TO_SENDER, FRAME_BYTES, HEADER, HELLO_PLAIN, HELLO_WANTS_MIC,
+    ID_LEN, KEY_LEN, MAC_LEN, MAX_DATAGRAM, MAX_FRAMES, MIC_PREFIX, NONCE_LEN, SESSION_INIT_LEN, TAG, id_at, kind,
 };
 use crate::{Identity, Pairing, PeerId};
 
@@ -43,6 +43,8 @@ const HANDSHAKE_RETRY: Duration = Duration::from_secs(1);
 const IDLE_WAIT: Duration = Duration::from_millis(50);
 /// The same while the microphone arrives (5 ms packets)
 const MIC_WAIT: Duration = Duration::from_millis(5);
+/// The microphone handler's tick this often
+const MIC_TICK: Duration = Duration::from_millis(200);
 /// No microphone packet for this long: it left
 const MIC_QUIET: Duration = Duration::from_secs(1);
 /// Most datagrams read from the socket per wake-up
@@ -190,6 +192,7 @@ impl Sender {
             long_term,
             waiting: None,
             next_init: Instant::now(),
+            next_tick: Instant::now(),
             session: None,
             shared: shared.clone(),
             ring: consumer,
@@ -368,6 +371,15 @@ struct Session {
     last_heard: Instant,
 }
 
+/// The handshake sent last, until it is accepted
+#[derive(Clone, Copy)]
+struct Waiting {
+    nonce: [u8; NONCE_LEN],
+    /// Sent again with a cookie already (once per nonce: forged cookies
+    /// cannot make it loop)
+    cookie_sent: bool,
+}
+
 struct SendLoop {
     socket: UdpSocket,
     /// The socket is IPv6 dual-stack: IPv4 targets go as mapped addresses
@@ -378,8 +390,10 @@ struct SendLoop {
     long_term: Zeroizing<[u8; KEY_LEN]>,
     handshake_key: Zeroizing<[u8; KEY_LEN]>,
     /// The nonce of the handshake sent last, until it is accepted
-    waiting: Option<[u8; NONCE_LEN]>,
+    waiting: Option<Waiting>,
     next_init: Instant,
+    /// The microphone handler's next tick
+    next_tick: Instant,
     session: Option<Session>,
     shared: Arc<Shared>,
     ring: rtrb::Consumer<Item>,
@@ -408,6 +422,13 @@ impl SendLoop {
             self.drain();
             self.maybe_hello();
             self.mic_quiet(Instant::now());
+            self.shared.connected.store(self.live(Instant::now()), Ordering::Relaxed);
+            if now >= self.next_tick {
+                self.next_tick = now + MIC_TICK;
+                if let Some(h) = self.mic.as_mut() {
+                    h.tick();
+                }
+            }
             thread::park_timeout(if self.want_mic { MIC_WAIT } else { IDLE_WAIT });
         }
         self.bye();
@@ -418,9 +439,15 @@ impl SendLoop {
     /// A new target or microphone wish from the owner
     fn follow_settings(&mut self) {
         let new = self.shared.new_target.try_lock().ok().and_then(|mut t| t.take());
-        if let Some(t) = new {
+        if let Some(t) = new
+            && t != self.target
+        {
             self.target = t;
-            // Ask there at once
+            // Nothing sealed goes to the new address before a handshake
+            // there succeeded: the session ends here; ask there at once
+            self.session = None;
+            self.shared.connected.store(false, Ordering::Relaxed);
+            self.mic_left();
             self.next_init = Instant::now();
             self.waiting = None;
         }
@@ -446,24 +473,34 @@ impl SendLoop {
         }
     }
 
+    /// Something authentic came from the receiver within
+    /// [`REHANDSHAKE_AFTER`]: only then do audio, hellos and the goodbye go
+    /// out (else a dead or spoofed address would get the stream forever)
+    fn live(&self, now: Instant) -> bool {
+        self.session.as_ref().is_some_and(|s| now.saturating_duration_since(s.last_heard) < REHANDSHAKE_AFTER)
+    }
+
     /// A handshake when there is no session or the receiver went quiet,
     /// once a second at most
     fn handshake(&mut self, now: Instant) {
-        let needed =
-            self.session.as_ref().is_none_or(|s| now.saturating_duration_since(s.last_heard) >= REHANDSHAKE_AFTER);
-        if !needed || now < self.next_init {
+        if self.live(now) || now < self.next_init {
             return;
         }
         self.next_init = now + HANDSHAKE_RETRY;
         let mut nonce = [0u8; NONCE_LEN];
         crypto::random(&mut nonce);
-        self.waiting = Some(nonce);
+        self.waiting = Some(Waiting { nonce, cookie_sent: false });
+        self.send_init(&nonce, &[0; COOKIE_LEN]);
+    }
+
+    fn send_init(&mut self, nonce: &[u8; NONCE_LEN], cookie: &[u8; COOKIE_LEN]) {
         let o = &mut self.out;
+        let at = HEADER + 2 * ID_LEN;
         wire::write_header(o, kind::SESSION_INIT, 0, 0, 0);
         o[HEADER..HEADER + ID_LEN].copy_from_slice(&self.me);
-        o[HEADER + ID_LEN..HEADER + 2 * ID_LEN].copy_from_slice(&self.peer);
-        o[HEADER + 2 * ID_LEN..HEADER + 2 * ID_LEN + NONCE_LEN].copy_from_slice(&nonce);
-        o[HEADER + 2 * ID_LEN + NONCE_LEN..HEADER + 2 * ID_LEN + 2 * NONCE_LEN].fill(0);
+        o[HEADER + ID_LEN..at].copy_from_slice(&self.peer);
+        o[at..at + NONCE_LEN].copy_from_slice(nonce);
+        o[at + NONCE_LEN..at + NONCE_LEN + COOKIE_LEN].copy_from_slice(cookie);
         let body = SESSION_INIT_LEN - MAC_LEN;
         let m = crypto::mac(&self.handshake_key[..], &[&o[..body]]);
         o[body..SESSION_INIT_LEN].copy_from_slice(&m);
@@ -472,6 +509,20 @@ impl SendLoop {
             tracing::debug!(handshakes = n, "PC audio link: asking the receiving PC for a session");
         }
         self.send_to(SESSION_INIT_LEN, false);
+    }
+
+    /// The receiver's cookie for the handshake waiting: the same init again
+    /// with it, once
+    fn cookie(&mut self, b: &[u8]) {
+        let Some(w) = self.waiting.filter(|w| !w.cookie_sent) else { return };
+        let o = HEADER + 2 * ID_LEN;
+        if id_at(b, HEADER) != self.me || id_at(b, HEADER + ID_LEN) != self.peer || b[o..o + NONCE_LEN] != w.nonce {
+            return;
+        }
+        let mut cookie = [0u8; COOKIE_LEN];
+        cookie.copy_from_slice(&b[o + NONCE_LEN..o + NONCE_LEN + COOKIE_LEN]);
+        self.waiting = Some(Waiting { cookie_sent: true, ..w });
+        self.send_init(&w.nonce, &cookie);
     }
 
     /// Takes what the receiver sent: its accept, reports, microphone; never
@@ -491,6 +542,7 @@ impl SendLoop {
             let Ok(h) = wire::parse_header(b) else { continue };
             match h.kind {
                 kind::SESSION_ACCEPT => self.accept(b, h.session),
+                kind::SESSION_COOKIE => self.cookie(b),
                 kind::REPORT | kind::MIC => {
                     let now = Instant::now();
                     let Some(s) = self.session.as_mut().filter(|s| s.id == h.session) else { continue };
@@ -518,7 +570,7 @@ impl SendLoop {
 
     /// The receiver's answer to the handshake waiting
     fn accept(&mut self, b: &[u8], session: u32) {
-        let Some(nonce_s) = self.waiting else { return };
+        let Some(nonce_s) = self.waiting.map(|w| w.nonce) else { return };
         let body = b.len() - MAC_LEN;
         let o = HEADER + 2 * ID_LEN;
         if id_at(b, HEADER) != self.me
@@ -607,10 +659,11 @@ impl SendLoop {
     }
 
     /// Cuts what the ring holds into 5 ms packets; a partial packet waits for
-    /// the next frames, unless the rate changes. Without a session the
-    /// packets are not sent.
+    /// the next frames, unless the rate changes. Without a live session the
+    /// packets are not sent (their frames are counted as dropped).
     fn drain(&mut self) {
         let available = self.ring.slots();
+        let live = self.live(Instant::now());
         let Ok(chunk) = self.ring.read_chunk(available) else { return };
         let Self { packer, socket, dual, target, session, shared, error_log, next_hello, .. } = self;
         let target = match (*dual, *target) {
@@ -620,7 +673,11 @@ impl SendLoop {
         let mut send = |p: &mut Packer| {
             let frames = p.frames;
             p.frames = 0;
-            let Some(s) = session.as_mut() else { return };
+            // Not while the receiver is silent: dropped and counted
+            let Some(s) = session.as_mut().filter(|_| live) else {
+                shared.dropped_frames.fetch_add(frames as u64, Ordering::Relaxed);
+                return;
+            };
             p.buf[HEADER..HEADER + 4].copy_from_slice(&p.seq.to_le_bytes());
             p.buf[HEADER + 4..HEADER + 8].copy_from_slice(&p.rate.to_le_bytes());
             p.seq = p.seq.wrapping_add(1);
@@ -664,10 +721,10 @@ impl SendLoop {
     /// A hello once a second while a session runs, the first right after
     /// the handshake
     fn maybe_hello(&mut self) {
-        if self.session.is_none() {
+        let now = Instant::now();
+        if !self.live(now) {
             return;
         }
-        let now = Instant::now();
         if self.next_hello.is_some_and(|t| now < t) {
             return;
         }
@@ -684,6 +741,9 @@ impl SendLoop {
 
     /// The receiver frees this PC's slot at once
     fn bye(&mut self) {
+        if !self.live(Instant::now()) {
+            return;
+        }
         let Some(s) = self.session.as_mut() else { return };
         if let Some(len) = s.sealer.seal(&mut self.out, kind::BYE, 0, 0) {
             self.send_to(len, false);

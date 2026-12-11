@@ -48,6 +48,12 @@ pub(crate) fn mac_ok(key: &[u8], data: &[&[u8]], tag: &[u8]) -> bool {
     m.verify_slice(tag).is_ok()
 }
 
+/// Whether two byte strings are equal, in time that depends only on their
+/// length
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 /// The keys a pairing's SPAKE2 key gives: both confirmations and the
 /// long-term key
 pub(crate) struct PairingKeys {

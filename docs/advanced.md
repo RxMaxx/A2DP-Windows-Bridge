@@ -498,6 +498,7 @@ Pair the PCs once with a code, as you would a Bluetooth device:
 More about pairing:
 
 - Pairing closes after 3 wrong codes or 2 minutes. Select **Allow a new PC** again to get a new code.
+- The code appears only in the window where you selected **Allow a new PC**. If you closed that window, select **Get a new code**. The old code then stops working.
 - Both PCs remember the pairing. **Remove** under **Paired PCs** forgets a PC only on the PC where you select it. To unpair two PCs completely, select **Remove** on both.
 - A PC paired with several receiving PCs sends to the one chosen under **Send to**.
 - The audio between paired PCs is encrypted. A PC that isn't paired can't send audio or hear the microphone.
@@ -520,8 +521,10 @@ All PCs use port 51210 unless you change **Port**. Use the same port on every PC
 
 - On the sending PC, turn on **Use the headphones' microphone on this PC**.
 - Under **Microphone for apps**, choose a virtual cable. The list uses the same cable names as your apps. In the app, choose the same cable as the microphone.
+- If you choose a virtual cable, the sending PC uses the microphone only while an app on that PC records from the cable. With **Default output**, the sending PC uses the microphone as long as **Use the headphones' microphone on this PC** is on.
 - The sending PC shows whether the microphone audio is arriving. The receiving PC marks each PC that uses the microphone.
-- With the headphones' microphone set to **Auto** on **Audio Devices**, the headphones switch to call quality while the microphone is in use. Music sounds worse until apps stop using the microphone.
+- With the headphones' microphone set to **Auto** on the receiving PC's **Audio Devices**, the headphones switch to call quality while a sending PC uses the microphone. Music sounds worse until the sending PC stops using the microphone.
+- The receiving PC's microphone adjustments (gain, noise suppression) don't apply to the audio sent to other PCs.
 
 ## Services and Pairing Keys {#shared-pairing}
 

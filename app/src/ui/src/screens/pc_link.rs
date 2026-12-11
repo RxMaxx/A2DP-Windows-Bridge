@@ -2,9 +2,14 @@
 //! PC on the local network, which plays it (Settings.pc_link; the core's
 //! lan-audio). A choice of role: off, send or receive. The PCs pair once:
 //!
-//! - Receive: "Allow a new PC" opens pairing (pc_link.pairing_open); the
-//!   code shows large with the time left and the wrong codes so far until a
-//!   PC paired, the time is up or Cancel (pc_link.pairing_close). How the
+//! - Receive: "Allow a new PC" opens pairing (pc_link.pairing_open). The
+//!   code is only in that answer (the state every client reads has none),
+//!   so this window keeps it (ui_model's HeldCode) and shows it large while
+//!   the state says pairing is open, with the time left and the wrong codes
+//!   so far, until a PC paired, the time is up or Cancel
+//!   (pc_link.pairing_close). Open without a code here (another window
+//!   opened it, or this one was reopened): that it is open, its time, and
+//!   "Get a new code" (pc_link.pairing_open again replaces the code). How the
 //!   last pairing ended shows under it. The paired PCs, each with Remove
 //!   (pc_link.forget); the link's state: the PCs sending now, each with its
 //!   figures and whether it uses the headphones' microphone.
@@ -29,11 +34,11 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription,
     WeakEntity, Window, div, px,
 };
-use ipc::{AudioDevice, Method, PC_LINK_PORT, PcLinkFound, PcLinkPaired, PcLinkState, Settings};
+use ipc::{AudioDevice, Method, PC_LINK_PORT, PcLinkFound, PcLinkPaired, PcLinkPairingCode, PcLinkState, Settings};
 use ui_model::i18n::t;
 use ui_model::t;
 use ui_model::view::pc_link::{
-    Progress, ROLES, code_text, code_typing, commit_code, commit_host, commit_port, error_text, found, found_name,
+    HeldCode, Progress, ROLES, code_typing, commit_code, commit_host, commit_port, error_text, found, found_name,
     found_status, mic_error_text, mic_output_choices, mic_status, paired_name, pairing_lines, peer_name, peer_status,
     progress, receive_status, request_error_text, role, role_key, send_status, send_to_choices, send_to_value,
 };
@@ -69,6 +74,9 @@ pub struct PcLink {
     pair_error: Option<String>,
     /// Another request runs (forget, open or close pairing)
     busy: bool,
+    /// The pairing code this window opened pairing with (receive): kept
+    /// here only, never saved or logged
+    held: HeldCode,
     _subs: Vec<Subscription>,
 }
 
@@ -104,6 +112,8 @@ impl PcLink {
         let subs = vec![
             cx.observe_in(&core, window, |this, core, window, cx| {
                 this.sync_fields(window, cx);
+                let pairing = core.read(cx).snap().and_then(|s| s.pc_link.as_ref()).and_then(|l| l.pairing.clone());
+                this.held.follow(pairing.as_ref());
                 let key = ui::audio_devices_key(core.read(cx).snap());
                 if key != this.audio_key {
                     this.audio_key = key;
@@ -145,6 +155,7 @@ impl PcLink {
             pair_busy: false,
             pair_error: None,
             busy: false,
+            held: HeldCode::default(),
             _subs: subs,
         };
         this.read_outputs(cx);
@@ -186,6 +197,7 @@ impl PcLink {
     }
 
     fn set_role(&mut self, role: &'static str, cx: &mut Context<Self>) {
+        self.held.clear();
         if self.settings(cx).is_some_and(|s| s.pc_link.role == role) {
             return;
         }
@@ -312,6 +324,32 @@ impl PcLink {
             });
         })
         .detach();
+    }
+
+    /// Receive: opens pairing (again: a new code replaces the open one); the
+    /// code comes in the answer only
+    fn open_pairing(&mut self, cx: &mut Context<Self>) {
+        self.busy = true;
+        cx.notify();
+        let task = app::request::<PcLinkPairingCode>(Method::PcLinkPairingOpen, cx);
+        cx.spawn(async move |this: WeakEntity<PcLink>, cx: &mut AsyncApp| {
+            let answer = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match answer {
+                    Ok(code) => this.held.set(&code),
+                    Err(e) => app::notify(request_error_text(&e), NoticeKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Receive: closes pairing; the code goes at once
+    fn close_pairing(&mut self, cx: &mut Context<Self>) {
+        self.held.clear();
+        self.call(Method::PcLinkPairingClose, cx);
     }
 
     /// A request of a button (remove, open or close pairing): a failure
@@ -442,36 +480,47 @@ impl PcLink {
         let open = state.and_then(|s| s.pairing.clone());
         let allow = ui::button("pc-link-allow", t("ui.dev.pc_link_allow"), ButtonKind::Strong)
             .disabled(self.busy || open.is_some() || state.is_none_or(|s| s.error.is_some()))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.call(Method::PcLinkPairingOpen, cx)))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_pairing(cx)))
             .into_any_element();
         let mut top = Vec::new();
-        if let Some(code) = open {
-            let words = code_text(&code.code);
-            let lines = pairing_lines(&code);
+        if let Some(open) = open {
+            let lines = pairing_lines(&open);
+            // The code only in the window that opened pairing: elsewhere
+            // (another window, this one reopened) a new code is one press away
+            let head = match self.held.shown(Some(&open)) {
+                Some(words) => div()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::S1)
+                    .child(
+                        ui::alert("pc-link-code-shown", words.clone(), false)
+                            .font_family(theme::FONT_MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(CODE_SIZE))
+                            .child(words)
+                            .test_support(),
+                    )
+                    .child(div().child(t("ui.dev.pc_link_code_hint"))),
+                None => div().flex().flex_col().gap(theme::S1).child(
+                    ui::alert("pc-link-open-no-code", t("ui.dev.pc_link_open_no_code"), false)
+                        .child(t("ui.dev.pc_link_open_no_code"))
+                        .test_support(),
+                ),
+            };
+            let new_code = self.held.shown(Some(&open)).is_none().then(|| {
+                ui::button("pc-link-new-code", t("ui.dev.pc_link_new_code"), ButtonKind::Strong)
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_pairing(cx)))
+            });
             top.push(
                 ui::setting_row(cx)
+                    .child(head.children(lines.into_iter().map(|l| ui::hint(l, cx))))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(theme::S1)
-                            .child(
-                                ui::alert("pc-link-code-shown", words.clone(), false)
-                                    .font_family(theme::FONT_MONO)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(CODE_SIZE))
-                                    .child(words)
-                                    .test_support(),
-                            )
-                            .child(div().child(t("ui.dev.pc_link_code_hint")))
-                            .children(lines.into_iter().map(|l| ui::hint(l, cx))),
-                    )
-                    .child(
-                        ui::button("pc-link-allow-close", t("modal.cancel"), ButtonKind::Default)
-                            .disabled(self.busy)
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.call(Method::PcLinkPairingClose, cx)),
-                            ),
+                        ui::inline().flex_none().children(new_code).child(
+                            ui::button("pc-link-allow-close", t("modal.cancel"), ButtonKind::Default)
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_pairing(cx))),
+                        ),
                     )
                     .into_any_element(),
             );
@@ -492,8 +541,6 @@ impl PcLink {
         (allow, top)
     }
 
-    /// Send: the receiving PCs a search found, Pair on each not paired with
-    /// the code field under the one chosen, the address typed instead
     /// What the search shows: whether one runs, the PCs found, the line
     /// above them (searching, or nothing found after a search)
     fn search_view(&self, state: Option<&PcLinkState>) -> (bool, Vec<PcLinkFound>, Option<String>) {
@@ -511,6 +558,8 @@ impl PcLink {
         (scanning, list, line)
     }
 
+    /// Send: the receiving PCs a search found, Pair on each not paired with
+    /// the code field under the one chosen, the address typed instead
     fn found_section(&self, state: Option<&PcLinkState>, cx: &mut Context<Self>) -> Div {
         let (scanning, list, line) = self.search_view(state);
         let search = ui::button("pc-link-search", t("ui.dev.pc_link_search"), ButtonKind::Default)

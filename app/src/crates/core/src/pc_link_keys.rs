@@ -5,10 +5,14 @@
 //! settings keep only the list the user sees (`PcLinkSettings::paired`).
 //!
 //! The file's text: `id <32 hex digits>` once, then `key <32 hex digits>
-//! <64 hex digits>` per paired PC (its install id, the key). A file that
-//! cannot be read or decrypted counts as none: its pairings are gone (the
-//! PCs pair again), and a new id is made when one is needed. Lines that do
-//! not parse are dropped.
+//! <64 hex digits>` per paired PC (its install id, the key). Only an
+//! encrypted file is taken (no plain-text file of an older version can
+//! exist). A file that reads but cannot be decrypted, or is not ours,
+//! counts as none: its pairings are gone (the PCs pair again; a file that
+//! does not decrypt is kept as `.undecryptable`), and a new id is made when
+//! one is needed. Lines that do not parse are dropped. A file that cannot
+//! be read at all (in use, no access) is not taken as none: the store is
+//! [`KeyStore::unreadable`] and changes nothing on disk until it can be read.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,11 +27,43 @@ pub struct KeyStore {
     /// None until one is needed (no file is written before)
     id: Option<PeerId>,
     keys: Vec<(PeerId, Zeroizing<[u8; KEY_LEN]>)>,
+    /// The file is there but could not be read: nothing is known, nothing
+    /// is written
+    unreadable: bool,
 }
 
 impl std::fmt::Debug for KeyStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KeyStore").field("has_id", &self.id.is_some()).field("keys", &self.keys.len()).finish()
+        f.debug_struct("KeyStore")
+            .field("has_id", &self.id.is_some())
+            .field("keys", &self.keys.len())
+            .field("unreadable", &self.unreadable)
+            .finish()
+    }
+}
+
+/// The file's plain text: Ok(None) when there is none, or none that counts
+/// (not encrypted, or not for this Windows user: set aside); Err when it
+/// cannot be read now
+fn read(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some(blob) = bytes.strip_prefix(win_sys::dpapi::MAGIC.as_slice()) else {
+        tracing::warn!("PC audio link: the paired PCs' file is not encrypted, none kept");
+        return Ok(None);
+    };
+    match win_sys::dpapi::unprotect(blob) {
+        Ok(text) => Ok(Some(Zeroizing::new(text))),
+        Err(_) => {
+            let mut aside = path.as_os_str().to_owned();
+            aside.push(".undecryptable");
+            let moved = std::fs::rename(path, PathBuf::from(aside)).is_ok();
+            tracing::warn!(moved, "PC audio link: the paired PCs' file cannot be decrypted here, none kept");
+            Ok(None)
+        }
     }
 }
 
@@ -47,18 +83,25 @@ fn parse_key(text: &str) -> Option<Zeroizing<[u8; KEY_LEN]>> {
 impl KeyStore {
     /// No id, no keys, kept nowhere (a link without a settings folder)
     pub fn empty() -> KeyStore {
-        KeyStore { path: PathBuf::new(), id: None, keys: Vec::new() }
+        KeyStore { path: PathBuf::new(), id: None, keys: Vec::new(), unreadable: false }
     }
 
     /// The file `path` as it is on disk; nothing there (or nothing usable):
-    /// empty
+    /// empty; not readable now: [`KeyStore::unreadable`]
     pub fn load(path: &Path) -> KeyStore {
-        let mut store = KeyStore { path: path.to_path_buf(), id: None, keys: Vec::new() };
-        let bytes = match win_sys::dpapi::read_secret(path) {
-            Ok(b) => Zeroizing::new(b),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return store,
+        KeyStore::load_with(path, read)
+    }
+
+    /// [`KeyStore::load`] with `read` in place of reading the file (the
+    /// tests' failing reads)
+    pub(crate) fn load_with(path: &Path, read: impl Fn(&Path) -> io::Result<Option<Zeroizing<Vec<u8>>>>) -> KeyStore {
+        let mut store = KeyStore { path: path.to_path_buf(), id: None, keys: Vec::new(), unreadable: false };
+        let bytes = match read(path) {
+            Ok(Some(b)) => b,
+            Ok(None) => return store,
             Err(e) => {
-                tracing::warn!("PC audio link: the paired PCs cannot be read ({}), none kept", e.kind());
+                tracing::warn!("PC audio link: the paired PCs cannot be read now ({}), the link waits", e.kind());
+                store.unreadable = true;
                 return store;
             }
         };
@@ -87,11 +130,25 @@ impl KeyStore {
         store
     }
 
+    /// The file could not be read: what it holds is not known
+    pub fn unreadable(&self) -> bool {
+        self.unreadable
+    }
+
+    /// Where it is kept
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// This installation's id: made once and kept (one that cannot be saved
-    /// lasts until the core ends)
-    pub fn id(&mut self) -> PeerId {
+    /// lasts until the core ends). None while the file cannot be read: the
+    /// id in it is not known, and a new one would replace it.
+    pub fn id(&mut self) -> Option<PeerId> {
+        if self.unreadable {
+            return None;
+        }
         if let Some(id) = self.id {
-            return id;
+            return Some(id);
         }
         let id = lan_audio::new_install_id();
         self.id = Some(id);
@@ -99,7 +156,7 @@ impl KeyStore {
             Ok(()) => tracing::info!("PC audio link: this installation's id made"),
             Err(e) => tracing::warn!("PC audio link: this installation's id cannot be saved ({})", e.kind()),
         }
-        id
+        Some(id)
     }
 
     /// The key shared with the PC `id`
@@ -133,7 +190,11 @@ impl KeyStore {
     /// without a key (or with an id that does not parse, or listed twice)
     /// leaves the list, a key without a listed PC is deleted. True when
     /// `paired` changed (the settings are to be saved).
+    /// Changes nothing while the file cannot be read.
     pub fn reconcile(&mut self, paired: &mut Vec<ipc::PcLinkPaired>) -> bool {
+        if self.unreadable {
+            return false;
+        }
         let before = paired.len();
         let mut seen: Vec<PeerId> = Vec::new();
         paired.retain(|p| match lan_audio::id_from_hex(&p.id) {
@@ -170,6 +231,9 @@ impl KeyStore {
 
     fn save(&self) -> io::Result<()> {
         use std::fmt::Write;
+        if self.unreadable {
+            return Err(io::Error::other("the paired PCs' file could not be read"));
+        }
         let mut text = Zeroizing::new(String::new());
         if let Some(id) = &self.id {
             let _ = writeln!(text, "id {}", lan_audio::id_to_hex(id));
@@ -206,7 +270,7 @@ mod tests {
         let path = d.join("pairing").join("pc_link_keys.txt");
         let mut s = KeyStore::load(&path);
         assert!(!path.exists(), "nothing written before it is needed");
-        let id = s.id();
+        let id = s.id().unwrap();
         s.insert([1; 16], &[0xAB; 32]).unwrap();
         s.insert([2; 16], &[0xCD; 32]).unwrap();
         s.insert([1; 16], &[0xEF; 32]).unwrap();
@@ -215,7 +279,7 @@ mod tests {
         let hex = lan_audio::id_to_hex(&id);
         assert!(!on_disk.windows(hex.len()).any(|w| w == hex.as_bytes()), "plain text on disk");
         let mut again = KeyStore::load(&path);
-        assert_eq!(again.id(), id, "the id is kept");
+        assert_eq!(again.id(), Some(id), "the id is kept");
         assert_eq!(again.key(&[1; 16]), Some([0xEF; 32]));
         assert_eq!(again.key(&[2; 16]), Some([0xCD; 32]));
         assert_eq!(again.ids(), [[2; 16], [1; 16]], "oldest first, a new pairing last");
@@ -252,7 +316,7 @@ mod tests {
         win_sys::dpapi::write_secret(&path, text.as_bytes()).unwrap();
         let mut s = KeyStore::load(&path);
         assert_eq!(s.ids(), [[3; 16]]);
-        assert_eq!(s.id(), [7; 16]);
+        assert_eq!(s.id(), Some([7; 16]));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -279,6 +343,57 @@ mod tests {
         assert_eq!(KeyStore::load(&path).ids(), [[1; 16]], "the unlisted key is deleted on disk");
         // Consistent: nothing changes
         assert!(!s.reconcile(&mut paired));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_plain_text_file_is_not_taken() {
+        let d = dir("plain");
+        let path = d.join("pc_link_keys.txt");
+        std::fs::create_dir_all(&d).unwrap();
+        let text = format!("id {}\nkey {} {}\n", "07".repeat(16), "03".repeat(16), "11".repeat(32));
+        std::fs::write(&path, &text).unwrap();
+        let s = KeyStore::load(&path);
+        assert!(s.ids().is_empty() && !s.unreadable());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_now_changes_nothing() {
+        let d = dir("unreadable");
+        let path = d.join("pc_link_keys.txt");
+        let mut good = KeyStore::load(&path);
+        let id = good.id().unwrap();
+        good.insert([1; 16], &[1; 32]).unwrap();
+        let on_disk = std::fs::read(&path).unwrap();
+        // A read that fails (another process holds the file)
+        let busy = |_: &Path| -> io::Result<Option<Zeroizing<Vec<u8>>>> { Err(io::Error::from_raw_os_error(32)) };
+        let mut s = KeyStore::load_with(&path, busy);
+        assert!(s.unreadable());
+        let mut paired = vec![listed(&[1; 16], "Desk"), listed(&[2; 16], "Other")];
+        assert!(!s.reconcile(&mut paired), "nothing dropped");
+        assert_eq!(paired.len(), 2);
+        assert_eq!(s.id(), None, "no new id");
+        assert!(s.insert([3; 16], &[3; 32]).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), on_disk, "the file is untouched");
+        // Readable again: as it was
+        let mut again = KeyStore::load(&path);
+        assert_eq!((again.id(), again.key(&[1; 16])), (Some(id), Some([1; 32])));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_held_open_by_another_process_is_unreadable_not_gone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = dir("held");
+        let path = d.join("pc_link_keys.txt");
+        KeyStore::load(&path).insert([1; 16], &[1; 32]).unwrap();
+        // No sharing at all: the read fails as a sharing violation
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let s = KeyStore::load(&path);
+        assert!(s.unreadable());
+        drop(held);
+        assert_eq!(KeyStore::load(&path).ids(), [[1; 16]]);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

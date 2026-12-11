@@ -3698,8 +3698,10 @@ pub enum Method {
     },
     /// Receiving PC: opens pairing for PC_LINK_PAIRING_SECONDS with a new
     /// random 6-digit code (an open one is replaced). It closes by itself
-    /// after a PC paired, after 3 wrong codes, or when its time is up; the
-    /// code shows in PcLinkState::pairing meanwhile. -> PcLinkPairingCode.
+    /// after a PC paired, after 3 wrong codes, or when its time is up. The
+    /// code is in this answer only (never in the state, which every client
+    /// reads): PcLinkState::pairing shows that pairing is open, its time
+    /// and the wrong codes. -> PcLinkPairingCode.
     /// Errors developer_only, pc_link.not_receiving (the role is not
     /// "receive", or the link does not run).
     #[serde(rename = "pc_link.pairing_open")]
@@ -4140,8 +4142,19 @@ pub struct PcLinkFound {
     pub pairing_open: bool,
 }
 
-/// Pairing is open on this (receiving) PC (PcLinkState::pairing, the
-/// answer of pc_link.pairing_open)
+/// Pairing is open on this (receiving) PC (PcLinkState::pairing): no code
+/// here, the state goes to every client
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct PcLinkPairingOpen {
+    /// Seconds until pairing closes by itself (from PC_LINK_PAIRING_SECONDS)
+    pub seconds_left: u32,
+    /// Wrong codes tried so far (pairing closes at 3, with
+    /// error.pc_link_pairing_attempts)
+    pub failures: u32,
+}
+
+/// The answer of pc_link.pairing_open: the code for the client that opened
+/// pairing
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
 pub struct PcLinkPairingCode {
     /// Six digits, to be typed on the sending PC
@@ -4217,10 +4230,11 @@ pub struct PcLinkState {
     /// in the order they answered
     #[serde(default)]
     pub found: Vec<PcLinkFound>,
-    /// receive: pairing is open: the code and its time; None: closed
+    /// receive: pairing is open: its time and the wrong codes (the code is
+    /// only in the answer of pc_link.pairing_open); None: closed
     #[ts(optional = nullable)]
     #[serde(default)]
-    pub pairing: Option<PcLinkPairingCode>,
+    pub pairing: Option<PcLinkPairingOpen>,
     /// The last pairing, on either PC: running, done or failed
     #[ts(optional = nullable)]
     #[serde(default)]

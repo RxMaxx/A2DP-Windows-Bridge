@@ -178,14 +178,17 @@ fn the_test_tone_arrives_in_the_stream() {
 /// settings there say; the send role sends the test tone
 struct Pc {
     link: Arc<PcLink>,
-    owner: Arc<FileOwner>,
+    owner: Arc<dyn Owner>,
     dir: PathBuf,
     _events: mpsc::Receiver<ServiceEvent>,
 }
 
 fn tone(c: Config) -> Config {
     match c {
-        Config::Send { host, port, me, pairing, mic, .. } => {
+        // The test harness alone writes a WAV file (as the command line's
+        // test switch does; the settings never)
+        Config::Send { host, port, me, pairing, mut mic, .. } => {
+            mic.file = mic.output.to_ascii_lowercase().ends_with(".wav");
             Config::Send { host, port, source: SendSource::TestTone, me, pairing, mic }
         }
         other => other,
@@ -217,22 +220,31 @@ fn write_settings(dir: &Path, role: &str, host: &str, port: u16) {
 impl Pc {
     /// The link of `dir` as its settings say (keys read from disk)
     fn open(dir: &Path) -> Pc {
+        Pc::open_gated(dir, None)
+    }
+
+    /// The same, its settings' changes held at `gate` while it is closed
+    fn open_gated(dir: &Path, gate: Option<Arc<Gate>>) -> Pc {
         let link = Arc::new(PcLink::default());
         let (tx, rx) = mpsc::channel();
         let weak = Arc::downgrade(&link);
         let after_tx = tx.clone();
-        let owner = Arc::new(FileOwner::new(dir, move |s| {
+        let file = FileOwner::new(dir, move |s| {
             if let Some(l) = weak.upgrade() {
                 l.apply(l.config(s).map(tone), &after_tx);
             }
-        }));
+        });
+        let owner: Arc<dyn Owner> = match gate {
+            Some(gate) => Arc::new(Gated { file, gate }),
+            None => Arc::new(file),
+        };
         link.set_store(dir, owner.clone());
         link.apply(link.config(&Settings::load(dir)).map(tone), &tx);
         Pc { link, owner, dir: dir.to_path_buf(), _events: rx }
     }
 
     fn id(&self) -> String {
-        lan_audio::id_to_hex(&self.link.identity().id)
+        lan_audio::id_to_hex(&self.link.identity().unwrap().id)
     }
 
     fn state(&self) -> ipc::PcLinkState {
@@ -292,7 +304,7 @@ fn two_pcs_pair_send_and_forget() {
     // The receiving PC opens pairing; a wrong code is counted there
     let code = a.link.pairing_open().unwrap();
     assert_eq!((code.code.len(), code.failures), (6, 0));
-    assert!(wait_for(Duration::from_secs(2), || a.state().pairing.is_some_and(|p| p.code == code.code)));
+    assert!(wait_for(Duration::from_secs(2), || a.state().pairing.is_some_and(|p| p.failures == 0)));
     let wrong = if code.code == "000000" { "111111" } else { "000000" };
     assert_eq!(b.link.pair(&a.id(), wrong, host, port), Err(PairFailure::Pair(lan_audio::PairError::WrongCode)));
     assert!(wait_for(Duration::from_secs(2), || a.state().pairing.is_some_and(|p| p.failures == 1)));
@@ -436,5 +448,121 @@ fn the_headset_microphone_goes_to_the_sending_pc_only_while_it_asks() {
     assert!(s.len() >= 16_000, "{} samples", s.len());
     let steps = s.windows(2).filter(|w| w[1] == w[0].wrapping_add(1)).count();
     assert!(steps * 100 >= (s.len() - 1) * 98, "{steps} of {} steps follow the ramp", s.len() - 1);
+    clean((a, b));
+}
+
+/// Holds the settings' changes while closed: a change that is slow to land
+#[derive(Default)]
+struct Gate {
+    closed: Mutex<bool>,
+    opened: std::sync::Condvar,
+    /// A change waits at it
+    waiting: std::sync::atomic::AtomicBool,
+}
+
+impl Gate {
+    fn set(&self, closed: bool) {
+        *self.closed.lock().unwrap() = closed;
+        self.opened.notify_all();
+    }
+}
+
+struct Gated {
+    file: FileOwner,
+    gate: Arc<Gate>,
+}
+
+impl Owner for Gated {
+    fn link_settings(&self) -> ipc::PcLinkSettings {
+        self.file.link_settings()
+    }
+
+    fn update(&self, change: &mut dyn FnMut(&mut ipc::PcLinkSettings)) {
+        let mut closed = self.gate.closed.lock().unwrap();
+        while *closed {
+            self.gate.waiting.store(true, std::sync::atomic::Ordering::SeqCst);
+            closed = self.gate.opened.wait(closed).unwrap();
+        }
+        drop(closed);
+        self.file.update(change);
+    }
+}
+
+#[test]
+fn the_pairing_code_is_never_in_the_state() {
+    let _turn = turn();
+    let (a, b, _port) = two_pcs("code", "127.0.0.1");
+    let code = a.link.pairing_open().unwrap();
+    assert!(wait_for(Duration::from_secs(2), || a.state().pairing.is_some()));
+    let state = a.state();
+    let open = state.pairing.clone().unwrap();
+    assert!(open.seconds_left > 100 && open.failures == 0, "{open:?}");
+    let json = serde_json::to_string(&state).unwrap();
+    assert!(!json.contains(&code.code), "{json}");
+    assert!(!format!("{state:?}").contains(&code.code));
+    // As the snapshot and the event carry it
+    let snapshot = serde_json::to_string(&ipc::Event::PcLink(Some(state))).unwrap();
+    assert!(!snapshot.contains(&code.code) && snapshot.contains("seconds_left"), "{snapshot}");
+    clean((a, b));
+}
+
+#[test]
+fn a_pairing_whose_key_cannot_be_kept_is_not_accepted() {
+    let _turn = turn();
+    // The receiving PC cannot write its key: its pairing folder is a file
+    let (a_dir, b_dir) = (folder("nostore-receive"), folder("nostore-send"));
+    std::fs::write(a_dir.join("pairing"), b"not a folder").unwrap();
+    let port = free_port();
+    write_settings(&a_dir, "receive", "", port);
+    let a = Pc::open(&a_dir);
+    assert!(a.bound());
+    write_settings(&b_dir, "send", "127.0.0.1", port);
+    let b = Pc::open(&b_dir);
+    let (_stream, _got) = stream();
+    let code = a.link.pairing_open().unwrap();
+    // The sending PC paired (its side kept), the receiving PC could not
+    let a_id = lan_audio::id_to_hex(&a.link.identity().unwrap().id);
+    b.link.pair(&a_id, &code.code, Some("127.0.0.1"), port).unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || a.state().pair_progress.is_some_and(|p| p.status == "failed")),
+        "{:?}",
+        a.state().pair_progress
+    );
+    assert!(a.settings().pc_link.paired.is_empty());
+    // Not accepted: the sender's session never comes up
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!b.state().connected && a.state().peers.is_empty(), "{:?} / {:?}", b.state(), a.state());
+    clean((a, b));
+}
+
+#[test]
+fn forgetting_a_pc_whose_listing_is_still_on_its_way_ends_it() {
+    let _turn = turn();
+    let (a_dir, b_dir) = (folder("race-receive"), folder("race-send"));
+    let port = free_port();
+    write_settings(&a_dir, "receive", "", port);
+    let gate = Arc::new(Gate::default());
+    let a = Pc::open_gated(&a_dir, Some(gate.clone()));
+    assert!(a.bound());
+    write_settings(&b_dir, "send", "127.0.0.1", port);
+    let b = Pc::open(&b_dir);
+    let (_stream, _got) = stream();
+    // The receiving PC's listing of the new PC waits at the gate
+    gate.set(true);
+    let code = a.link.pairing_open().unwrap();
+    b.link.pair(&a.id(), &code.code, Some("127.0.0.1"), port).unwrap();
+    assert!(wait_for(Duration::from_secs(3), || gate.waiting.load(std::sync::atomic::Ordering::SeqCst)));
+    // Accepted already (pairing takes it at once), listed not yet
+    assert!(wait_for(Duration::from_secs(5), || b.state().connected), "{:?}", b.state());
+    assert!(a.settings().pc_link.paired.is_empty());
+    a.link.forget(&b.id());
+    assert!(wait_for(Duration::from_secs(2), || a.state().peers.is_empty()), "{:?}", a.state());
+    // The listing lands after the forget: not listed, no key
+    gate.set(false);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(a.settings().pc_link.paired.is_empty(), "{:?}", a.settings().pc_link.paired);
+    let keys = bluecaster_core::pc_link_keys::KeyStore::load(&bluecaster_core::paths::pc_link_keys_file(&a.dir));
+    assert!(!keys.ids().iter().any(|id| lan_audio::id_to_hex(id) == b.id()), "the key is gone");
+    assert!(wait_for(Duration::from_secs(6), || !b.state().connected), "{:?}", b.state());
     clean((a, b));
 }

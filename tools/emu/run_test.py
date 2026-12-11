@@ -2772,8 +2772,11 @@ def start_pc_link_sender(args, out, port, agent=False):
     """The sending core of the -pc-link cases: the test tone over the PC
     audio link (a test pairing), asking for the headset microphone, which
     it writes to <out>/mic-sender.wav (with `agent`, both through its
-    session agent). Returns it (process, log) and the receiving core's
-    source arguments."""
+    session agent). It starts only once the receiving core's stream reads
+    the link (its log says "audio source: PC audio link at"): before that
+    the receiving core would play what arrives on this PC's default output.
+    Returns it (a thread that starts it, and its log) and the receiving
+    core's source arguments."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.bind(('127.0.0.1', 0))
         udp = str(s.getsockname()[1])
@@ -2781,12 +2784,23 @@ def start_pc_link_sender(args, out, port, agent=False):
     env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config-sender'), BLUECASTER_LOG='debug',
                BLUECASTER_INSTANCE=f'emu-voice-pc-link-sender-{port}')
     log = open(os.path.join(out, 'sender.log'), 'w', encoding='utf-8', errors='replace')
-    process = subprocess.Popen(
-        [args.bluecaster, '--cli', '--pc-link-send', '127.0.0.1', '--pc-link-port', udp, '--pc-link-key', key,
-         '--test-tone', '--pc-link-mic', os.path.join(out, 'mic-sender.wav'), '--duration', '300']
-        + (['--session-agent'] if agent else []),
-        stdout=log, stderr=subprocess.STDOUT, env=env)
-    return (process, log), ['-m', 'pc_link', '--pc-link-port', udp, '--pc-link-key', key]
+    receiver_log = os.path.join(out, 'bluecaster.log')
+
+    def run():
+        deadline = time.monotonic() + 120
+        while 'audio source: PC audio link at' not in read_text(receiver_log):
+            if thread.give_up or time.monotonic() >= deadline:
+                return
+            time.sleep(0.05)
+        thread.process = subprocess.Popen(
+            [args.bluecaster, '--cli', '--pc-link-send', '127.0.0.1', '--pc-link-port', udp, '--pc-link-key', key,
+             '--test-tone', '--pc-link-mic', os.path.join(out, 'mic-sender.wav'), '--duration', '300']
+            + (['--session-agent'] if agent else []),
+            stdout=log, stderr=subprocess.STDOUT, env=env)
+    thread = threading.Thread(target=run, daemon=True)
+    thread.process, thread.give_up = None, False
+    thread.start()
+    return (thread, log), ['-m', 'pc_link', '--pc-link-port', udp, '--pc-link-key', key]
 
 
 # The sending core's log with --session-agent: the test tone captured and
@@ -2797,7 +2811,14 @@ PC_LINK_SENDER_AGENT_LINES = ('[agent] capture agent: channel opened (1 open)','
 def stop_pc_link_sender(sender, out, detail, agent=False):
     """Ends the sending core once the microphone stopped arriving (its
     file is closed then) and checks what it received"""
-    process, log = sender
+    thread, log = sender
+    # The receiving core has ended: a sender not started by now never is
+    thread.give_up = True
+    thread.join(10)
+    process = thread.process
+    if process is None:
+        log.close()
+        return ['the receiving core\'s stream never read the link: the sending core was not started']
     # The microphone leaves a second after its last packet; its file closes
     time.sleep(3)
     if process.poll() is None:

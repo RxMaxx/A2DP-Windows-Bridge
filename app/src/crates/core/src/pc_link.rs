@@ -100,15 +100,21 @@ pub enum Config {
     /// Other PCs' audio, on UDP `port` (0: any free port, for tests): of
     /// the PCs in `pairings` only
     Receive { port: u16, me: lan_audio::Identity, pairings: Vec<lan_audio::Pairing> },
+    /// The role `role` waits: the paired PCs' file cannot be read now (this
+    /// PC's id and keys are not known); tried again when the link is
+    /// applied next
+    Waiting { role: &'static str },
 }
 
 /// send: the receiving PC's headset microphone on this PC
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MicConfig {
     pub on: bool,
-    /// A Windows output's id ("" the default output); a path ending in
-    /// ".wav" writes a file instead (the command line, the tests)
+    /// A Windows output's id ("" the default output)
     pub output: String,
+    /// `output` is the path of a WAV file to write instead: the command
+    /// line's test switch only, never from the settings
+    pub file: bool,
 }
 
 /// The command line's test pairing (--pc-link-key): both cores take these
@@ -156,7 +162,9 @@ impl Config {
                 pairing: lan_audio::id_from_hex(&s.pc_link.send_to)
                     .and_then(|to| s.pc_link.paired.iter().find(|p| lan_audio::id_from_hex(&p.id) == Some(to)))
                     .and_then(paired),
-                mic: MicConfig { on: s.pc_link.mic, output: s.pc_link.mic_output.trim().to_string() },
+                // Never a file from the settings: a client must not make
+                // the core write where it likes
+                mic: MicConfig { on: s.pc_link.mic, output: s.pc_link.mic_output.trim().to_string(), file: false },
             }),
             "receive" => Some(Config::Receive {
                 port: s.pc_link.port,
@@ -171,6 +179,7 @@ impl Config {
         match self {
             Config::Send { .. } => "send",
             Config::Receive { .. } => "receive",
+            Config::Waiting { role } => role,
         }
     }
 
@@ -186,6 +195,7 @@ impl Config {
             (Config::Receive { port, me, pairings: _ }, Config::Receive { port: p, me: m, pairings: _ }) => {
                 port != p || me != m
             }
+            (Config::Waiting { role }, Config::Waiting { role: r }) => role != r,
             _ => true,
         }
     }
@@ -339,6 +349,17 @@ impl Shared {
         }
         Ok(entry)
     }
+
+    fn has_key(&self, id: &PeerId) -> bool {
+        self.keys.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|k| k.key(id).is_some())
+    }
+
+    /// Takes back a key [`Shared::keep`] kept (its listing could not follow)
+    fn unkeep(&self, id: &PeerId) {
+        if let Some(k) = self.keys.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            let _ = k.remove(id);
+        }
+    }
 }
 
 /// The link's run while it is in force
@@ -453,16 +474,60 @@ impl PcLink {
     }
 
     /// This installation as the other PCs see it: its id (made on first
-    /// use; all zeros without a store) and the computer name
-    pub fn identity(&self) -> lan_audio::Identity {
-        let id = self.shared.keys.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map_or([0; 16], KeyStore::id);
-        lan_audio::Identity { id, name: computer_name() }
+    /// use; all zeros without a store) and the computer name. None while
+    /// the paired PCs' file cannot be read (its id is not known).
+    pub fn identity(&self) -> Option<lan_audio::Identity> {
+        let id = match self.shared.keys.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            Some(k) => k.id()?,
+            None => [0; 16],
+        };
+        Some(lan_audio::Identity { id, name: computer_name() })
+    }
+
+    /// Reads the paired PCs' file again when it could not be read before;
+    /// true once it is known. What a first read would have done is done
+    /// then: the listed PCs and the keys brought together (on a thread of
+    /// its own: the caller may hold the settings).
+    fn keys_known(&self) -> bool {
+        let mut listed = {
+            let mut keys = self.shared.keys.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(k) = keys.as_mut() else { return true };
+            if !k.unreadable() {
+                return true;
+            }
+            let again = KeyStore::load(k.path());
+            if again.unreadable() {
+                return false;
+            }
+            tracing::info!("PC audio link: the paired PCs' file is readable again");
+            *k = again;
+            match self.shared.owner() {
+                Some(o) => o.link_settings().paired,
+                None => return true,
+            }
+        };
+        let changed = self
+            .shared
+            .keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .is_some_and(|k| k.reconcile(&mut listed));
+        if changed && let Some(owner) = self.shared.owner() {
+            let _ = std::thread::Builder::new().name("pc-link-store".into()).spawn(move || {
+                owner.update(&mut |s| s.paired.clone_from(&listed));
+            });
+        }
+        true
     }
 
     /// The run the settings ask for; None while the link is off
     pub fn config(&self, s: &Settings) -> Option<Config> {
-        s.pc_link()?;
-        let me = self.identity();
+        let role = s.pc_link()?;
+        if !self.keys_known() {
+            return Some(Config::Waiting { role: if role == "send" { "send" } else { "receive" } });
+        }
+        let me = self.identity()?;
         let keys = self.shared.keys.lock().unwrap_or_else(|e| e.into_inner());
         match keys.as_ref() {
             Some(k) => Config::from_settings(s, me, k),
@@ -687,7 +752,8 @@ impl PcLink {
             None => known.map(|k| k.0).or_else(|| lan_audio::find(port, &peer, &[], FIND_TIMEOUT).map(|f| f.addr)),
         };
         let Some(target) = target else { return fail(PairFailure::NotFound) };
-        let me = self.identity();
+        // The paired PCs' file cannot be read now: nothing could be kept
+        let Some(me) = self.identity() else { return fail(PairFailure::Store) };
         let paired = match lan_audio::pair(target, &me, peer, code.trim(), PAIR_TIMEOUT) {
             Ok(p) => p,
             Err(e) => return fail(PairFailure::Pair(e)),
@@ -715,15 +781,17 @@ impl PcLink {
     }
 
     /// pc_link.pairing_open, on the receiving PC: a new code, open for
-    /// lan_audio::PAIRING_OPEN_FOR
+    /// lan_audio::PAIRING_OPEN_FOR. The code is in this answer only: the
+    /// state shows that pairing is open, never the code (every client
+    /// reads the state).
     pub fn pairing_open(&self) -> Result<ipc::PcLinkPairingCode, (&'static str, &'static str)> {
         let code = {
             let r = self.shared.receiver.lock().unwrap_or_else(|e| e.into_inner());
             r.as_ref().ok_or(NOT_RECEIVING)?.open_pairing()
         };
-        tracing::info!("PC audio link: pairing open");
         self.shared.set_progress(None);
-        Ok(ipc::PcLinkPairingCode { seconds_left: seconds_left(code.remaining()), code: code.code, failures: 0 })
+        let seconds_left = seconds_left(code.remaining());
+        Ok(ipc::PcLinkPairingCode { seconds_left, code: code.code, failures: 0 })
     }
 
     /// pc_link.pairing_close
@@ -734,8 +802,9 @@ impl PcLink {
     }
 
     /// pc_link.forget: the PC `id`'s key and listing go (and it is no
-    /// longer `send_to`); a session with it ends as the link takes the
-    /// new list. An unknown id changes nothing.
+    /// longer `send_to`); a session with it ends at once. The key goes and
+    /// the receiver stops accepting it whether it is listed or not (a PC
+    /// that paired a moment ago may not be listed yet).
     pub fn forget(&self, id: &str) {
         let Some(peer) = lan_audio::id_from_hex(id) else { return };
         let hex = lan_audio::id_to_hex(&peer);
@@ -743,6 +812,17 @@ impl PcLink {
             && let Err(e) = k.remove(&peer)
         {
             tracing::warn!("PC audio link: the key cannot be deleted ({})", e.kind());
+        }
+        // The running receiver: its list without it, now
+        let running = match self.run.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| &r.config) {
+            Some(Config::Receive { pairings, .. }) => Some(pairings.clone()),
+            _ => None,
+        };
+        if let Some(mut pairings) = running {
+            pairings.retain(|p| p.peer_id != peer);
+            if let Some(r) = self.shared.receiver.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                r.set_pairings(pairings);
+            }
         }
         {
             let mut scan = self.shared.scan.lock().unwrap_or_else(|e| e.into_inner());
@@ -788,6 +868,7 @@ fn start(config: Config, shared: Arc<Shared>, events: mpsc::Sender<ServiceEvent>
             Config::Receive { port: wanted, me, pairings } => {
                 receive_loop(wanted, me, pairings, &port, &live, &shared, ctx)
             }
+            Config::Waiting { role } => waiting(role, ctx),
         })?
     };
     Ok(Run { config, stop, report, port, live, thread: Some(thread) })
@@ -1067,6 +1148,21 @@ pub(crate) fn send_state(stats: Option<SenderStats>, error: Option<ipc::Msg>) ->
     }
 }
 
+/// The paired PCs' file cannot be read: reports it until the run stops
+/// (the next apply reads the file again)
+fn waiting(role: &str, mut ctx: Ctx) {
+    let state = || ipc::PcLinkState {
+        role: role.into(),
+        error: error("error.pc_link_keys_unreadable"),
+        ..ipc::PcLinkState::default()
+    };
+    ctx.publish(state());
+    while !ctx.stopping() {
+        ctx.wait(REPORT_EVERY);
+        ctx.publish(state());
+    }
+}
+
 /// Reports `key` until the run stops (nothing else to do)
 fn idle(ctx: &mut Ctx, key: &str) {
     ctx.publish(send_state(None, error(key)));
@@ -1291,6 +1387,12 @@ impl MicHandler for MicPlayer {
         self.take_opened(Instant::now());
         self.slot.leave(&self.asks);
     }
+
+    /// A channel opened after the microphone left is handed back now, not
+    /// when the microphone comes again
+    fn tick(&mut self) {
+        self.take_opened(Instant::now());
+    }
 }
 
 impl Drop for MicPlayer {
@@ -1301,11 +1403,11 @@ impl Drop for MicPlayer {
     }
 }
 
-/// The microphone's render channel on `device` ("" the default output, a
-/// path ending in ".wav" a file)
-fn open_mic_output(rate: u32, channels: u16, device: &str) -> Result<Box<dyn Output>, String> {
+/// The microphone's render channel on `device` ("" the default output; a
+/// WAV file at that path with `file`, the command line's test switch)
+fn open_mic_output(rate: u32, channels: u16, device: &str, file: bool) -> Result<Box<dyn Output>, String> {
     let format = Format { sample_rate: rate, channels, sample_format: SampleFormat::I16 };
-    let target = if device.to_ascii_lowercase().ends_with(".wav") {
+    let target = if file {
         RenderTarget::Wav { path: PathBuf::from(device) }
     } else {
         RenderTarget::Endpoint { device_id: device.to_string(), prefill_ms: PREFILL_MS }
@@ -1331,7 +1433,7 @@ impl MicDemand {
         }
         let output = mic.output.as_str();
         let recordable = !output.is_empty()
-            && !output.to_ascii_lowercase().ends_with(".wav")
+            && !mic.file
             && matches!(session_host::activity::mic_capture_active(output), Ok(Some(_)));
         if recordable {
             tracing::info!("PC audio link: the microphone is asked for while an app records from its output");
@@ -1418,12 +1520,12 @@ fn send_loop(run: SendRun, live: &Live, mut ctx: Ctx) {
     tracing::info!("PC audio link: sending ({})", if target.is_ipv4() { "IPv4" } else { "IPv6" });
     let shown_address = |t: &SocketAddr| if typed { host.clone() } else { t.ip().to_string() };
     // The microphone: its output, as the run's thread opens it
-    let mic_device = Mutex::new(mic.output.clone());
+    let mic_device = Mutex::new((mic.output.clone(), mic.file));
     let mic_target = Arc::new(AtomicU32::new(0));
     let mic_failed = AtomicBool::new(false);
     let open_mic = |rate: u32, channels: u16| -> Option<Box<dyn Output>> {
-        let device = mic_device.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        match open_mic_output(rate, channels, &device) {
+        let (device, file) = mic_device.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        match open_mic_output(rate, channels, &device, file) {
             Ok(out) => {
                 if mic_failed.swap(false, Ordering::Relaxed) {
                     tracing::info!("PC audio link: the microphone's output opened");
@@ -1458,8 +1560,8 @@ fn send_loop(run: SendRun, live: &Live, mut ctx: Ctx) {
         if let Some(Config::Send { mic: m, .. }) = live.changed(&mut seen)
             && m != mic
         {
-            if m.output != mic.output {
-                *mic_device.lock().unwrap_or_else(|e| e.into_inner()) = m.output.clone();
+            if (&m.output, m.file) != (&mic.output, mic.file) {
+                *mic_device.lock().unwrap_or_else(|e| e.into_inner()) = (m.output.clone(), m.file);
                 mic_target.fetch_add(1, Ordering::AcqRel);
                 mic_failed.store(false, Ordering::Relaxed);
             }
@@ -1813,11 +1915,12 @@ fn open_output(rate: u32, channels: u16) -> Option<Box<dyn Output>> {
     }
 }
 
-/// Pairing on the receiving PC as the run follows it
+/// Pairing on the receiving PC as the run follows it (never its code)
 #[derive(Default)]
 pub(crate) struct PairingWatch {
-    /// The open code it counts the failures of
-    code: Option<String>,
+    /// When the open code it counts the failures of closes (each code has
+    /// its own deadline)
+    until: Option<Instant>,
     failures: u32,
 }
 
@@ -1841,8 +1944,9 @@ impl PairingWatch {
                 Some(ipc::PcLinkPairProgress {
                     id: lan_audio::id_to_hex(&p.peer_id),
                     name: p.name.clone(),
-                    status: "paired".into(),
-                    error: None,
+                    status: if stored { "paired" } else { "failed" }.into(),
+                    // Its key could not be kept: not paired after all
+                    error: (!stored).then(|| ipc::Msg::new("ipc.error.failed")),
                 })
             }
             PairingEvent::WrongCode { failures } => {
@@ -1853,23 +1957,21 @@ impl PairingWatch {
                 tracing::info!("PC audio link: pairing closed after wrong codes");
                 Some(failed("error.pc_link_pairing_attempts"))
             }
-            PairingEvent::Closed(PairingClosed::Expired) => Some(failed("error.pc_link_pairing_closed")),
+            PairingEvent::Closed(PairingClosed::Expired) => Some(failed("error.pc_link_pairing_timed_out")),
             PairingEvent::Closed(PairingClosed::Paired | PairingClosed::Cancelled) => None,
         }
     }
 
-    /// The state's view of an open code
-    pub(crate) fn shown(&mut self, open: Option<lan_audio::PairingCode>) -> Option<ipc::PcLinkPairingCode> {
-        let open = open?;
-        if self.code.as_deref() != Some(open.code.as_str()) {
-            self.code = Some(open.code.clone());
+    /// The state's view of open pairing, from the open code's deadline
+    /// (the code itself is not taken)
+    pub(crate) fn shown(&mut self, until: Option<Instant>) -> Option<ipc::PcLinkPairingOpen> {
+        let until = until?;
+        if self.until != Some(until) {
+            self.until = Some(until);
             self.failures = 0;
         }
-        Some(ipc::PcLinkPairingCode {
-            seconds_left: seconds_left(open.remaining()),
-            code: open.code,
-            failures: self.failures,
-        })
+        let left = until.saturating_duration_since(Instant::now());
+        Some(ipc::PcLinkPairingOpen { seconds_left: seconds_left(left), failures: self.failures })
     }
 }
 
@@ -1930,29 +2032,44 @@ fn receive_loop(
         }
         serve(&to_run_rx, opened_tx.as_ref(), Instant::now() + TICK, &ctx.stop, &open_output);
         let (peers, events, open) = match receiver().as_ref() {
-            Some(r) => (r.peers(), r.take_pairing_events(), r.pairing()),
+            Some(r) => (r.peers(), r.take_pairing_events(), r.pairing().map(|c| c.until)),
             None => (Vec::new(), Vec::new(), None),
         };
         for e in events {
-            let mut keep = |p: &lan_audio::Pairing| match shared.keep(p) {
-                Ok(entry) => {
-                    let owner = shared.owner();
-                    // The settings' list on a thread of its own: a settings
-                    // change may be waiting for this run to end
-                    let spawned = std::thread::Builder::new().name("pc-link-store".into()).spawn(move || {
-                        if let Some(owner) = owner {
-                            owner.update(&mut |s| {
-                                s.paired.retain(|q| !q.id.eq_ignore_ascii_case(&entry.id));
-                                s.paired.push(entry.clone());
-                            });
+            let mut keep = |p: &lan_audio::Pairing| {
+                let stored = match shared.keep(p) {
+                    Ok(entry) => {
+                        let (owner, keys) = (shared.owner(), shared.clone());
+                        let id = p.peer_id;
+                        // The settings' list on a thread of its own: a
+                        // settings change may be waiting for this run to end
+                        let spawned = std::thread::Builder::new().name("pc-link-store".into()).spawn(move || {
+                            if let Some(owner) = owner {
+                                owner.update(&mut |s| {
+                                    s.paired.retain(|q| !q.id.eq_ignore_ascii_case(&entry.id));
+                                    // Forgotten meanwhile: not listed again
+                                    if keys.has_key(&id) {
+                                        s.paired.push(entry.clone());
+                                    }
+                                });
+                            }
+                        });
+                        if spawned.is_err() {
+                            shared.unkeep(&p.peer_id);
                         }
-                    });
-                    spawned.is_ok()
+                        spawned.is_ok()
+                    }
+                    Err(e) => {
+                        tracing::warn!("PC audio link: the key cannot be stored ({})", e.kind());
+                        false
+                    }
+                };
+                // Not kept: the receiver, which took it at once, no longer
+                // accepts it
+                if !stored && let Some(r) = receiver().as_ref() {
+                    r.set_pairings(pairings.clone());
                 }
-                Err(e) => {
-                    tracing::warn!("PC audio link: the key cannot be stored ({})", e.kind());
-                    false
-                }
+                stored
             };
             if let Some(p) = watch.event(e, &mut keep) {
                 shared.set_progress(Some(p));
@@ -2010,7 +2127,12 @@ mod tests {
         };
         assert_eq!((host.as_str(), port, source), ("pc2", ipc::PC_LINK_PORT, SendSource::Loopback));
         assert_eq!(pairing, None, "nothing chosen to send to");
-        assert_eq!(mic, MicConfig { on: true, output: "{cable}".into() });
+        assert_eq!(mic, MicConfig { on: true, output: "{cable}".into(), file: false });
+        // A file path in the settings is never a file to write
+        s.pc_link.mic_output = r"C:\Windows\x.wav".into();
+        let Some(Config::Send { mic, .. }) = Config::from_settings(&s, me(1), &keys) else { panic!() };
+        assert!(!mic.file);
+        s.pc_link.mic_output = " {cable} ".into();
         // Listed and with a key: sent to (the listing in capitals too)
         let listed = ipc::PcLinkPaired { id: lan_audio::id_to_hex(&[2; 16]).to_uppercase(), name: "Den".into() };
         s.pc_link.paired = vec![listed];
@@ -2040,7 +2162,7 @@ mod tests {
             source: SendSource::Loopback,
             me: me(1),
             pairing,
-            mic: MicConfig { on: mic, output: output.into() },
+            mic: MicConfig { on: mic, output: output.into(), file: false },
         };
         let a = send("pc2", 1, Some(pairing(2)), false, "");
         assert!(!a.restarts(&send("pc2", 1, Some(pairing(2)), true, "{cable}")), "the microphone is taken live");
@@ -2150,24 +2272,24 @@ mod tests {
     #[test]
     fn pairing_events_become_the_progress_and_the_code_its_failures() {
         let mut w = PairingWatch::default();
-        let code = |c: &str| lan_audio::PairingCode { code: c.into(), until: Instant::now() + Duration::from_secs(90) };
+        let first = Instant::now() + Duration::from_secs(90);
         let mut kept = Vec::new();
         let mut keep = |p: &lan_audio::Pairing| {
             kept.push(p.peer_id);
-            true
+            p.peer_id != [5; 16]
         };
         assert_eq!(w.shown(None), None);
-        let shown = w.shown(Some(code("123456"))).unwrap();
-        assert_eq!((shown.code.as_str(), shown.failures), ("123456", 0));
+        let shown = w.shown(Some(first)).unwrap();
+        assert_eq!(shown.failures, 0);
         assert!((89..=90).contains(&shown.seconds_left), "{}", shown.seconds_left);
         assert_eq!(w.event(PairingEvent::WrongCode { failures: 2 }, &mut keep), None);
-        assert_eq!(w.shown(Some(code("123456"))).unwrap().failures, 2);
-        // A new code starts counting again
-        assert_eq!(w.shown(Some(code("654321"))).unwrap().failures, 0);
+        assert_eq!(w.shown(Some(first)).unwrap().failures, 2);
+        // A new code (its own deadline) starts counting again
+        assert_eq!(w.shown(Some(first + Duration::from_millis(1))).unwrap().failures, 0);
         let p = w.event(PairingEvent::Closed(PairingClosed::TooManyAttempts), &mut keep).unwrap();
         assert_eq!((p.status.as_str(), p.error.unwrap().key.as_str()), ("failed", "error.pc_link_pairing_attempts"));
         let p = w.event(PairingEvent::Closed(PairingClosed::Expired), &mut keep).unwrap();
-        assert_eq!(p.error.unwrap().key, "error.pc_link_pairing_closed");
+        assert_eq!(p.error.unwrap().key, "error.pc_link_pairing_timed_out");
         assert_eq!(w.event(PairingEvent::Closed(PairingClosed::Cancelled), &mut keep), None);
         assert_eq!(w.event(PairingEvent::Closed(PairingClosed::Paired), &mut keep), None);
         let p = w.event(PairingEvent::Paired(pairing(4)), &mut keep).unwrap();
@@ -2175,7 +2297,10 @@ mod tests {
             (p.id, p.name.as_str(), p.status.as_str(), p.error),
             (lan_audio::id_to_hex(&[4; 16]), "PC 4", "paired", None)
         );
-        assert_eq!(kept, [[4; 16]]);
+        // Its key could not be kept: not paired after all
+        let p = w.event(PairingEvent::Paired(pairing(5)), &mut keep).unwrap();
+        assert_eq!((p.status.as_str(), p.error.unwrap().key.as_str()), ("failed", "ipc.error.failed"));
+        assert_eq!(kept, [[4; 16], [5; 16]]);
     }
 
     #[test]
@@ -2639,14 +2764,23 @@ mod tests {
         mic.left();
         run.serve();
         assert_eq!(run.closed(), 4);
-        // An answer that comes after it left is handed back when it is dropped
+        // An answer that comes after it left is handed back at the next tick
+        mic.joined(16_000, 1);
+        mic.audio(16_000, 1, &pcm);
+        mic.left();
+        run.serve();
+        assert_eq!(run.closed(), 4);
+        mic.tick();
+        run.serve();
+        assert_eq!(run.closed(), 5);
+        // ... or when it is dropped
         mic.joined(16_000, 1);
         mic.audio(16_000, 1, &pcm);
         mic.left();
         run.serve();
         drop(mic);
         run.serve();
-        assert_eq!(run.closed(), 5);
+        assert_eq!(run.closed(), 6);
     }
 
     #[test]

@@ -50,21 +50,42 @@
 //! Session handshake (each time S starts, and when R stopped answering),
 //! with k_hs = HKDF(salt "bcpl2 handshake", LTK, info "handshake mac"):
 //!
-//! 1. `SESSION_INIT` S→R: S's id, R's id, nonce_s (16 random bytes), 16
-//!    zero bytes, MAC (32) = HMAC-SHA256(k_hs, the datagram before the
-//!    MAC): [`SESSION_INIT_LEN`].
-//! 2. `SESSION_ACCEPT` R→S, header session = a fresh random session id: S's
+//! 1. `SESSION_INIT` S→R: S's id, R's id, nonce_s (16 random bytes), a
+//!    cookie (16; zeros the first time), MAC (32) = HMAC-SHA256(k_hs, the
+//!    datagram before the MAC): [`SESSION_INIT_LEN`].
+//! 2. Without a current cookie for its source address R answers only
+//!    `SESSION_COOKIE` R→S: S's id, R's id, nonce_s, cookie (16) =
+//!    HMAC-SHA256(secret, "bcpl2 cookie" ‖ source address (IPv6 form, 16)
+//!    ‖ source port ‖ S's id ‖ nonce_s), cut to 16 bytes:
+//!    [`SESSION_COOKIE_LEN`], shorter than the init. R keeps no state for
+//!    it; its secret is random, replaced every 5 s, the one before still
+//!    accepted (a cookie holds 5 to 10 s, without any clock shared with S).
+//!    S sends the same init again with that cookie, once per nonce.
+//! 3. `SESSION_ACCEPT` R→S, header session = a fresh random session id: S's
 //!    id, R's id, nonce_s, nonce_r (16 random bytes), MAC as above:
 //!    [`SESSION_ACCEPT_LEN`] (as long as the init).
 //!
 //! Both then derive 64 bytes = HKDF-SHA256(salt nonce_s ‖ nonce_r, LTK,
 //! info "bcpl2 session" ‖ S's id ‖ R's id ‖ session): the key S→R, then
-//! the key R→S. R answers only an init whose MAC checks out for a PC it is
-//! paired with, at a limited rate, never more bytes than it received, and
-//! never an init whose nonce it saw lately (a replay). It keeps a handshake
-//! in a small fixed table until the first sealed packet of that session
+//! the key R→S.
+//!
+//! R checks an init in this order, with no state and no allocation: paired
+//! PC, MAC, cookie. Only an init with a current cookie for the address it
+//! came from goes further: a recorded init is useless once the secret
+//! changed, and a spoofed source never sees its cookie. Cookies go out at a
+//! limited rate (a generous one: they are cheap and never longer than the
+//! init). Past the cookie, R drops an init whose nonce it saw lately (a
+//! replay) and accepts at most a few a second per paired PC, from that
+//! PC's own budget, into that PC's own place for one handshake in progress:
+//! one PC's traffic, or recordings of it, cannot take another PC's turn.
+//! The handshake waits there until the first sealed packet of the session
 //! proves that S holds the key *and* saw nonce_r: only then does S get a
-//! slot. A replayed old init therefore leads nowhere (its keys would be new).
+//! slot.
+//!
+//! S sends audio, hellos and its goodbye only while something authentic
+//! came from R within the last 3 s; otherwise only inits, once a second
+//! (captured audio is dropped meanwhile). A new address for R ends the
+//! session: nothing sealed goes there before a handshake there succeeded.
 //!
 //! # Sealed kinds
 //!
@@ -117,6 +138,8 @@ pub const KEY_LEN: usize = 32;
 pub const NONCE_LEN: usize = 16;
 /// HMAC-SHA256
 pub const MAC_LEN: usize = 32;
+/// A session cookie (truncated HMAC-SHA256)
+pub const COOKIE_LEN: usize = 16;
 /// A SPAKE2 message (Ed25519 group: a side byte and a point)
 pub const SPAKE_MSG: usize = 33;
 
@@ -130,6 +153,7 @@ pub mod kind {
     pub const PAIR_RESULT: u8 = 0x13;
     pub const SESSION_INIT: u8 = 0x20;
     pub const SESSION_ACCEPT: u8 = 0x21;
+    pub const SESSION_COOKIE: u8 = 0x22;
     pub const AUDIO: u8 = 0x30;
     pub const HELLO: u8 = 0x31;
     pub const BYE: u8 = 0x32;
@@ -143,7 +167,8 @@ pub const PAIR_START_LEN: usize = HEADER + 2 * ID_LEN + 1 + MAX_NAME + SPAKE_MSG
 pub const PAIR_REPLY_LEN: usize = PAIR_START_LEN;
 pub const PAIR_CONFIRM_LEN: usize = HEADER + 2 * ID_LEN + MAC_LEN;
 pub const PAIR_RESULT_LEN: usize = PAIR_CONFIRM_LEN;
-pub const SESSION_INIT_LEN: usize = HEADER + 2 * ID_LEN + 2 * NONCE_LEN + MAC_LEN;
+pub const SESSION_INIT_LEN: usize = HEADER + 2 * ID_LEN + NONCE_LEN + COOKIE_LEN + MAC_LEN;
+pub const SESSION_COOKIE_LEN: usize = HEADER + 2 * ID_LEN + NONCE_LEN + COOKIE_LEN;
 pub const SESSION_ACCEPT_LEN: usize = SESSION_INIT_LEN;
 
 /// ANNOUNCE flag: pairing is open
@@ -256,6 +281,7 @@ fn length_ok(kind: u8, len: usize) -> bool {
         kind::PAIR_RESULT => len == PAIR_RESULT_LEN,
         kind::SESSION_INIT => len == SESSION_INIT_LEN,
         kind::SESSION_ACCEPT => len == SESSION_ACCEPT_LEN,
+        kind::SESSION_COOKIE => len == SESSION_COOKIE_LEN,
         kind::AUDIO => {
             sealed(AUDIO_PREFIX + FRAME_BYTES, AUDIO_PREFIX + MAX_FRAMES * FRAME_BYTES)
                 && (len - HEADER - TAG - AUDIO_PREFIX).is_multiple_of(FRAME_BYTES)
@@ -294,6 +320,7 @@ pub fn parse_header(b: &[u8]) -> Result<Header, ParseError> {
             | kind::PAIR_RESULT
             | kind::SESSION_INIT
             | kind::SESSION_ACCEPT
+            | kind::SESSION_COOKIE
             | kind::AUDIO
             | kind::HELLO
             | kind::BYE
@@ -388,6 +415,7 @@ const _: () = {
     assert!(PAIR_REPLY_LEN == PAIR_START_LEN);
     assert!(PAIR_RESULT_LEN <= PAIR_CONFIRM_LEN && PAIR_RESULT_LEN <= PAIR_START_LEN);
     assert!(SESSION_ACCEPT_LEN == SESSION_INIT_LEN);
+    assert!(SESSION_COOKIE_LEN <= SESSION_INIT_LEN);
     assert!(HEADER + AUDIO_PREFIX + 240 * FRAME_BYTES + TAG <= 1472);
     assert!(HEADER + MIC_PREFIX + 240 * FRAME_BYTES + TAG <= 1472);
 };

@@ -393,20 +393,29 @@ pub fn pair(
     };
     let io = |e: io::Error| PairError::Io(e.kind());
     let socket = UdpSocket::bind(local).map_err(io)?;
-    let (ida, idb) = spake_ids(&me.id, &peer);
-    let (state, msg_a) = Spake2::<Ed25519Group>::start_a(&Password::new(code.as_bytes()), &ida, &idb);
-    if msg_a.len() != SPAKE_MSG {
-        return Err(PairError::Mismatch);
-    }
-    let mut start = [0u8; PAIR_START_LEN];
-    wire::write_header(&mut start, kind::PAIR_START, 0, 0, 0);
-    start[OFF_SENDER..OFF_SENDER + ID_LEN].copy_from_slice(&me.id);
-    start[OFF_RECEIVER..OFF_RECEIVER + ID_LEN].copy_from_slice(&peer);
-    wire::write_name(&mut start[OFF_NAME..], &me.name);
-    start[OFF_SPAKE..].copy_from_slice(&msg_a);
+    // A start, and the SPAKE2 state of it (made again when a reply that
+    // does not fit spent it)
+    let begin = || -> Result<(Spake2<Ed25519Group>, [u8; PAIR_START_LEN]), PairError> {
+        let (ida, idb) = spake_ids(&me.id, &peer);
+        let (state, msg_a) = Spake2::<Ed25519Group>::start_a(&Password::new(code.as_bytes()), &ida, &idb);
+        if msg_a.len() != SPAKE_MSG {
+            return Err(PairError::Mismatch);
+        }
+        let mut start = [0u8; PAIR_START_LEN];
+        wire::write_header(&mut start, kind::PAIR_START, 0, 0, 0);
+        start[OFF_SENDER..OFF_SENDER + ID_LEN].copy_from_slice(&me.id);
+        start[OFF_RECEIVER..OFF_RECEIVER + ID_LEN].copy_from_slice(&peer);
+        wire::write_name(&mut start[OFF_NAME..], &me.name);
+        start[OFF_SPAKE..].copy_from_slice(&msg_a);
+        Ok((state, start))
+    };
+    let (state, mut start) = begin()?;
 
     let deadline = Instant::now() + timeout;
     let mut state = Some(state);
+    // A success answer whose MAC did not check out (kept waiting for the
+    // real one; the result if none comes)
+    let mut mismatch = false;
     // After the reply: the confirmation, the keys, the receiving PC's name
     let mut confirmed: Option<([u8; PAIR_CONFIRM_LEN], PairingKeys, [u8; PAIR_START_LEN], String)> = None;
     let mut next_send = Instant::now();
@@ -414,7 +423,7 @@ pub fn pair(
     loop {
         let now = Instant::now();
         if now >= deadline {
-            return Err(PairError::NoAnswer);
+            return Err(if mismatch { PairError::Mismatch } else { PairError::NoAnswer });
         }
         if now >= next_send {
             let datagram: &[u8] = match &confirmed {
@@ -434,7 +443,9 @@ pub fn pair(
             Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
             Err(_) => continue,
         };
-        if from.ip() != target.ip() {
+        // Answers only from where the start went (one from anywhere else
+        // is not the receiving PC's)
+        if from.ip() != target.ip() || from.port() != target.port() {
             continue;
         }
         let b = &buf[..len];
@@ -449,7 +460,13 @@ pub fn pair(
             (kind::PAIR_REPLY, None) => {
                 let Some(name) = wire::read_name(&b[OFF_NAME..]) else { continue };
                 let Some(s) = state.take() else { continue };
-                let key = s.finish(&b[OFF_SPAKE..OFF_SPAKE + SPAKE_MSG]).map_err(|_| PairError::Mismatch)?;
+                let Ok(key) = s.finish(&b[OFF_SPAKE..OFF_SPAKE + SPAKE_MSG]) else {
+                    // Not a valid reply: start afresh and wait for the real one
+                    let (s, st) = begin()?;
+                    (state, start) = (Some(s), st);
+                    next_send = Instant::now();
+                    continue;
+                };
                 let keys = keys_of(key);
                 let mut reply = [0u8; PAIR_START_LEN];
                 reply.copy_from_slice(&b[..PAIR_START_LEN]);
@@ -466,7 +483,8 @@ pub fn pair(
                 PAIR_OK => {
                     let Some((_, keys, reply, name)) = &confirmed else { continue };
                     if !crypto::mac_ok(&keys.confirm_receiver[..], &[&start, reply], &b[OFF_MAC..OFF_MAC + MAC_LEN]) {
-                        return Err(PairError::Mismatch);
+                        mismatch = true;
+                        continue;
                     }
                     return Ok(Pairing { peer_id: peer, name: name.clone(), key: *keys.long_term });
                 }

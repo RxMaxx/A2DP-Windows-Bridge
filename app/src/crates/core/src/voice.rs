@@ -180,19 +180,28 @@ pub(crate) struct AutoWatch {
     warned: bool,
     watcher: Option<Watcher>,
     /// A paired sending PC asks for the microphone (PC audio link), after
-    /// [`REMOTE_IDLE`]'s hysteresis
+    /// the hysteresis of [`AutoWatch::remote_seen`]
     remote: bool,
+    /// Since when `remote` is on
+    remote_since: Option<Instant>,
     /// Since when no sending PC asks while `remote`
     remote_idle_since: Option<Instant>,
+    /// A sending PC's wish is not taken before this (the rest after one)
+    remote_rest_until: Option<Instant>,
     /// When `remote` changes were last logged, and those not logged since
     remote_logged: Option<Instant>,
     remote_quiet: u32,
 }
 
 /// How long no paired sending PC must ask for the microphone before Auto
-/// counts it as gone: another PC switching its wish on and off does not
-/// bounce the headphones between their links
+/// counts it as gone
 const REMOTE_IDLE: Duration = Duration::from_secs(3);
+/// Once a paired sending PC turned the microphone on, it stays on at least
+/// this long, and after it went off a sending PC's wish waits
+/// [`REMOTE_REST`]: another PC switching its wish on and off cannot make
+/// the headphones flap between their links
+const REMOTE_HOLD: Duration = Duration::from_secs(30);
+const REMOTE_REST: Duration = Duration::from_secs(5);
 /// A sending PC's wishes are logged at most this often
 const REMOTE_LOG_EVERY: Duration = Duration::from_secs(10);
 
@@ -259,18 +268,28 @@ impl AutoWatch {
     }
 
     /// A paired sending PC asks for the microphone (`asks`, now): on at
-    /// once, off after [`REMOTE_IDLE`]
+    /// once (unless it went off less than [`REMOTE_REST`] ago); off once
+    /// nobody asked for [`REMOTE_IDLE`], and no sooner than [`REMOTE_HOLD`]
+    /// after it came on
     fn remote_seen(&mut self, asks: bool, now: Instant) {
         let before = self.remote;
-        if asks {
-            self.remote = true;
-            self.remote_idle_since = None;
-        } else if self.remote {
-            let since = *self.remote_idle_since.get_or_insert(now);
-            if now.duration_since(since) >= REMOTE_IDLE {
-                self.remote = false;
+        if self.remote {
+            if asks {
                 self.remote_idle_since = None;
+            } else {
+                let idle = *self.remote_idle_since.get_or_insert(now);
+                let held = self.remote_since.is_none_or(|t| now.duration_since(t) >= REMOTE_HOLD);
+                if held && now.duration_since(idle) >= REMOTE_IDLE {
+                    self.remote = false;
+                    self.remote_since = None;
+                    self.remote_idle_since = None;
+                    self.remote_rest_until = Some(now + REMOTE_REST);
+                }
             }
+        } else if asks && self.remote_rest_until.is_none_or(|t| now >= t) {
+            self.remote = true;
+            self.remote_since = Some(now);
+            self.remote_idle_since = None;
         }
         if self.remote != before {
             // Another PC decides when this changes: logged now and then
@@ -1769,19 +1788,41 @@ mod tests {
 
     #[test]
     fn auto_wants_the_link_while_a_paired_pc_asks_and_a_while_after() {
+        let s = Duration::from_secs;
         let mut w = AutoWatch::default();
         let t0 = Instant::now();
         w.remote_seen(false, t0);
         assert!(!w.wanted());
         w.remote_seen(true, t0);
         assert!(w.wanted(), "on at once");
-        w.remote_seen(false, t0 + Duration::from_secs(1));
-        w.remote_seen(false, t0 + Duration::from_secs(3));
-        assert!(w.wanted(), "a short pause keeps the link");
-        w.remote_seen(true, t0 + Duration::from_secs(3));
-        w.remote_seen(false, t0 + Duration::from_secs(4));
-        w.remote_seen(false, t0 + Duration::from_secs(4) + REMOTE_IDLE);
+        // Held: a PC asking on and off every few seconds keeps the link
+        for i in 1..30 {
+            w.remote_seen(i % 4 == 0, t0 + s(i));
+            assert!(w.wanted(), "{i} s: dropped while held");
+        }
+        // Past the hold, nobody asking for REMOTE_IDLE: off
+        w.remote_seen(false, t0 + s(30));
+        w.remote_seen(false, t0 + s(30) + REMOTE_IDLE);
         assert!(!w.wanted(), "off once nobody asked for a while");
+        let off = t0 + s(30) + REMOTE_IDLE;
+        // A wish right after waits out the rest
+        w.remote_seen(true, off + s(1));
+        assert!(!w.wanted(), "taken again too soon");
+        w.remote_seen(true, off + REMOTE_REST);
+        assert!(w.wanted(), "taken after the rest");
+        // Asked all along: stays on past the hold
+        w.remote_seen(true, off + REMOTE_REST + s(60));
+        assert!(w.wanted());
+        // Nobody asking: the local timing is untouched
+        let mut quiet = AutoWatch::default();
+        for i in 0..100 {
+            quiet.remote_seen(false, t0 + s(i));
+            assert!(!quiet.remote && quiet.remote_since.is_none() && quiet.remote_rest_until.is_none());
+        }
+        assert!(quiet.seen(true, t0));
+        assert!(quiet.seen(false, t0 + s(1)));
+        assert!(!quiet.seen(false, t0 + s(1) + AUTO_IDLE), "a local app's timing as before");
+        assert!(!quiet.wanted());
         // In Auto, through the session's poll: the paired PC alone is enough
         let mut h = HeadsetMode::new(HeadsetMic::Auto, Some("{no such output}".into()), None);
         h.auto.target = Some(None);

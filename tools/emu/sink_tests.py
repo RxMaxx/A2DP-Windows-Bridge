@@ -86,6 +86,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import threading
 import time
 
 import emu_phone
@@ -629,23 +630,41 @@ def run_pc_link(rt, args, out, port):
     duration = args.duration + 4
     env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config-sender'),
                BLUECASTER_INSTANCE=f'emu-pc-link-{port}')
-    sender, sender_log = start_core(rt, args, out, env, [
-        '--cli', '--pc-link-send', '127.0.0.1', '--pc-link-port', str(udp), '--pc-link-key', key, '--test-tone',
-        '--duration', str(duration + 20)], name='sender')
     rt.NEGOTIATION[name] = ('sbc', [], 'sbc', ['-m', 'pc_link', '--pc-link-port', str(udp), '--pc-link-key', key])
     rt.OWN_INSTANCE.add(name)
     case_args = copy.copy(args)
     case_args.out = os.path.join(args.out, 'sink-pc-link-run')
+    receiver_log = os.path.join(case_args.out, name, 'bluecaster.log')
+    started = {}
+
+    # The sending core starts once the receiving core's stream reads the
+    # link: before that, the receiving core would play what arrives on this
+    # PC's default output
+    def start_sender():
+        deadline = time.monotonic() + 120
+        while 'audio source: PC audio link at' not in rt.read_text(receiver_log):
+            if started.get('give_up') or time.monotonic() >= deadline:
+                return
+            time.sleep(0.05)
+        started['core'] = start_core(rt, args, out, env, [
+            '--cli', '--pc-link-send', '127.0.0.1', '--pc-link-port', str(udp), '--pc-link-key', key, '--test-tone',
+            '--duration', str(duration + 20)], name='sender')
+    waiter = threading.Thread(target=start_sender, daemon=True)
+    waiter.start()
     try:
         failures, detail = rt.run_codec(case_args, name, port)
     finally:
         del rt.NEGOTIATION[name]
         rt.OWN_INSTANCE.discard(name)
+        started['give_up'] = True
+        waiter.join(10)
         # Ctrl+C is not for a child here: ended by its id once the stream is checked
-        if sender.poll() is None:
-            sender.kill()
-        sender.wait(10)
-        sender_log.close()
+        if 'core' in started:
+            sender, sender_log = started['core']
+            if sender.poll() is None:
+                sender.kill()
+            sender.wait(10)
+            sender_log.close()
     run_out = os.path.join(case_args.out, name)
     failures = [f'headset: {f}' for f in failures if not f.startswith('test tone not found')]
     wavs = sorted(glob.glob(os.path.join(run_out, 'received*.wav')))
@@ -731,16 +750,29 @@ def run_pc_link_paired(rt, args, out, port):
         log.close()
         steps[tag] = (rc, rt.read_text(os.path.join(out, f'sender-{tag}.log')))
 
+    def wait_for_code():
+        """The code, once the stream reads the link too (before it, a
+        sender's audio would play on this PC's default output). The code is
+        printed some ms before the stream opens: both are waited for."""
+        until = time.monotonic() + 60
+        while time.monotonic() < until:
+            text = rt.read_text(receiver_log)
+            m = PAIRING_CODE.search(text)
+            if m and 'audio source: PC audio link at' in text:
+                return m.group(1)
+            time.sleep(0.1)
+        return None
+
     def phases():
-        # The code, and the stream reading the link (before it, a sender's
-        # audio would play on this PC's default output)
-        code, until = None, time.time() + 60
-        while code is None and time.time() < until:
-            if os.path.exists(receiver_log):
-                text = rt.read_text(receiver_log)
-                m = PAIRING_CODE.search(text)
-                code = m and 'audio source: PC audio link at' in text and m.group(1)
-            time.sleep(0.2)
+        try:
+            run_phases()
+        except Exception as e:  # noqa: BLE001 (the case fails with it)
+            import traceback
+            steps['error'] = f'{type(e).__name__}: {e}'
+            traceback.print_exc()
+
+    def run_phases():
+        code = wait_for_code()
         if not code:
             return
         steps['code'] = True
@@ -764,8 +796,12 @@ def run_pc_link_paired(rt, args, out, port):
         thread.join(60)
     # The tone's gaps between the senders are checked below
     failures = [f'headset: {f}' for f in failures if not f.startswith(('test tone not found', 'tone'))]
+    if thread.is_alive():
+        failures.append('the senders were still running when the receiving core ended')
+    if 'error' in steps:
+        return failures + [f'the senders\' thread failed: {steps["error"]}'], detail
     if 'code' not in steps:
-        return failures + ['no pairing code in the receiving core\'s output'], detail
+        return failures + ['no pairing code, or the stream never read the link, within 60 s (receiving core\'s log)'], detail
     notes = []
     for tag in ('paired', 'stored', 'unknown'):
         rc, text = steps.get(tag, ('missing', ''))

@@ -2,7 +2,7 @@
 import type { Msg } from "./Msg";
 import type { PcLinkFound } from "./PcLinkFound";
 import type { PcLinkPairProgress } from "./PcLinkPairProgress";
-import type { PcLinkPairingCode } from "./PcLinkPairingCode";
+import type { PcLinkPairingOpen } from "./PcLinkPairingOpen";
 import type { PcLinkPeer } from "./PcLinkPeer";
 
 /**
@@ -61,9 +61,10 @@ scanning: boolean,
  */
 found: Array<PcLinkFound>, 
 /**
- * receive: pairing is open: the code and its time; None: closed
+ * receive: pairing is open: its time and the wrong codes (the code is
+ * only in the answer of pc_link.pairing_open); None: closed
  */
-pairing?: PcLinkPairingCode | null, 
+pairing?: PcLinkPairingOpen | null, 
 /**
  * The last pairing, on either PC: running, done or failed
  */

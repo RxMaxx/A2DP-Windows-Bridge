@@ -265,12 +265,17 @@ fn each_pairing_failure_the_core_names_reads_under_the_field(cx: &mut TestAppCon
     click(&mut h, cx, w, "pc-link-search");
     click(&mut h, cx, w, "pc-link-pair-0");
     h.type_text(cx, w, "123456");
-    for code in ["wrong_code", "pairing_closed", "not_found", "no_answer", "busy", "mismatch"] {
+    for code in ["wrong_code", "pairing_closed", "not_found", "no_answer", "busy", "mismatch", "socket"] {
         h.answer("pc_link.pair", Answer::Err(format!("pc_link.{code}")));
         click(&mut h, cx, w, "pc-link-pair-confirm");
         let key = format!("error.pc_link_{code}");
         assert_eq!(cx.read(|cx| link.read(cx).pair_error.clone()), Some(t(&key)));
     }
+    // Saving the pairing failed (a message the core words itself; without
+    // one, the general error)
+    h.answer("pc_link.pair", Answer::Err("pc_link.store_failed".into()));
+    click(&mut h, cx, w, "pc-link-pair-confirm");
+    assert_eq!(cx.read(|cx| link.read(cx).pair_error.clone()), Some(t("status.error")));
     // Cancel closes the field
     click(&mut h, cx, w, "pc-link-pair-cancel");
     assert!(!shown(&mut h, cx, w, "pc-link-code"));
@@ -379,16 +384,20 @@ fn the_receiving_pc_opens_pairing_shows_the_code_and_how_it_ended(cx: &mut TestA
     click(&mut h, cx, w, "pc-link-allow");
     assert_eq!(h.calls("pc_link.pairing_open").len(), 1);
     // Open: the code, large; Allow waits; Cancel closes it
-    link_state(
-        &mut h,
-        cx,
-        json!({"role": "receive", "pairing": {"code": "042917", "seconds_left": 105, "failures": 1}}),
-    );
+    link_state(&mut h, cx, json!({"role": "receive", "pairing": {"seconds_left": 105, "failures": 0}}));
     assert_eq!(label(&mut h, cx, w, "pc-link-code-shown").as_deref(), Some("042 917"));
+    assert!(!shown(&mut h, cx, w, "pc-link-new-code"));
     assert!(h.on(cx, w, |window, _| window.find(SharedString::from("pc-link-allow")).disabled() == Some(true)));
+    // A wrong code only counts: the code stays, no result line
+    link_state(&mut h, cx, json!({"role": "receive", "pairing": {"seconds_left": 90, "failures": 1}}));
+    assert_eq!(label(&mut h, cx, w, "pc-link-code-shown").as_deref(), Some("042 917"));
+    assert_eq!(label(&mut h, cx, w, "pc-link-progress"), None);
+    // Cancel: the code goes at once, before the core says pairing closed
     h.answer("pc_link.pairing_close", Answer::Ok(Value::Null));
     click(&mut h, cx, w, "pc-link-allow-close");
     assert_eq!(h.calls("pc_link.pairing_close").len(), 1);
+    assert_eq!(label(&mut h, cx, w, "pc-link-code-shown"), None);
+    assert!(shown(&mut h, cx, w, "pc-link-new-code"));
     // Closed: how the last pairing ended
     for (progress, text) in [
         (
@@ -411,4 +420,50 @@ fn the_receiving_pc_opens_pairing_shows_the_code_and_how_it_ended(cx: &mut TestA
     // Not receiving yet (the core's error): Allow cannot be pressed
     link_state(&mut h, cx, json!({"role": "receive", "error": {"key": "error.pc_link_port_in_use", "args": []}}));
     assert!(h.on(cx, w, |window, _| window.find(SharedString::from("pc-link-allow")).disabled() == Some(true)));
+}
+
+#[gpui_kit::test]
+fn open_pairing_without_the_code_here_offers_a_new_code_and_never_an_old_one(cx: &mut TestAppContext) {
+    let (mut h, w, link) = open(cx, "receive");
+    // Opened before this window (or by another one): open, no code
+    link_state(&mut h, cx, json!({"role": "receive", "pairing": {"seconds_left": 80, "failures": 0}}));
+    assert_eq!(label(&mut h, cx, w, "pc-link-code-shown"), None);
+    assert_eq!(label(&mut h, cx, w, "pc-link-open-no-code"), Some(t("ui.dev.pc_link_open_no_code")));
+    // A new code: shown from the answer
+    h.answer("pc_link.pairing_open", Answer::Ok(json!({"code": "135790", "seconds_left": 120, "failures": 0})));
+    click(&mut h, cx, w, "pc-link-new-code");
+    assert_eq!(h.calls("pc_link.pairing_open").len(), 1);
+    link_state(&mut h, cx, json!({"role": "receive", "pairing": {"seconds_left": 119, "failures": 0}}));
+    assert_eq!(label(&mut h, cx, w, "pc-link-code-shown").as_deref(), Some("135 790"));
+    assert!(!shown(&mut h, cx, w, "pc-link-new-code"));
+    // Opened again elsewhere (its time went up): this code no longer counts
+    link_state(&mut h, cx, json!({"role": "receive", "pairing": {"seconds_left": 120, "failures": 0}}));
+    assert_eq!(label(&mut h, cx, w, "pc-link-code-shown"), None);
+    assert!(shown(&mut h, cx, w, "pc-link-new-code"));
+    // Closed by the core: dropped, and not back when pairing opens again
+    click(&mut h, cx, w, "pc-link-new-code");
+    link_state(&mut h, cx, json!({"role": "receive", "pairing": {"seconds_left": 118, "failures": 0}}));
+    assert!(label(&mut h, cx, w, "pc-link-code-shown").is_some());
+    link_state(
+        &mut h,
+        cx,
+        json!({"role": "receive", "pair_progress": {"id": "", "name": "", "status": "failed",
+        "error": {"key": "error.pc_link_pairing_timed_out", "args": []}}}),
+    );
+    assert_eq!(label(&mut h, cx, w, "pc-link-progress"), Some(t("error.pc_link_pairing_timed_out")));
+    link_state(&mut h, cx, json!({"role": "receive", "pairing": {"seconds_left": 50, "failures": 0}}));
+    assert_eq!(label(&mut h, cx, w, "pc-link-code-shown"), None);
+    // A role change drops it too
+    click(&mut h, cx, w, "pc-link-new-code");
+    link_state(&mut h, cx, json!({"role": "receive", "pairing": {"seconds_left": 117, "failures": 0}}));
+    assert!(label(&mut h, cx, w, "pc-link-code-shown").is_some());
+    h.on(cx, w, |_, cx| link.update(cx, |l, cx| l.set_role("send", cx)));
+    h.on(cx, w, |_, cx| link.update(cx, |l, cx| l.set_role("receive", cx)));
+    h.settle(cx);
+    link_state(&mut h, cx, json!({"role": "receive", "pairing": {"seconds_left": 116, "failures": 0}}));
+    assert_eq!(label(&mut h, cx, w, "pc-link-code-shown"), None);
+    // Refused (not receiving): still no code
+    h.answer("pc_link.pairing_open", Answer::Err("pc_link.not_receiving".into()));
+    click(&mut h, cx, w, "pc-link-new-code");
+    assert_eq!(label(&mut h, cx, w, "pc-link-code-shown"), None);
 }
