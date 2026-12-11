@@ -430,6 +430,29 @@ fn a_device_never_connected_offers_sbc_and_its_own_codec() {
 }
 
 #[test]
+fn the_makers_app_hint_shows_while_its_stream_plays() {
+    // LDAC chosen, AAC streams, and the core names Sony's app
+    let mut snap = with_stream(StreamState::Streaming, "status.connected");
+    snap.stream.message = msg("status.connected_fallback_app", &["LDAC", "Sony"]);
+    snap.stream.info = Some(StreamInfo { requested_codec: Some("LDAC".into()), ..info("AAC", 256) });
+    let text = app_hint_text(&snap).unwrap();
+    assert!(text.starts_with("To use LDAC, turn it on in the Sony app."), "{text}");
+    // Another reason for the fallback, or no fallback: none
+    let mut other = snap.clone();
+    other.stream.message = msg("status.connected_fallback", &["LDAC", "AAC"]);
+    assert_eq!(app_hint_text(&other), None);
+    let mut chosen = snap.clone();
+    chosen.stream.info.as_mut().unwrap().requested_codec = None;
+    assert_eq!(app_hint_text(&chosen), None);
+    // Gone with the stream
+    for state in [StreamState::Idle, StreamState::Connecting, StreamState::Reconnecting, StreamState::Error] {
+        let mut s = snap.clone();
+        s.stream.state = state;
+        assert_eq!(app_hint_text(&s), None, "{state:?}");
+    }
+}
+
+#[test]
 fn says_hi_res_was_turned_on_until_dismissed() {
     let mut bar = HiResBar::default();
     let mut snap = with_stream(StreamState::Streaming, "status.connected");

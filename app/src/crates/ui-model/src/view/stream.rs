@@ -253,14 +253,17 @@ pub fn fallback_note(info: &StreamInfo, message_key: &str) -> String {
 }
 
 /// The core's message when the headphones' maker's app may have turned the
-/// codec off: where to turn it on, the warning's tooltip
+/// codec off: where to turn it on, shown over Home's cards
+/// ([`crate::view::home::app_hint_text`]) and as the warning's tooltip
+/// elsewhere
 pub const FALLBACK_APP: &str = "status.connected_fallback_app";
 
 /// The warning's tooltip beside a codec used instead of the one chosen;
-/// empty when it is the one chosen
-pub fn fallback_help(info: &StreamInfo, message: &Msg) -> String {
+/// empty when it is the one chosen. `hint_shown`: the maker's app hint is
+/// on the screen already (Home), so the tooltip does not say it again.
+pub fn fallback_help(info: &StreamInfo, message: &Msg, hint_shown: bool) -> String {
     let Some(req) = &info.requested_codec else { return String::new() };
-    if message.key == FALLBACK_APP {
+    if message.key == FALLBACK_APP && !hint_shown {
         return tm(Some(message));
     }
     // Not the device's doing: developer mode is off (issue #86)

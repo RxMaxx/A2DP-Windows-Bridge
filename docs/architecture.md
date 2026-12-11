@@ -373,7 +373,7 @@ Developer mode's Vendors tab sets when each module runs (Auto, Always, Never) an
 
 Newer modules plug into one generic step instead of code of their own in the stream: a `Vendor` entry with a `CodecSwitch` (the codecs its setting brings, `ask`, `set_back`). The stream asks the first maker whose switch covers the codec the profile chose, and records a codec that the setting did not bring, or that it had already (`switch_asked` in `device_codecs.json`), so that the headphones are not asked on every connection. A module marked `untested` runs only in developer mode.
 
-When the chosen codec falls back and the Device ID names a maker whose app may hide that codec (`vendor::APP_HINTS`), the codec's warning mark names the app to check. This needs no protocol and works for everyone.
+When the chosen codec falls back and the Device ID names a maker whose app may hide that codec (`vendor::APP_HINTS`), Home shows which app to check while that stream plays. On other pages, the codec's warning mark names the app. The hint needs no vendor protocol and works for every user.
 
 ### Pairings (`link_keys`, `win-sys::bt_keys`)
 
