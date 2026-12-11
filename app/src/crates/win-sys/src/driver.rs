@@ -57,17 +57,18 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_REENUMERATE_ASYNCHRONOUS, CM_REENUMERATE_FLAGS, CM_REENUMERATE_RETRY_INSTALLATION, CM_REENUMERATE_SYNCHRONOUS,
     CM_REMOVE_NO_RESTART, CM_REMOVE_UI_NOT_OK, CM_Reenumerate_DevNode, CM_Set_DevNode_PropertyW,
     CMP_WaitNoPendingInstallEvents, CR_SUCCESS, DI_ENUMSINGLEINF, DI_FLAGSEX_ALLOWEXCLUDEDDRVS, DI_NEEDREBOOT,
-    DI_NEEDRESTART, DICS_ENABLE, DICS_FLAG_GLOBAL, DICS_PROPCHANGE, DIF_PROPERTYCHANGE, DIIDFLAG_NOFINISHINSTALLUI,
-    DIREG_DEV, DiInstallDevice, DiUninstallDevice, PNP_VETO_TYPE, SETUP_DI_STATE_CHANGE, SP_CLASSINSTALL_HEADER,
-    SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W, SP_DRVINFO_DETAIL_DATA_W, SP_PROPCHANGE_PARAMS,
-    SPDIT_CLASSDRIVER, SPDRP_CLASSGUID, SetupDiBuildDriverInfoList, SetupDiCallClassInstaller, SetupDiCreateDevRegKeyW,
-    SetupDiDestroyDriverInfoList, SetupDiEnumDriverInfoW, SetupDiGetDeviceInstallParamsW, SetupDiGetDriverInfoDetailW,
-    SetupDiOpenDevRegKey, SetupDiSetClassInstallParamsW, SetupDiSetDeviceInstallParamsW,
-    SetupDiSetDeviceRegistryPropertyW, SetupDiSetSelectedDriverW,
+    DI_NEEDRESTART, DICS_ENABLE, DICS_FLAG_GLOBAL, DICS_PROPCHANGE, DIF_PROPERTYCHANGE, DIGCF_ALLCLASSES,
+    DIGCF_PRESENT, DIIDFLAG_NOFINISHINSTALLUI, DIREG_DEV, DIUNINSTALLDRIVER_FLAGS, DiInstallDevice, DiUninstallDevice,
+    DiUninstallDriverW, PNP_VETO_TYPE, SETUP_DI_STATE_CHANGE, SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA,
+    SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W, SP_DRVINFO_DETAIL_DATA_W, SP_PROPCHANGE_PARAMS, SPDIT_CLASSDRIVER,
+    SPDRP_CLASSGUID, SetupDiBuildDriverInfoList, SetupDiCallClassInstaller, SetupDiCreateDevRegKeyW,
+    SetupDiDestroyDriverInfoList, SetupDiEnumDeviceInfo, SetupDiEnumDriverInfoW, SetupDiGetClassDevsW,
+    SetupDiGetDeviceInstallParamsW, SetupDiGetDriverInfoDetailW, SetupDiOpenDevRegKey, SetupDiSetClassInstallParamsW,
+    SetupDiSetDeviceInstallParamsW, SetupDiSetDeviceRegistryPropertyW, SetupDiSetSelectedDriverW,
 };
 use windows::Win32::Devices::Properties::{
-    DEVPKEY_Device_Address, DEVPKEY_Device_SafeRemovalRequiredOverride, DEVPROP_TYPE_BOOLEAN, DEVPROP_TYPE_EMPTY,
-    DEVPROP_TYPE_UINT32, DEVPROPTYPE,
+    DEVPKEY_Device_Address, DEVPKEY_Device_DriverInfPath, DEVPKEY_Device_SafeRemovalRequiredOverride,
+    DEVPROP_TYPE_BOOLEAN, DEVPROP_TYPE_EMPTY, DEVPROP_TYPE_UINT32, DEVPROPTYPE,
 };
 use windows::Win32::Devices::Usb::{GUID_DEVINTERFACE_USB_HUB, IOCTL_USB_HUB_CYCLE_PORT, USB_CYCLE_PORT_PARAMS};
 use windows::Win32::Foundation::{
@@ -84,6 +85,7 @@ use windows::core::{BOOL, GUID, HSTRING, PCWSTR};
 use crate::autostart::RegKey;
 use crate::device_health::{DevNodeStatus, LadderOutcome, RepairGoal, RepairStep, run_ladder};
 use crate::elevation::is_elevated;
+use crate::generated_package::{self, Generated, InfUser, Refusal};
 use crate::usb_adapters::{DevInfoSet, OwnedHandle, format_guid, parse_multi_sz};
 
 /// The device interface GUID BlueCaster registers for adapters it puts on
@@ -294,6 +296,10 @@ pub enum DriverError {
     WinUsbInfMissing(String),
     #[error("winusb.inf offered no \"WinUsb Device\" driver for this device (class {class}){}", .rollback.note())]
     WinUsbModelNotFound { class: String, rollback: Rollback },
+    /// A driver package was not removed: not one a tool generated for this
+    /// adapter, or another device uses it (generated_package::Refusal)
+    #[error("{name} was not removed ({})", .reason.as_str())]
+    PackageRefused { name: String, reason: Refusal },
     #[error("{step} failed: {source}{}", .rollback.note())]
     Win32 {
         step: &'static str,
@@ -615,8 +621,8 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
 /// An adapter Zadig put on WinUSB is different: Zadig's generated INF stays
 /// in the driver store and matches the adapter's hardware ID, which ranks
 /// above Windows' Bluetooth driver (a compatible-ID match), so Windows picks
-/// WinUSB again. The outcome then shows kind WinUsb; removing that package
-/// (`pnputil /delete-driver oemNN.inf`) is not done here.
+/// WinUSB again. The outcome then shows kind WinUsb; the package is removed
+/// apart, on the user's word (`remove_generated_packages`, run first).
 pub fn restore(instance_id: &str, previous: Option<&DriverRecord>) -> Result<RestoreOutcome, DriverError> {
     if !is_elevated() {
         return Err(DriverError::NotElevated);
@@ -625,8 +631,16 @@ pub fn restore(instance_id: &str, previous: Option<&DriverRecord>) -> Result<Res
     let (set, data) = open(instance_id)?;
     let now = set.driver_info(&data);
     if DriverKind::classify(&now.service, &now.class_name) != DriverKind::WinUsb {
-        // Not ours to undo (also when the user already fixed it by hand)
+        // Not ours to undo (also when the user already fixed it by hand, or
+        // removing a generated WinUSB package gave it back): only what the
+        // switch to WinUSB left on the device goes
         tracing::info!("driver: {instance_id} is not on WinUSB ({}); nothing to restore", now.service);
+        drop(set);
+        hide_from_safe_removal(instance_id, false);
+        remove_interface_guid(instance_id);
+        if take_radio_off_mark(instance_id) {
+            crate::bt_radios::switch_on_when_back(RADIO_BACK_WAIT);
+        }
         return Ok(RestoreOutcome {
             already_restored: true,
             reboot_required: false,
@@ -1091,6 +1105,222 @@ pub fn move_to_device(instance_id: &str, function_id: &str) -> Result<MoveOutcom
     };
     let assign = assign_winusb(instance_id)?;
     Ok(MoveOutcome { function_restored, assign })
+}
+
+/// A driver package a tool generated for an adapter
+/// (generated_package), checked for removal
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedPackage {
+    /// Its name in %SystemRoot%\INF ("oem14.inf")
+    pub name: String,
+    pub generated: Generated,
+    /// The adapter or one of its functions runs on it now
+    pub bound: bool,
+}
+
+/// What `remove_generated_packages` did with one package
+#[derive(Debug, Clone)]
+pub struct PackageRemoval {
+    pub package: CheckedPackage,
+    /// It left the driver store
+    pub removed: bool,
+    /// Windows' error code when it refused
+    pub win32: Option<u32>,
+}
+
+/// What `remove_generated_packages` did
+#[derive(Debug, Clone)]
+pub struct RemovalOutcome {
+    pub packages: Vec<PackageRemoval>,
+    pub reboot_required: bool,
+    /// The adapter afterwards; None if it did not come back in time
+    pub state: Option<DriverState>,
+}
+
+/// The present devices that run on the installed INF `name`, each with
+/// whether it is the adapter `instance_id` or one of its functions.
+/// Read-only; no administrator rights needed.
+pub fn inf_users(name: &str, instance_id: &str) -> Vec<InfUser> {
+    let adapter = locate(instance_id);
+    present_devices_on_inf(name)
+        .into_iter()
+        .map(|devinst| InfUser { adapter: adapter.is_some_and(|a| devinst == a || parent_of(devinst) == Some(a)) })
+        .collect()
+}
+
+/// [`inf_users`] of several INFs with one pass over the present devices:
+/// each name (as given) with its users
+pub fn inf_users_of(names: &[String], instance_id: &str) -> Vec<(String, Vec<InfUser>)> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let adapter = locate(instance_id);
+    let on: Vec<(u32, String)> = present_devices_with_infs();
+    names
+        .iter()
+        .map(|name| {
+            let users = on
+                .iter()
+                .filter(|(_, inf)| inf.eq_ignore_ascii_case(name))
+                .map(|(devinst, _)| InfUser {
+                    adapter: adapter.is_some_and(|a| *devinst == a || parent_of(*devinst) == Some(a)),
+                })
+                .collect();
+            (name.clone(), users)
+        })
+        .collect()
+}
+
+/// The devinsts of the present devices whose driver is the INF `name`
+fn present_devices_on_inf(name: &str) -> Vec<u32> {
+    present_devices_with_infs().into_iter().filter(|(_, inf)| inf.eq_ignore_ascii_case(name)).map(|(d, _)| d).collect()
+}
+
+/// Every present device with the INF its driver came from
+fn present_devices_with_infs() -> Vec<(u32, String)> {
+    // SAFETY: no class or enumerator, flags as documented; no window.
+    let set = match unsafe { SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_ALLCLASSES | DIGCF_PRESENT) } {
+        Ok(set) => DevInfoSet(set),
+        Err(e) => {
+            tracing::debug!("driver: listing the present devices failed: {e}");
+            return Vec::new();
+        }
+    };
+    let mut found = Vec::new();
+    for index in 0.. {
+        let mut data = SP_DEVINFO_DATA { cbSize: size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+        // SAFETY: valid set; out structure with its size set.
+        if unsafe { SetupDiEnumDeviceInfo(set.0, index, &mut data) }.is_err() {
+            break;
+        }
+        if let Some(inf) = set.property_string(&data, &DEVPKEY_Device_DriverInfPath) {
+            found.push((data.DevInst, inf));
+        }
+    }
+    found
+}
+
+/// The installed INF `name` (%SystemRoot%\INF), parsed; None without one
+fn installed_inf(name: &str) -> Option<crate::inf::Inf> {
+    let path = inf_path(name).ok()?;
+    let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+    let data = std::fs::read(String::from_utf16_lossy(&path[..end])).ok()?;
+    Some(crate::inf::Inf::parse(&crate::inf::text(&data)))
+}
+
+/// Checks each of `names` as generated_package::check_removal does, from
+/// the INF on disk and the devices that run on it now, whatever the caller
+/// says they are: the first refusal ends it, before anything changed.
+/// Read-only.
+pub fn check_generated_packages(instance_id: &str, names: &[String]) -> Result<Vec<CheckedPackage>, DriverError> {
+    require_usb(instance_id)?;
+    let (vid, pid) =
+        crate::usb_adapters::parse_vid_pid(instance_id).ok_or_else(|| DriverError::NotUsb(instance_id.to_string()))?;
+    let mut checked: Vec<CheckedPackage> = Vec::new();
+    for name in names {
+        if checked.iter().any(|c| c.name.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        // A name that is no installed third-party INF never reaches the disk
+        let (inf, users) = if generated_package::published_name(name) {
+            (installed_inf(name), inf_users(name, instance_id))
+        } else {
+            (None, Vec::new())
+        };
+        match generated_package::check_removal(name, inf.as_ref(), vid, pid, &users) {
+            Ok(generated) => checked.push(CheckedPackage {
+                name: name.to_ascii_lowercase(),
+                generated,
+                bound: users.iter().any(|u| u.adapter),
+            }),
+            Err(reason) => {
+                tracing::warn!(
+                    "driver: driver package {name} refused for {vid:04X}:{pid:04X}: {} ({} present device(s) on it)",
+                    reason.as_str(),
+                    users.len()
+                );
+                return Err(DriverError::PackageRefused { name: name.clone(), reason });
+            }
+        }
+    }
+    Ok(checked)
+}
+
+/// Removes the driver packages `names` that a tool generated for the
+/// adapter `instance_id` (Zadig's WinUSB package, generated_package): each
+/// checked first (`check_generated_packages`; none is removed when one is
+/// refused), then taken out of the driver store with DiUninstallDriver,
+/// which also reinstalls the devices that ran on it with the best driver
+/// left (the check made sure those are the adapter and its functions
+/// only). The adapter's hub is enumerated again afterwards. Never a
+/// forced removal, never Windows' own INFs. Needs administrator rights;
+/// changes the driver store, so it is never called from tests.
+pub fn remove_generated_packages(instance_id: &str, names: &[String]) -> Result<RemovalOutcome, DriverError> {
+    if !is_elevated() {
+        return Err(DriverError::NotElevated);
+    }
+    require_usb(instance_id)?;
+    let Some(device) = locate(instance_id) else {
+        return Err(DriverError::DeviceNotFound(instance_id.to_string()));
+    };
+    let checked = check_generated_packages(instance_id, names)?;
+    let hub = parent_of(device);
+    wait_for_pending_installs();
+    let mut reboot_required = false;
+    let mut packages = Vec::new();
+    for package in checked {
+        let g = &package.generated;
+        let what = format!(
+            "{} ({} {} for {:04X}:{:04X}{}, {})",
+            package.name,
+            g.provider,
+            g.service.as_str(),
+            g.vid,
+            g.pid,
+            g.interface.map(|i| format!("&MI_{i:02X}")).unwrap_or_default(),
+            if package.bound { "in use by the adapter" } else { "not in use" }
+        );
+        let path = match inf_path(&package.name) {
+            Ok(p) => p,
+            Err(_) => {
+                tracing::info!("driver: driver package {what} is gone already");
+                packages.push(PackageRemoval { package, removed: true, win32: None });
+                continue;
+            }
+        };
+        let started = Instant::now();
+        let mut reboot = BOOL(0);
+        // SAFETY: NUL-terminated full path of an installed INF; no window.
+        // Flags 0: the package leaves the driver store, its devices are
+        // installed again with the best driver left.
+        let r =
+            unsafe { DiUninstallDriverW(None, PCWSTR(path.as_ptr()), DIUNINSTALLDRIVER_FLAGS(0), Some(&mut reboot)) };
+        match r {
+            Ok(()) => {
+                reboot_required |= reboot.as_bool();
+                tracing::info!(
+                    "driver: driver package {what} removed in {} ms, reboot flag {}",
+                    started.elapsed().as_millis(),
+                    reboot.as_bool()
+                );
+                packages.push(PackageRemoval { package, removed: true, win32: None });
+            }
+            Err(e) => {
+                let code = crate::usb_adapters::win32_code(&e);
+                tracing::warn!("driver: removing driver package {what} failed: {e} (error {code})");
+                packages.push(PackageRemoval { package, removed: false, win32: Some(code) });
+            }
+        }
+    }
+    let rebound = packages.iter().any(|p| p.removed && p.package.bound);
+    if packages.iter().any(|p| p.removed) && !hub.is_some_and(reenumerate) && !rescan_devices(false) {
+        tracing::warn!("driver: re-enumerating devices failed; replugging the adapter brings it back");
+    }
+    let state = if rebound { wait_for_driver(instance_id) } else { driver_state(instance_id).ok() };
+    if rebound && let Some(s) = &state {
+        tracing::info!("driver: the adapter is now on {} ({:?})", s.driver.service, s.kind);
+    }
+    Ok(RemovalOutcome { packages, reboot_required, state })
 }
 
 /// Runs the repair `steps` on a present device until `fixed` says the
