@@ -500,7 +500,7 @@
   "ui.dev.feature_services": "Show services",
   "ui.dev.feature_chip_tools": "Chip tools",
   "ui.dev.feature_tray_battery": "Show battery level on the tray icon",
-  "ui.dev.feature_realtek_package_patch": "Use the adapter's driver firmware for Realtek chips other than RTL8761B",
+  "ui.dev.feature_realtek_package_patch": "Use firmware from the adapter's driver for Realtek chips other than RTL8761B",
   "ui.dev.vendors_intro": "Manufacturer-specific earbud protocols. Changes take effect when the next stream starts.",
   "ui.dev.vendor_mode": "Vendor protocol",
   "ui.dev.vendor_mode.auto": "Auto",

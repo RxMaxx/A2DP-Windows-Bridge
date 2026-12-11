@@ -500,7 +500,7 @@
   "ui.dev.feature_services": "Mostrar servicios",
   "ui.dev.feature_chip_tools": "Herramientas del chip",
   "ui.dev.feature_tray_battery": "Mostrar el nivel de batería en el icono de la bandeja",
-  "ui.dev.feature_realtek_package_patch": "Usar el firmware del controlador del adaptador para chips Realtek distintos del RTL8761B",
+  "ui.dev.feature_realtek_package_patch": "Cargar el firmware desde el controlador del adaptador en chips Realtek que no sean RTL8761B",
   "ui.dev.vendors_intro": "Protocolos propios de cada fabricante de auriculares. Los cambios se aplican al iniciar la siguiente transmisión.",
   "ui.dev.vendor_mode": "Protocolo del fabricante",
   "ui.dev.vendor_mode.auto": "Automático",

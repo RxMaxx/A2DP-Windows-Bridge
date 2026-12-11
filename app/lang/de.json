@@ -500,7 +500,7 @@
   "ui.dev.feature_services": "Dienste anzeigen",
   "ui.dev.feature_chip_tools": "Chip-Tools",
   "ui.dev.feature_tray_battery": "Akkustand im Infobereichssymbol anzeigen",
-  "ui.dev.feature_realtek_package_patch": "Treiber-Firmware des Adapters für andere Realtek-Chips als RTL8761B verwenden",
+  "ui.dev.feature_realtek_package_patch": "Firmware aus dem Adaptertreiber für Realtek-Chips außer RTL8761B verwenden",
   "ui.dev.vendors_intro": "Herstellerspezifische Protokolle von Ohrhörern. Änderungen gelten ab dem nächsten Streamstart.",
   "ui.dev.vendor_mode": "Herstellerprotokoll",
   "ui.dev.vendor_mode.auto": "Automatisch",
