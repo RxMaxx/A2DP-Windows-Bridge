@@ -722,6 +722,13 @@ SONY_V1_SQ = 'Sony control: 0C e8010000'
 EARFUN_LDAC, EARFUN_APTX = 'EarFun control: 000A/032E 08', 'EarFun control: 000A/032E 01'
 EARFUN_HINT = 'To use LDAC, turn it on in the EarFun app.'
 SONY_HINT = 'To use LDAC, turn it on in the Sony app.'
+# Headphones that restart for a setting (emu_sink.py restart_headphones):
+# BlueCaster's pages failed meanwhile, all its own attempts of a connection
+# included, and the codec switch's wait connected later (the case's codec
+# streamed); no error reached the UI meanwhile
+RESTARTED = [('sink.log', 'restarting: page 3 not answered', True),
+             ('bluecaster.log', 'vendor: no connection yet after the setting changed, trying again', True),
+             ('bluecaster.log', '[Error]', False)]
 # Every exchange well formed: the host acknowledged each notification with
 # the right bit and kept its own sequence
 SONY_CLEAN = [('sink.log', 'Sony control: bad ACK', False), ('sink.log', 'Sony control: host sequence wrong', False),
@@ -795,7 +802,7 @@ LOG_CHECKS = {
                                   ('bluecaster.log', 'Sony: no Device ID from the device, their own service listed', 1),
                                   ('bluecaster.log', 'Sony: protocol V1 0x4010', 1)],
     'sony-ldac-mode-on': [('sink.log', 'Sony control', False), ('bluecaster.log', SONY_HINT, False)],
-    'sony-restart': SONY_CLEAN + [('sink.log', SONY_V2_SQ, 1), ('sink.log', 'Sony control: 0C 98000001', 1),
+    'sony-restart': SONY_CLEAN + RESTARTED + [('sink.log', SONY_V2_SQ, 1), ('sink.log', 'Sony control: 0C 98000001', 1),
                                   ('sink.log', 'Sony control: restarting for connection mode 0', 1),
                                   ('bluecaster.log', 'Sony: the headphones ask to confirm the change (alert 00): yes', 1)],
     'sony-no-mode': [('sink.log', 'Sony control: 0C e8', False), ('bluecaster.log', 'Sony: no answer to the protocol request', 1),
@@ -819,7 +826,7 @@ LOG_CHECKS = {
         ('sink.log', NOTHING_LDAC, 1), ('sink.log', NOTHING_LHDC, False),
         ('bluecaster.log', 'Nothing: no Device ID from the device, their own service listed', 1)],
     'nothing-ldac-mode-on': [('sink.log', 'Nothing control', False), ('bluecaster.log', NOTHING_HINT, False)],
-    'nothing-restart': NOTHING_CLEAN + [('sink.log', NOTHING_LDAC, 1),
+    'nothing-restart': NOTHING_CLEAN + RESTARTED + [('sink.log', NOTHING_LDAC, 1),
                                         ('sink.log', 'Nothing control: accepting connections again', 1),
                                         ('bluecaster.log', 'Nothing: connecting again for LDAC', 1)],
     'nothing-no-mode': [('sink.log', 'Nothing control: F01C', False), ('sink.log', 'Nothing control: C029', 1),
@@ -849,7 +856,7 @@ LOG_CHECKS = {
         ('bluecaster.log', 'Soundcore: no Device ID from the device, their own service listed', 1),
         ('bluecaster.log', 'Soundcore: their own service, model digits B3947', 1)],
     'soundcore-ldac-mode-on': [('sink.log', 'Soundcore control', False), ('bluecaster.log', SOUNDCORE_HINT, False)],
-    'soundcore-restart': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
+    'soundcore-restart': SOUNDCORE_CLEAN + RESTARTED + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
                                             ('sink.log', 'Soundcore control: restarting for LDAC 1', 1),
                                             ('bluecaster.log', 'Soundcore: the control channel closed at the write', 1)],
     'soundcore-no-mode': [('sink.log', 'Soundcore control: 01ff', False),
@@ -873,7 +880,7 @@ LOG_CHECKS = {
     'earfun-aptx': [('sink.log', EARFUN_APTX, 1), ('sink.log', EARFUN_LDAC, False),
                     ('bluecaster.log', 'EarFun: codec setting is LDAC', 1)],
     'earfun-ldac-mode-on': [('sink.log', 'EarFun control', False), ('bluecaster.log', EARFUN_HINT, False)],
-    'earfun-restart': [('sink.log', EARFUN_LDAC, 1), ('sink.log', 'EarFun control: restarting for codec setting 08', 1),
+    'earfun-restart': RESTARTED + [('sink.log', EARFUN_LDAC, 1), ('sink.log', 'EarFun control: restarting for codec setting 08', 1),
                        ('bluecaster.log', 'EarFun: codec setting LDAC written, the earbuds restart', 1)],
     'earfun-no-mode': [('sink.log', 'EarFun control: 000A/032F', 1), ('sink.log', 'EarFun control: 000A/032E', False),
                        ('bluecaster.log', 'EarFun: no answer to the codec read', 1), ('bluecaster.log', EARFUN_HINT, True)],

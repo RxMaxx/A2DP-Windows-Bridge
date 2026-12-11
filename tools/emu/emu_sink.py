@@ -53,6 +53,7 @@ from bumble.avdtp import (
 from bumble.controller import Controller
 from bumble.device import Device
 from bumble import l2cap
+from bumble import lmp
 from bumble.core import BT_BR_EDR_TRANSPORT, UUID
 from bumble.host import Host
 from bumble.link import LocalLink
@@ -336,6 +337,31 @@ class EmuController(Controller):
         self._send_hci_command_status(hci.HCI_ErrorCode.CONNECTION_ALREADY_EXISTS_ERROR, command.op_code)
         page()
 
+    # Until this time (the event loop's clock) a page gets no answer, as
+    # from headphones that restart for a setting (restart_headphones): the
+    # paging side gets a Page Timeout after PAGE_TIMEOUT, shorter than a real
+    # controller's 5.12 s to keep the cases short
+    refuse_pages_until = 0.0
+    PAGE_TIMEOUT = 1.0
+    pages_refused = 0
+
+    def on_classic_connection_request(self, peer_address, link_type):
+        loop = asyncio.get_running_loop()
+        if link_type != hci.HCI_Connection_Complete_Event.LinkType.ACL or loop.time() >= self.refuse_pages_until:
+            return super().on_classic_connection_request(peer_address, link_type)
+        self.pages_refused += 1
+        log.info('restarting: page %d not answered (Page Timeout)', self.pages_refused)
+        loop.call_later(self.PAGE_TIMEOUT, lambda: self.link.send_lmp_packet(
+            self, peer_address,
+            lmp.LmpNotAccepted(lmp.Opcode.LMP_HOST_CONNECTION_REQ, hci.HCI_ErrorCode.PAGE_TIMEOUT_ERROR)))
+        return None
+
+    def on_classic_connection_complete(self, peer_address, status):
+        super().on_classic_connection_complete(peer_address, status)
+        if status != hci.HCI_ErrorCode.SUCCESS:
+            # Bumble keeps the failed page's connection (handle 0)
+            self.classic_connections.pop(peer_address, None)
+
     def on_hci_disconnect_command(self, command):
         if not self.disconnect_delay:
             return super().on_hci_disconnect_command(command)
@@ -598,6 +624,22 @@ class AvrcpKeys:
         print(f'avrcp keys: {matched} of {2 * self.count} answers carry the state flag sent', flush=True)
 
 
+# Seconds headphones take to restart for a setting (the vendors' --*-restart):
+# long enough that BlueCaster's own connection attempts (three, a page
+# timeout each) all fail, so the codec switch's longer wait is what reconnects
+RESTART_SECONDS = 8
+
+
+async def restart_headphones(device, connection, who):
+    """The link dropped and pages left without an answer for
+    RESTART_SECONDS, as from headphones that restart for a setting."""
+    controller = device.emu_controller
+    controller.refuse_pages_until = asyncio.get_running_loop().time() + RESTART_SECONDS
+    await connection.disconnect()
+    await asyncio.sleep(RESTART_SECONDS)
+    log.info('%s control: accepting connections again (%d pages refused)', who, controller.pages_refused)
+
+
 class HuaweiEarbuds:
     """The control service of Huawei earbuds: LDAC is listed from the
     connection after a "sound quality first" write, also when the read
@@ -792,8 +834,8 @@ class SonyHeadphones:
     host's ACKs are checked. silent: nothing answered, not even an ACK.
     no_ldac: the mode changes, LDAC is never listed (multipoint on).
     restart: a mode write raises the alert that asks to confirm it; on yes
-    the mode changes and the headphones drop the link and accept no
-    connection for 5 s."""
+    the mode changes and the headphones drop the link and answer no
+    page for RESTART_SECONDS."""
 
     UUIDS = {'v2': '956C7B26-D49A-4BA8-B03F-B17D393CB6E2', 'v1': '96CC203E-5068-46AD-B32D-E316F5E069BA'}
 
@@ -889,11 +931,7 @@ class SonyHeadphones:
 
     async def restart_link(self):
         await asyncio.sleep(0.2)
-        await self.connection.disconnect()
-        await self.device.set_connectable(False)
-        await asyncio.sleep(5)
-        await self.device.set_connectable(True)
-        log.info('Sony control: accepting connections again')
+        await restart_headphones(self.device, self.connection, 'Sony')
 
 
 def nothing_crc(data):
@@ -918,7 +956,7 @@ class NothingEarbuds:
     acknowledged and the control channel closed. model: the model code
     reported. silent: nothing answered. no_codec: the setting changes, no
     codec is ever listed. restart: after a write the earbuds drop the link
-    and accept no connection for 4 s. A frame without a CRC makes them
+    and answer no page for RESTART_SECONDS. A frame without a CRC makes them
     ignore writes for the rest of the connection, as real ones do."""
 
     UUID = 'AEAC4A03-DFF5-498F-843A-34487CF133EB'
@@ -997,11 +1035,7 @@ class NothingEarbuds:
 
     async def restart_link(self):
         await asyncio.sleep(0.2)
-        await self.connection.disconnect()
-        await self.device.set_connectable(False)
-        await asyncio.sleep(4)
-        await self.device.set_connectable(True)
-        log.info('Nothing control: accepting connections again')
+        await restart_headphones(self.device, self.connection, 'Nothing')
 
 
 def soundcore_packet(command, body):
@@ -1017,7 +1051,7 @@ class SoundcoreEarbuds:
     b3035 reports the setting only in its state (byte 80); b3999 in neither.
     silent: nothing answered. no_ldac: the setting changes, LDAC is never
     listed. restart: the earbuds drop the link at a write, without an
-    answer, and accept no connection for 5 s."""
+    answer, and answer no page for RESTART_SECONDS."""
 
     PREFIX = '0CF12D31-FAC3-4553-BD80-D6832E7'
 
@@ -1086,11 +1120,7 @@ class SoundcoreEarbuds:
                 dlc.write(soundcore_packet(b'\x01\x7f', bytes([self.setting])))
 
     async def restart_link(self):
-        await self.connection.disconnect()
-        await self.device.set_connectable(False)
-        await asyncio.sleep(5)
-        await self.device.set_connectable(True)
-        log.info('Soundcore control: accepting connections again')
+        await restart_headphones(self.device, self.connection, 'Soundcore')
 
 
 def earfun_packet(command, payload):
@@ -1104,8 +1134,8 @@ class EarfunEarbuds:
     the codecs listed: LDAC with 0x08 only, aptX and aptX HD with 0x01, aptX
     and aptX Adaptive with 0x03. Answers carry the top bit and a status
     byte. silent: nothing answered. no_ldac: the setting changes, LDAC is
-    never listed. restart: a write drops the link, and no connection is
-    accepted for 5 s."""
+    never listed. restart: a write drops the link, and no page is
+    answered for RESTART_SECONDS."""
 
     VALUES = {'stable': 0x00, 'aptx': 0x01, 'aptxad': 0x03, 'ldac': 0x08}
     CODECS = {'ldac', 'aptx', 'aptxhd', 'aptxad'}
@@ -1161,11 +1191,7 @@ class EarfunEarbuds:
 
     async def restart_link(self):
         await asyncio.sleep(0.2)
-        await self.connection.disconnect()
-        await self.device.set_connectable(False)
-        await asyncio.sleep(5)
-        await self.device.set_connectable(True)
-        log.info('EarFun control: accepting connections again')
+        await restart_headphones(self.device, self.connection, 'EarFun')
 
 
 class EchoService:
@@ -1396,6 +1422,7 @@ async def main(args):
     if args.capture:
         host.snooper = PacketLoggerSnooper(args.capture)
     device = Device(name=args.name, address=SINK_ADDRESS, host=host)
+    device.emu_controller = sink_controller  # restart_headphones
     device.classic_enabled = True
     device.class_of_device = 0x240404  # Audio / Video, wearable headset
     device.sdp_service_records = {
@@ -2040,7 +2067,7 @@ if __name__ == '__main__':
     parser.add_argument('--sony-silent', action='store_true', help='with --sony, answer nothing')
     parser.add_argument('--sony-no-ldac', action='store_true', help='with --sony, never list LDAC')
     parser.add_argument('--sony-restart', action='store_true',
-                        help='with --sony, ask to confirm a mode write, then drop the link and refuse connections for 5 s')
+                        help='with --sony, ask to confirm a mode write, then drop the link and answer no page for 8 s')
     parser.add_argument('--nothing', choices=['standard', 'lhdc', 'ldac'],
                         help='serve the control channel of Nothing earbuds, hi-res codec setting as given')
     parser.add_argument('--nothing-model', type=lambda s: int(s, 16), default=0xB171,
@@ -2048,7 +2075,7 @@ if __name__ == '__main__':
     parser.add_argument('--nothing-silent', action='store_true', help='with --nothing, answer nothing')
     parser.add_argument('--nothing-no-codec', action='store_true', help='with --nothing, never list LDAC or LHDC V5')
     parser.add_argument('--nothing-restart', action='store_true',
-                        help='with --nothing, drop the link after a write and refuse connections for 4 s')
+                        help='with --nothing, drop the link after a write and answer no page for 8 s')
     parser.add_argument('--soundcore', choices=['off', 'on'],
                         help='serve the control channel of Soundcore earbuds, LDAC setting as given')
     parser.add_argument('--soundcore-model', choices=['b3947', 'b3035', 'b3999'], default='b3947',
@@ -2056,13 +2083,13 @@ if __name__ == '__main__':
     parser.add_argument('--soundcore-silent', action='store_true', help='with --soundcore, answer nothing')
     parser.add_argument('--soundcore-no-ldac', action='store_true', help='with --soundcore, never list LDAC')
     parser.add_argument('--soundcore-restart', action='store_true',
-                        help='with --soundcore, drop the link after a write and refuse connections for 5 s')
+                        help='with --soundcore, drop the link after a write and answer no page for 8 s')
     parser.add_argument('--earfun', choices=list(EarfunEarbuds.VALUES),
                         help='serve the serial port service of EarFun earbuds, codec setting as given')
     parser.add_argument('--earfun-silent', action='store_true', help='with --earfun, answer nothing')
     parser.add_argument('--earfun-no-ldac', action='store_true', help='with --earfun, never list LDAC')
     parser.add_argument('--earfun-restart', action='store_true',
-                        help='with --earfun, drop the link at a codec write and refuse connections for 5 s')
+                        help='with --earfun, drop the link at a codec write and answer no page for 8 s')
     parser.add_argument('--airpods', choices=sorted(AirPodsEarbuds.MODELS),
                         help="serve AirPods' control channel (L2CAP PSM 0x1001) as this model")
     parser.add_argument('--airpods-opens', action='store_true',
