@@ -21,6 +21,7 @@ mod driver_files;
 pub mod driver_package;
 pub mod esco_watch;
 pub mod events;
+pub mod firmware_pick;
 pub mod hid;
 pub mod inf;
 pub mod intel;
@@ -156,7 +157,10 @@ impl PairingBackup {
     }
 }
 pub use capture::{HciCapture, Keep as CaptureKeep, MASKED_NOTE};
-pub use driver_files::{LoadedFirmware, loaded_firmware, package_version as driver_package_version};
+pub use driver_files::{
+    LoadedFirmware, Rejected as RejectedFirmware, loaded_firmware, package_inf as driver_package_inf,
+    package_version as driver_package_version,
+};
 pub use events::{addr_str, parse_addr};
 pub use hid::{HidConfig, HidCounters, HidEvent, Passkey};
 pub use l2cap::{L2capAccept, L2capCloseReason, L2capError, L2capEvent, L2capOpened, L2capReply, L2capSink};
@@ -369,6 +373,10 @@ pub struct HostConfig {
     pub on_shared_radio: Option<hci_transport::shared::SharedRadioHook>,
     /// The adapter's Bluetooth name, as headphones show it ([`local_name`])
     pub local_name: String,
+    /// USB VID:PID of the adapter a firmware loader runs for: its driver
+    /// packages' files come first (crate::firmware_pick); None: the name
+    /// search only
+    pub firmware_adapter: Option<(u16, u16)>,
 }
 
 /// See [`HostConfig::le_keys`]
@@ -430,6 +438,7 @@ impl HostConfig {
             on_loader: None,
             on_shared_radio: None,
             local_name: APP_LOCAL_NAME.into(),
+            firmware_adapter: None,
         }
     }
 }
@@ -449,9 +458,38 @@ pub enum InitFailure {
     /// A firmware loader left the controller in a state only a power cycle
     /// ends: the adapter must be unplugged and plugged back in
     NeedsReplug,
-    /// A firmware loader did not find its files ([`missing_firmware`] names
-    /// them), e.g. an Intel controller in its bootloader after a cold boot
+    /// A firmware loader did not find its files, or found only unusable
+    /// ones ([`firmware_failure`], [`missing_firmware`]), e.g. an Intel
+    /// controller in its bootloader after a cold boot
     FirmwareMissing,
+    /// A firmware download started and stopped part way
+    /// ([`firmware_failure`] tells the step)
+    FirmwareFailed,
+}
+
+/// Why a firmware loader stopped the adapter's start
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirmwareFailure {
+    /// These files were not found. `folder`: they go in the firmware folder
+    /// (Intel's, from linux-firmware); else the vendor's Windows driver has
+    /// them
+    Missing { vendor: String, files: Vec<String>, folder: bool },
+    /// The only file found in the firmware folder is not usable firmware
+    Invalid { vendor: String, file: String },
+    /// The download began and stopped at this step ("download")
+    Download { vendor: String, step: String },
+}
+
+static FIRMWARE_FAILURE: std::sync::Mutex<Option<FirmwareFailure>> = std::sync::Mutex::new(None);
+
+/// Why the last loader failed, after [`InitFailure::FirmwareMissing`] or
+/// [`InitFailure::FirmwareFailed`]
+pub fn firmware_failure() -> Option<FirmwareFailure> {
+    FIRMWARE_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub(crate) fn set_firmware_failure(f: Option<FirmwareFailure>) {
+    *FIRMWARE_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = f;
 }
 
 static MISSING_FIRMWARE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -883,6 +921,7 @@ impl BtHost {
                         on_loader,
                         on_shared_radio,
                         local_name,
+                        firmware_adapter,
                     } = config;
                     let failed_shared = shared.clone();
                     let result = btstack_sys::run(move |stack, remote| {
@@ -966,6 +1005,7 @@ impl BtHost {
                             le_keys,
                             hid,
                             hid_engine,
+                            firmware_adapter,
                         };
                         let mut app = HostApp::new(
                             shared,
@@ -982,6 +1022,7 @@ impl BtHost {
                         app.outputs = outputs::Outputs::new(outputs_app);
                         // What this start's loader reads (the Adapters page)
                         driver_files::reset_loaded();
+                        set_firmware_failure(None);
                         let backend = backend(&transport, voice, on_shared_radio);
                         if let Some(make) = tool {
                             // A tool, no HCI init (also over TCP: the

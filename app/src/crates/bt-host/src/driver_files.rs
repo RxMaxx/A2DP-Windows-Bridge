@@ -90,6 +90,43 @@ pub fn package_version(file: &Path) -> Option<String> {
     infs.iter().find_map(|p| std::fs::read(p).ok().and_then(|data| Inf::parse(&inf::text(&data)).driver_ver()))
 }
 
+/// The INF file name of the driver store package a driver file sits in
+/// ("ibtusb.inf"); None for a copy outside the driver store
+pub fn package_inf(file: &Path) -> Option<String> {
+    let package = file.parent()?;
+    let store = package.parent()?;
+    if !store.file_name().is_some_and(|n| n.eq_ignore_ascii_case("FileRepository")) {
+        return None;
+    }
+    let mut infs: Vec<String> = std::fs::read_dir(package)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("inf")))
+        .map(|p| file_name(&p))
+        .collect();
+    infs.sort();
+    infs.into_iter().next()
+}
+
+/// A firmware file a loader did not take ([`LoadedFirmware::rejected`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rejected {
+    /// Its file name (never a path)
+    pub file: String,
+    /// It was in the firmware folder (else the vendor's Windows driver)
+    pub folder: bool,
+    /// Why ("a web page, not firmware")
+    pub why: String,
+}
+
+impl Rejected {
+    /// "x.dat (driver): cut short"
+    pub fn line(&self) -> String {
+        format!("{} ({}): {}", self.file, if self.folder { "firmware folder" } else { "driver" }, self.why)
+    }
+}
+
 /// What the last firmware loader read ([`loaded_firmware`])
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LoadedFirmware {
@@ -101,6 +138,60 @@ pub struct LoadedFirmware {
     pub driver_version: Option<String>,
     /// It read a file from the firmware folder
     pub folder: bool,
+    /// The INF of the driver store package the first driver file came from
+    /// ("mtkbtfilterx.inf")
+    pub driver_package: Option<String>,
+    /// That package's INF lists the adapter's own USB ID
+    pub own_package: bool,
+    /// The files it read from the firmware folder
+    pub folder_files: Vec<String>,
+    /// Files it found but did not take, and why
+    pub rejected: Vec<Rejected>,
+    /// The controller kept running its ROM code: nothing was loaded
+    pub rom: bool,
+}
+
+impl LoadedFirmware {
+    /// One line for reports: "driver BT_RAM_CODE_MT7925_1_1_hdr.bin
+    /// (mtkbtfilterx.inf 26.40.3.69, the adapter's own package); skipped:
+    /// x.bin (firmware folder): a web page, not firmware". None when the
+    /// loader read and skipped nothing.
+    pub fn summary(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if !self.folder_files.is_empty() {
+            parts.push(format!("firmware folder {}", self.folder_files.join(", ")));
+        } else if self.folder {
+            parts.push("firmware folder".to_owned());
+        }
+        if !self.driver_files.is_empty() {
+            let from: Vec<String> = self.driver_package.iter().chain(self.driver_version.iter()).cloned().collect();
+            let mut s = format!("driver {}", self.driver_files.join(", "));
+            if !from.is_empty() || self.own_package {
+                s.push_str(&format!(" ({}", from.join(" ")));
+                if self.own_package {
+                    s.push_str(if from.is_empty() {
+                        "the adapter's own package"
+                    } else {
+                        ", the adapter's own package"
+                    });
+                }
+                s.push(')');
+            }
+            parts.push(s);
+        }
+        if self.rom {
+            parts.push("ROM code, nothing loaded".to_owned());
+        }
+        let mut line = parts.join("; ");
+        if !self.rejected.is_empty() {
+            let skipped: Vec<String> = self.rejected.iter().map(Rejected::line).collect();
+            if !line.is_empty() {
+                line.push_str("; ");
+            }
+            line.push_str(&format!("skipped: {}", skipped.join("; ")));
+        }
+        (!line.is_empty()).then_some(line)
+    }
 }
 
 static LOADED: std::sync::Mutex<Option<LoadedFirmware>> = std::sync::Mutex::new(None);
@@ -124,21 +215,47 @@ pub(crate) fn reset_loaded() {
 /// A loader read `name` from the vendor's Windows driver, at `path` (in a
 /// container there, for MediaTek)
 pub(crate) fn note_driver_file(name: &str, path: &Path) {
+    note_driver_file_of(name, path, false);
+}
+
+/// [`note_driver_file`]; `own`: the package's INF lists the adapter's USB ID
+pub(crate) fn note_driver_file_of(name: &str, path: &Path, own: bool) {
     let version = package_version(path);
     tracing::debug!("firmware: {name} from the driver, package version {version:?}");
     update_loaded(|l| {
         if !l.driver_files.iter().any(|f| f.eq_ignore_ascii_case(name)) {
             l.driver_files.push(name.to_owned());
         }
-        if l.driver_version.is_none() {
+        if l.driver_version.is_none() && l.driver_package.is_none() {
             l.driver_version = version;
+            l.driver_package = package_inf(path);
+            l.own_package = own;
         }
     });
 }
 
-/// A loader read a file from the firmware folder
-pub(crate) fn note_folder_file() {
-    update_loaded(|l| l.folder = true);
+/// A loader read `name` from the firmware folder
+pub(crate) fn note_folder_file_named(name: &str) {
+    update_loaded(|l| {
+        l.folder = true;
+        if !l.folder_files.iter().any(|f| f.eq_ignore_ascii_case(name)) {
+            l.folder_files.push(name.to_owned());
+        }
+    });
+}
+
+/// A loader did not take a file it found (once per file and reason)
+pub(crate) fn note_rejected(rejected: Rejected) {
+    update_loaded(|l| {
+        if !l.rejected.contains(&rejected) {
+            l.rejected.push(rejected);
+        }
+    });
+}
+
+/// The controller kept its ROM code
+pub(crate) fn note_rom() {
+    update_loaded(|l| l.rom = true);
 }
 
 #[cfg(test)]
