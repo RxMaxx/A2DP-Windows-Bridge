@@ -17,6 +17,7 @@
 pub mod apple;
 mod channel;
 pub mod huawei;
+pub mod nothing;
 pub mod oppo;
 pub mod sony;
 pub mod vivo;
@@ -83,6 +84,7 @@ pub const APPLE: &str = "apple";
 pub const HUAWEI: &str = "huawei";
 pub const VIVO: &str = "vivo";
 pub const SONY: &str = "sony";
+pub const NOTHING: &str = "nothing";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -147,6 +149,17 @@ pub const VENDORS: &[Vendor] = &[
         service_over_device_id: false,
         options: &[],
         switch: Some(sony::SWITCH),
+        untested: true,
+    },
+    // Nothing, and CMF: LDAC or LHDC V5 with the app's hi-res codec setting
+    Vendor {
+        id: NOTHING,
+        name: "Nothing",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0CCB)],
+        services: &[nothing::SERVICE],
+        service_over_device_id: false,
+        options: &[],
+        switch: Some(nothing::SWITCH),
         untested: true,
     },
 ];
@@ -303,13 +316,16 @@ mod tests {
         assert!(sony.lists_own_service(&[record("956C7B26-D49A-4BA8-B03F-B17D393CB6E2")]));
         assert!(sony.lists_own_service(&[record(sony::SERVICE_V1)]));
         assert!(!sony.lists_own_service(&[record(oppo::OWN_SERVICE)]));
+        let nothing = vendor(NOTHING).unwrap();
+        assert!(nothing.lists_own_service(&[record("AEAC4A03-DFF5-498F-843A-34487CF133EB")]));
+        assert!(!nothing.lists_own_service(&[record(sony::SERVICE_V2)]));
     }
 
     #[test]
     fn switches_and_hints() {
-        // Only Sony has a switch so far, untested
+        // Sony and Nothing have a switch so far, untested
         let switched: Vec<_> = VENDORS.iter().filter(|v| v.switch.is_some()).map(|v| (v.id, v.untested)).collect();
-        assert_eq!(switched, [(SONY, true)]);
+        assert_eq!(switched, [(SONY, true), (NOTHING, true)]);
         let id = |source, vendor| DeviceId { source, vendor, product: 0 };
         assert_eq!(app_hint(id(1, 0x012D), CodecKind::Ldac), Some("Sony"));
         assert_eq!(app_hint(id(2, 0x054C), CodecKind::Ldac), Some("Sony"));
@@ -342,6 +358,7 @@ mod tests {
         assert_eq!(of(id(2, 0x004C)).map(|v| v.id), None);
         assert_eq!(of(id(1, 0x012D)).map(|v| v.id), Some(SONY));
         assert_eq!(of(id(2, 0x054C)).map(|v| v.id), Some(SONY));
+        assert_eq!(of(id(1, 0x0CCB)).map(|v| v.id), Some(NOTHING));
         // A chip maker's id (Qualcomm)
         assert_eq!(of(id(1, 0x000A)).map(|v| v.id), None);
         for v in VENDORS {

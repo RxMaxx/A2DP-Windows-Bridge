@@ -68,7 +68,8 @@ BLUECASTER_ADDRESS = '00:A2:D0:00:00:01'
 # SIG company id), vendor id, product id. BlueCaster tells the vendors apart
 # by it, never by the name.
 VENDOR_DEVICE_IDS = {'huawei': (1, 0x027D, 0x0001), 'oppo': (1, 0x079A, 0x0001), 'airpods': (1, 0x004C, 0x2014),
-                     'vivo': (1, 0x0837, 0x0001), 'sony': (1, 0x012D, 0x0001)}
+                     'vivo': (1, 0x0837, 0x0001), 'sony': (1, 0x012D, 0x0001),
+                     'nothing': (1, 0x0CCB, 0x0001)}
 SINK_ADDRESS = '00:A2:D0:00:00:02'
 # A second BlueCaster on the link (--second-port): the A2DP sink tool's
 # BlueCaster to BlueCaster case
@@ -894,6 +895,114 @@ class SonyHeadphones:
         log.info('Sony control: accepting connections again')
 
 
+def nothing_crc(data):
+    """CRC-16/MODBUS (app/src/crates/core/src/vendor/nothing.rs)."""
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc
+
+
+def nothing_frame(command, seq, payload, control=0x0160):
+    """A frame of the earbuds' protocol, with the CRC (control bit 0x0020)."""
+    frame = b'\x55' + struct.pack('<HHHB', control, command, len(payload), seq) + payload
+    return frame + struct.pack('<H', nothing_crc(frame)) if control & 0x0020 else frame
+
+
+class NothingEarbuds:
+    """The control service of Nothing earbuds: LDAC is listed while the
+    hi-res codec setting is 2, LHDC V5 while it is 1. A write is
+    acknowledged and the control channel closed. model: the model code
+    reported. silent: nothing answered. no_codec: the setting changes, no
+    codec is ever listed. restart: after a write the earbuds drop the link
+    and accept no connection for 4 s. A frame without a CRC makes them
+    ignore writes for the rest of the connection, as real ones do."""
+
+    UUID = 'AEAC4A03-DFF5-498F-843A-34487CF133EB'
+
+    def __init__(self, device, value, model, silent, no_codec, restart):
+        self.device, self.value, self.model = device, value, model
+        self.silent, self.no_codec, self.restart = silent, no_codec, restart
+        self.connection = None
+        self.buf = b''
+        self.no_crc = False
+        device.on('connection', self.on_connection)
+        served = Server(device).listen(self.on_dlc, 0)
+        device.sdp_service_records[0x00010009] = make_service_sdp_records(0x00010009, served, UUID(self.UUID))
+
+    def lists(self, codec):
+        return not self.no_codec and (codec, self.value) in (('ldac', 2), ('lhdcv5', 1))
+
+    def on_connection(self, connection):
+        self.connection = connection
+        self.no_crc = False
+
+    def on_dlc(self, dlc):
+        log.info('Nothing control channel open')
+        self.buf = b''
+        dlc.sink = lambda data: self.on_data(dlc, data)
+
+    def on_data(self, dlc, data):
+        self.buf += data
+        while True:
+            start = self.buf.find(b'\x55')
+            if start < 0:
+                self.buf = b''
+                return
+            self.buf = self.buf[start:]
+            if len(self.buf) < 8:
+                return
+            control, command, length, seq = struct.unpack('<HHHB', self.buf[1:8])
+            with_crc = bool(control & 0x0020)
+            total = 8 + length + (2 if with_crc else 0)
+            if len(self.buf) < total:
+                return
+            frame, self.buf = self.buf[:total], self.buf[total:]
+            if not with_crc:
+                log.info('Nothing control: frame without CRC')
+                self.no_crc = True
+            elif struct.unpack('<H', frame[-2:])[0] != nothing_crc(frame[:-2]):
+                log.info('Nothing control: bad CRC')
+                continue
+            payload = frame[8:8 + length]
+            log.info('Nothing control: %04X %s', command, payload.hex())
+            if not self.silent:
+                self.on_command(dlc, command, seq, payload)
+
+    def on_command(self, dlc, command, seq, payload):
+        reply = lambda answer: dlc.write(nothing_frame(command & 0x7FFF, seq, answer))
+        if command == 0xC001:
+            reply(b'4.0')
+        elif command == 0xF001:
+            reply(b'')
+        elif command == 0xC01C:
+            reply(struct.pack('<H', self.model))
+        elif command == 0xC029:
+            reply(bytes([self.value]))
+        elif command == 0xF01C:
+            reply(b'')
+            if self.no_crc:
+                log.info('Nothing control: write ignored (a frame without CRC came)')
+                return
+            self.value = payload[0]
+            log.info('Nothing control: hi-res codec now %d', self.value)
+            asyncio.ensure_future(self.restart_link() if self.restart else self.close(dlc))
+
+    async def close(self, dlc):
+        await asyncio.sleep(0.2)
+        await dlc.disconnect()
+
+    async def restart_link(self):
+        await asyncio.sleep(0.2)
+        await self.connection.disconnect()
+        await self.device.set_connectable(False)
+        await asyncio.sleep(4)
+        await self.device.set_connectable(True)
+        log.info('Nothing control: accepting connections again')
+
+
 class EchoService:
     """An SPP-style service on a test UUID that sends back what it receives,
     for the IPC's RFCOMM passthrough (rfcomm.open / send / close)."""
@@ -1148,6 +1257,10 @@ async def main(args):
     if args.sony:
         sony = SonyHeadphones(device, args.sony_generation, args.sony == 'on', args.sony_silent, args.sony_no_ldac,
                               args.sony_restart)
+    nothing = None
+    if args.nothing:
+        nothing = NothingEarbuds(device, {'standard': 0, 'lhdc': 1, 'ldac': 2}[args.nothing], args.nothing_model,
+                                 args.nothing_silent, args.nothing_no_codec, args.nothing_restart)
     if args.airpods:
         AirPodsEarbuds(device, args.airpods, args.airpods_opens, args.airpods_silent_connect,
                        args.airpods_no_adaptive)
@@ -1317,7 +1430,8 @@ async def main(args):
                                                                          oppo is not None and not oppo.unlimited,
                                                                          args.aptxll_ext, args.ssc_flags)):
             ldac_on = (huawei and huawei.ldac) or (sony and sony.ldac)
-            if args.codecs and name not in args.codecs and not (name == 'ldac' and ldac_on):
+            vendor_on = nothing is not None and nothing.lists(name)
+            if args.codecs and name not in args.codecs and not (name == 'ldac' and ldac_on) and not vendor_on:
                 continue
             # BTstack 1.8.1 keeps at most 10 discovered SEPs (a2dp.c
             # AVDTP_MAX_SEP_NUM) and overflows its array beyond that: aptX
@@ -1749,6 +1863,14 @@ if __name__ == '__main__':
     parser.add_argument('--sony-no-ldac', action='store_true', help='with --sony, never list LDAC')
     parser.add_argument('--sony-restart', action='store_true',
                         help='with --sony, ask to confirm a mode write, then drop the link and refuse connections for 5 s')
+    parser.add_argument('--nothing', choices=['standard', 'lhdc', 'ldac'],
+                        help='serve the control channel of Nothing earbuds, hi-res codec setting as given')
+    parser.add_argument('--nothing-model', type=lambda s: int(s, 16), default=0xB171,
+                        help='with --nothing, the model code reported, in hex (default B171: LDAC and LHDC)')
+    parser.add_argument('--nothing-silent', action='store_true', help='with --nothing, answer nothing')
+    parser.add_argument('--nothing-no-codec', action='store_true', help='with --nothing, never list LDAC or LHDC V5')
+    parser.add_argument('--nothing-restart', action='store_true',
+                        help='with --nothing, drop the link after a write and refuse connections for 4 s')
     parser.add_argument('--airpods', choices=sorted(AirPodsEarbuds.MODELS),
                         help="serve AirPods' control channel (L2CAP PSM 0x1001) as this model")
     parser.add_argument('--airpods-opens', action='store_true',

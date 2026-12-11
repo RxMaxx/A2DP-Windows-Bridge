@@ -79,6 +79,7 @@ Em Fabricantes, você define se o BlueCaster usa os protocolos próprios dos fon
 - A OPPO também tem **Solicitar Hi-Res a cada conexão (reconecta a cada vez)**.
 - A vivo também tem **Verificar LE Audio a cada conexão**.
 - Sony: ao escolher LDAC, o BlueCaster ativa o modo de qualidade de som dos fones. Isso ainda não foi testado com fones reais, por isso só funciona no modo de desenvolvedor.
+- Nothing (e CMF): ao escolher LDAC ou LHDC V5, o BlueCaster ajusta a configuração de codec de alta resolução dos fones para esse codec. Isso ainda não foi testado com fones reais, por isso só funciona no modo de desenvolvedor.
 - As alterações entram em vigor quando a próxima transmissão começa. Enquanto alguma configuração estiver alterada, a tela mostra um aviso, e **Desativar tudo** redefine todas.
 - Essas configurações não são usadas enquanto o modo de desenvolvedor estiver desativado.
 

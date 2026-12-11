@@ -79,6 +79,7 @@ Fabricants indique si BlueCaster utilise les protocoles propres des écouteurs :
 - OPPO propose aussi **Demander Hi-Res à chaque connexion (reconnexion à chaque fois)**.
 - vivo propose aussi **Vérifier LE Audio à chaque connexion**.
 - Sony : quand vous choisissez LDAC, BlueCaster active le mode qualité sonore du casque. Ce réglage n'a pas encore été essayé avec un vrai casque, il ne fonctionne donc qu'en mode développeur.
+- Nothing (et CMF) : quand vous choisissez LDAC ou LHDC V5, BlueCaster règle l'option codec haute résolution des écouteurs sur ce codec. Ce réglage n'a pas encore été essayé avec de vrais écouteurs, il ne fonctionne donc qu'en mode développeur.
 - Les modifications s'appliquent au démarrage du flux suivant. Tant que l'un de ces réglages est modifié, un bandeau le signale, et **Tout désactiver** les réinitialise.
 - Ces réglages ne sont pas utilisés tant que le mode développeur est désactivé.
 

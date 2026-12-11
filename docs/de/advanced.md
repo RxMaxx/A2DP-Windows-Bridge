@@ -79,6 +79,7 @@ Unter Hersteller legen Sie fest, ob BlueCaster die eigenen Protokolle von Ohrhö
 - OPPO hat außerdem **Bei jeder Verbindung Hi-Res anfordern (verbindet jedes Mal neu)**.
 - vivo hat außerdem **Bei jeder Verbindung auf LE Audio prüfen**.
 - Sony: Wenn Sie LDAC wählen, schaltet BlueCaster den Klangqualitätsmodus der Kopfhörer ein. Das wurde noch nicht mit echten Kopfhörern getestet und funktioniert daher nur im Entwicklermodus.
+- Nothing (und CMF): Wenn Sie LDAC oder LHDC V5 wählen, stellt BlueCaster die Hi-Res-Codec-Einstellung der Ohrhörer auf diesen Codec um. Das wurde noch nicht mit echten Ohrhörern getestet und funktioniert daher nur im Entwicklermodus.
 - Änderungen gelten ab dem nächsten Streamstart. Solange eine Einstellung geändert ist, weist ein Banner darauf hin, und **Alle ausschalten** setzt sie zurück.
 - Ohne Entwicklermodus werden diese Einstellungen nicht verwendet.
 

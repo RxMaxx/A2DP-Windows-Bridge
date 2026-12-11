@@ -320,6 +320,8 @@ VIVO_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'vivo TW
 VIVO_NAME = ['--device-name', 'vivo TWS 5 Pro']
 SONY_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'WH-1000XM5']
 SONY_NAME = ['--device-name', 'WH-1000XM5', '--fallback']
+NOTHING_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'Nothing Ear']
+NOTHING_NAME = ['--device-name', 'Nothing Ear', '--fallback']
 OPPO_NAME =['--device-name', 'OPPO Enco Free4']
 OPPO_TWICE = OPPO_NAME + ['--sessions', '2']
 # AirPods' control channel (issue #595; emu_sink.py AirPodsEarbuds): the
@@ -523,6 +525,25 @@ NEGOTIATION = {
     'sony-already-set': ('ldac', SONY_SINK + ['--sony', 'on', '--sony-no-ldac'], 'aac', SONY_NAME + ['--sessions', '2']),
     'sony-other-vendor': ('ldac', SONY_SINK + ['--sony', 'off'] + OTHER_VENDOR, 'aac', SONY_NAME),
     'sony-developer-off': ('ldac', SONY_SINK + ['--sony', 'off'], 'aac', SONY_NAME),
+    # Nothing earbuds that list LDAC or LHDC V5 only while their hi-res codec
+    # setting selects it (developer mode only for now): the codec chosen sets
+    # it and connects again, also when they restart for it or list no Device
+    # ID (their control service tells them); left alone with the setting on,
+    # when they answer nothing, when their model lacks the codec, or with
+    # another maker's Device ID; set back when the codec still does not
+    # come. The hint names Nothing's app, also with developer mode off
+    'nothing-ldac': ('ldac', NOTHING_SINK + ['--nothing', 'standard'], 'ldac', NOTHING_NAME),
+    'nothing-lhdc': ('lhdcv5', NOTHING_SINK + ['--nothing', 'standard'], 'lhdcv5', NOTHING_NAME),
+    'nothing-ldac-no-device-id': ('ldac', NOTHING_SINK + ['--nothing', 'lhdc', '--device-id', 'none'], 'ldac',
+                                  NOTHING_NAME),
+    'nothing-ldac-mode-on': ('ldac', NOTHING_SINK + ['--nothing', 'ldac'], 'ldac', NOTHING_NAME),
+    'nothing-restart': ('ldac', NOTHING_SINK + ['--nothing', 'standard', '--nothing-restart'], 'ldac', NOTHING_NAME),
+    'nothing-no-mode': ('ldac', NOTHING_SINK + ['--nothing', 'standard', '--nothing-silent'], 'aac', NOTHING_NAME),
+    'nothing-no-ldac': ('ldac', NOTHING_SINK + ['--nothing', 'standard', '--nothing-no-codec'], 'aac', NOTHING_NAME),
+    'nothing-model-lacks': ('ldac', NOTHING_SINK + ['--nothing', 'standard', '--nothing-model', 'B155'], 'aac',
+                            NOTHING_NAME),
+    'nothing-other-vendor': ('ldac', NOTHING_SINK + ['--nothing', 'standard'] + OTHER_VENDOR, 'aac', NOTHING_NAME),
+    'nothing-developer-off': ('ldac', NOTHING_SINK + ['--nothing', 'standard'], 'aac', NOTHING_NAME),
     # Renamed, by the user or in the earbuds: the Device ID tells them, never
     # the name
     'oppo-renamed': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'] + OTHER_NAME, 'lhdcv5',
@@ -632,6 +653,9 @@ DEV_SETTINGS = {
     **{case: {'debug_mode': True} for case in ('sony-ldac', 'sony-ldac-v1', 'sony-ldac-mode-on', 'sony-restart',
                                                 'sony-no-mode', 'sony-no-ldac', 'sony-already-set',
                                                 'sony-other-vendor')},
+    **{case: {'debug_mode': True} for case in ('nothing-ldac', 'nothing-lhdc', 'nothing-ldac-no-device-id',
+                                                'nothing-ldac-mode-on', 'nothing-restart', 'nothing-no-mode',
+                                                'nothing-no-ldac', 'nothing-model-lacks', 'nothing-other-vendor')},
 }
 SONY_V2_SQ, SONY_V2_STABLE = 'Sony control: 0C e80200', 'Sony control: 0C e80201'
 SONY_V1_SQ = 'Sony control: 0C e8010000'
@@ -640,6 +664,11 @@ SONY_HINT = 'To use LDAC, turn it on in the Sony app.'
 # the right bit and kept its own sequence
 SONY_CLEAN = [('sink.log', 'Sony control: bad ACK', False), ('sink.log', 'Sony control: host sequence wrong', False),
               ('sink.log', 'Sony control: broken frame', False)]
+NOTHING_LDAC, NOTHING_LHDC = 'Nothing control: F01C 02', 'Nothing control: F01C 01'
+NOTHING_STANDARD = 'Nothing control: F01C 00'
+NOTHING_HINT = 'To use LDAC, turn it on in the Nothing app.'
+# Every frame from the host carried a valid CRC
+NOTHING_CLEAN = [('sink.log', 'Nothing control: frame without CRC', False), ('sink.log', 'Nothing control: bad CRC', False)]
 QUALITY_ON, QUALITY_OFF = 'Huawei control: 2BA2 010101', 'Huawei control: 2BA2 010100'
 HI_RES_ON, HI_RES_OFF, HI_RES_CODEC = 'OPPO control: 0403 1801', 'OPPO control: 0403 1800', 'OPPO control: 041A 080100'
 LL_ASKED = 'LHDC V5: asking for low latency'
@@ -713,6 +742,33 @@ LOG_CHECKS = {
     'sony-other-vendor': [('sink.log', 'Sony control', False), ('bluecaster.log', SONY_HINT, False)],
     'sony-developer-off': [('sink.log', 'Sony control', False), ('bluecaster.log', SONY_HINT, True),
                            ('bluecaster.log', 'Sony: its protocol is used only in developer mode', 1)],
+    'nothing-ldac': NOTHING_CLEAN + [('sink.log', NOTHING_LDAC, 1), ('sink.log', NOTHING_STANDARD, False),
+                                     ('sink.log', 'Nothing control: F001 ', 1),
+                                     ('bluecaster.log', 'Nothing: model B171, hi-res codec standard (0)', 1),
+                                     ('bluecaster.log', 'Nothing: hi-res codec set to LDAC', 1),
+                                     ('bluecaster.log', NOTHING_HINT, False)],
+    'nothing-lhdc': NOTHING_CLEAN + [('sink.log', NOTHING_LHDC, 1), ('sink.log', NOTHING_STANDARD, False),
+                                     ('bluecaster.log', 'Nothing: hi-res codec set to LHDC', 1)],
+    'nothing-ldac-no-device-id': NOTHING_CLEAN + [
+        ('sink.log', NOTHING_LDAC, 1), ('sink.log', NOTHING_LHDC, False),
+        ('bluecaster.log', 'Nothing: no Device ID from the device, their own service listed', 1)],
+    'nothing-ldac-mode-on': [('sink.log', 'Nothing control', False), ('bluecaster.log', NOTHING_HINT, False)],
+    'nothing-restart': NOTHING_CLEAN + [('sink.log', NOTHING_LDAC, 1),
+                                        ('sink.log', 'Nothing control: accepting connections again', 1),
+                                        ('bluecaster.log', 'Nothing: connecting again for LDAC', 1)],
+    'nothing-no-mode': [('sink.log', 'Nothing control: F01C', False), ('sink.log', 'Nothing control: C029', 1),
+                        ('bluecaster.log', 'Nothing: no hi-res codec setting reported', 1),
+                        ('bluecaster.log', NOTHING_HINT, True)],
+    'nothing-no-ldac': NOTHING_CLEAN + [('sink.log', NOTHING_LDAC, 1), ('sink.log', NOTHING_STANDARD, 1),
+                                        ('bluecaster.log', 'Nothing: LDAC still not offered, setting the headphones back',
+                                         1),
+                                        ('bluecaster.log', NOTHING_HINT, True)],
+    'nothing-model-lacks': NOTHING_CLEAN + [('sink.log', 'Nothing control: F01C', False),
+                                            ('bluecaster.log', 'Nothing: model B155 has no LDAC', 1),
+                                            ('bluecaster.log', NOTHING_HINT, True)],
+    'nothing-other-vendor': [('sink.log', 'Nothing control', False), ('bluecaster.log', NOTHING_HINT, False)],
+    'nothing-developer-off': [('sink.log', 'Nothing control', False), ('bluecaster.log', NOTHING_HINT, True),
+                              ('bluecaster.log', 'Nothing: its protocol is used only in developer mode', 1)],
     'oppo-renamed': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2),
                      ('bluecaster.log', 'OPPO: Device ID 1:079A:0001 (theirs)', 1)],
     'airpods': AIRPODS_UP + [('sink.log', 'AirPods: listening mode set to 3', 1),
