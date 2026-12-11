@@ -482,6 +482,45 @@ mod tests {
         ChipSetting { bt_chip_pid: pid, bt_chip_fw_stem: stem }
     }
 
+    #[test]
+    fn a_vendors_firmware_found_before_the_start_is_tagged() {
+        let mediatek = |source: Option<FirmwareSource>, driver| AdapterFirmware {
+            vendor: "MediaTek".into(),
+            vendor_note: Some(Msg::new("firmware.vendor_mediatek")),
+            driver: Some(driver),
+            source,
+            ..AdapterFirmware::default()
+        };
+        let auto = setting(CHIP_AUTO, "");
+        let tag = |a: &AdapterFirmware| {
+            let t = adapter_firmware_tag(a, &auto, None, false);
+            (t.key, t.status)
+        };
+        let found = |folder| FirmwareSource { available: true, folder, ..FirmwareSource::default() };
+        assert_eq!(
+            tag(&mediatek(Some(found(false)), DriverKind::Winusb)),
+            ("ui.adapter.firmware_from_driver", TagStatus::Good)
+        );
+        assert_eq!(
+            tag(&mediatek(Some(found(true)), DriverKind::Winusb)),
+            ("ui.adapter.firmware_from_folder", TagStatus::Good)
+        );
+        // Not there: red on WinUSB, amber before; a broken folder file named
+        let none = FirmwareSource::default();
+        assert_eq!(tag(&mediatek(Some(none.clone()), DriverKind::Winusb)), ("firmware.missing_short", TagStatus::Bad));
+        assert_eq!(
+            tag(&mediatek(Some(none.clone()), DriverKind::Bluetooth)),
+            ("firmware.missing_short", TagStatus::Warn)
+        );
+        let broken = FirmwareSource { rejected_in_folder: vec!["x.bin".into()], ..none.clone() };
+        assert_eq!(tag(&mediatek(Some(broken), DriverKind::Winusb)).0, "firmware.invalid_short");
+        assert!(source_missing(&mediatek(Some(none), DriverKind::Winusb)));
+        // Optional (Broadcom) and unchecked: as before
+        let optional = FirmwareSource { optional: true, ..FirmwareSource::default() };
+        assert!(!source_missing(&mediatek(Some(optional), DriverKind::Winusb)));
+        assert_eq!(tag(&mediatek(None, DriverKind::Winusb)).0, "ui.adapter.firmware_from_driver");
+    }
+
     fn file(stem: &str, pid: Option<u16>, has_config: bool) -> FirmwareFile {
         FirmwareFile { stem: stem.to_owned(), display_name: stem.to_uppercase(), pid, has_config }
     }
