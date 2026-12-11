@@ -79,6 +79,7 @@ Vendors sets whether BlueCaster uses earbuds' own protocols: Huawei for LDAC, OP
 - vivo also has **Check for LE Audio on every connection**.
 - Sony: when you choose LDAC, BlueCaster turns on the headphones' sound quality mode. This hasn't been tried with real headphones yet, so it works only in developer mode.
 - Nothing and CMF: when you choose LDAC or LHDC V5, BlueCaster switches the earbuds' hi-res codec setting to that codec. This hasn't been tried with real earbuds yet, so it works only in developer mode.
+- Soundcore: when you choose LDAC, BlueCaster turns on the earbuds' LDAC setting. This hasn't been tried with real earbuds yet, so it works only in developer mode.
 - Changes take effect when the next stream starts. While any setting is changed, a banner says so, and **Turn all off** resets them.
 - These settings are not used while developer mode is off.
 

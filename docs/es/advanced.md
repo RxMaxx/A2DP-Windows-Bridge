@@ -80,6 +80,7 @@ Fabricantes define si BlueCaster usa los protocolos propios de los auriculares: 
 - vivo tiene además **Comprobar LE Audio en cada conexión**.
 - Sony: al elegir LDAC, BlueCaster activa el modo de calidad de sonido de los auriculares. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
 - Nothing (y CMF): al elegir LDAC o LHDC V5, BlueCaster selecciona ese códec en el ajuste de alta resolución de los auriculares. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
+- Soundcore: al elegir LDAC, BlueCaster activa el ajuste LDAC de los auriculares. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
 - Los cambios se aplican al iniciarse la siguiente transmisión. Mientras haya algún ajuste cambiado, un aviso lo indica, y **Desactivar todo** los restablece.
 - Estos ajustes no se usan mientras el modo de desarrollador está desactivado.
 

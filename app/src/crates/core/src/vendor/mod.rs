@@ -20,6 +20,7 @@ pub mod huawei;
 pub mod nothing;
 pub mod oppo;
 pub mod sony;
+pub mod soundcore;
 pub mod vivo;
 
 use std::collections::BTreeMap;
@@ -63,7 +64,8 @@ pub struct Vendor {
     /// Its makers' ids in a Device ID record: (source, vendor id)
     pub ids: &'static [(u16, u16)],
     /// Service classes only its earbuds list (128-bit, lowercase): they
-    /// tell them apart when there is no Device ID record
+    /// tell them apart when there is no Device ID record. One ending in `*`
+    /// is a prefix: the rest differs per model.
     pub services: &'static [&'static str],
     /// Its own service counts also when a Device ID record names another
     /// maker: earbuds whose record gives their chip's maker (vivo TWS 5 Pro:
@@ -85,6 +87,7 @@ pub const HUAWEI: &str = "huawei";
 pub const VIVO: &str = "vivo";
 pub const SONY: &str = "sony";
 pub const NOTHING: &str = "nothing";
+pub const SOUNDCORE: &str = "soundcore";
 /// OPPO: asked for Hi-Res on every connection, the record notwithstanding
 pub const OPPO_EVERY_CONNECTION: &str = "every_connection";
 /// vivo: LE Audio looked for on every connection, the record notwithstanding
@@ -162,6 +165,18 @@ pub const VENDORS: &[Vendor] = &[
         switch: Some(nothing::SWITCH),
         untested: true,
     },
+    // Anker's Soundcore: LDAC turned on as in their app. The service's last
+    // digits differ per model.
+    Vendor {
+        id: SOUNDCORE,
+        name: "Soundcore",
+        ids: &[(ID_SOURCE_BLUETOOTH, 0x0CC2)],
+        services: &[soundcore::SERVICES],
+        service_over_device_id: false,
+        options: &[],
+        switch: Some(soundcore::SWITCH),
+        untested: true,
+    },
 ];
 
 /// A maker whose app may hide codecs behind a setting, or turn them off
@@ -207,7 +222,15 @@ impl Vendor {
 
     /// Whether SDP records list a service only this vendor's earbuds have
     pub fn lists_own_service(&self, records: &[bt_host::SdpRecord]) -> bool {
-        records.iter().flat_map(|r| &r.classes).any(|c| self.services.iter().any(|s| c.eq_ignore_ascii_case(s)))
+        records.iter().flat_map(|r| &r.classes).any(|c| self.services.iter().any(|s| service_matches(s, c)))
+    }
+}
+
+/// Whether a service class is the one of a [`Vendor::services`] entry
+fn service_matches(service: &str, class: &str) -> bool {
+    match service.strip_suffix('*') {
+        Some(prefix) => class.get(..prefix.len()).is_some_and(|c| c.eq_ignore_ascii_case(prefix)),
+        None => class.eq_ignore_ascii_case(service),
     }
 }
 
@@ -322,10 +345,26 @@ mod tests {
     }
 
     #[test]
+    fn a_service_by_its_prefix() {
+        let record = |class: &str| bt_host::SdpRecord { classes: vec![class.into()], ..Default::default() };
+        let soundcore = vendor(SOUNDCORE).unwrap();
+        // Any model's digits, in either case
+        assert!(soundcore.lists_own_service(&[record("0cf12d31-fac3-4553-bd80-d6832e7b3947")]));
+        assert!(soundcore.lists_own_service(&[record("0CF12D31-FAC3-4553-BD80-D6832E7D1402")]));
+        // Another digit before the model's, or another service
+        assert!(!soundcore.lists_own_service(&[record("0cf12d31-fac3-4553-bd80-d6832e6b3947")]));
+        assert!(!soundcore.lists_own_service(&[record("00001101-0000-1000-8000-00805f9b34fb")]));
+        assert!(!soundcore.lists_own_service(&[record("0cf12d31")]));
+        assert!(!vendor(SONY).unwrap().lists_own_service(&[record("0cf12d31-fac3-4553-bd80-d6832e7b3947")]));
+        // Without the star, a whole UUID only
+        assert!(!service_matches("0cf12d31-fac3-4553-bd80-d6832e7", "0cf12d31-fac3-4553-bd80-d6832e7b3947"));
+    }
+
+    #[test]
     fn switches_and_hints() {
-        // Sony and Nothing have a switch so far, untested
+        // Untested switches so far
         let switched: Vec<_> = VENDORS.iter().filter(|v| v.switch.is_some()).map(|v| (v.id, v.untested)).collect();
-        assert_eq!(switched, [(SONY, true), (NOTHING, true)]);
+        assert_eq!(switched, [(SONY, true), (NOTHING, true), (SOUNDCORE, true)]);
         let id = |source, vendor| DeviceId { source, vendor, product: 0 };
         assert_eq!(app_hint(id(1, 0x012D), CodecKind::Ldac), Some("Sony"));
         assert_eq!(app_hint(id(2, 0x054C), CodecKind::Ldac), Some("Sony"));
@@ -359,6 +398,7 @@ mod tests {
         assert_eq!(of(id(1, 0x012D)).map(|v| v.id), Some(SONY));
         assert_eq!(of(id(2, 0x054C)).map(|v| v.id), Some(SONY));
         assert_eq!(of(id(1, 0x0CCB)).map(|v| v.id), Some(NOTHING));
+        assert_eq!(of(id(1, 0x0CC2)).map(|v| v.id), Some(SOUNDCORE));
         // A chip maker's id (Qualcomm)
         assert_eq!(of(id(1, 0x000A)).map(|v| v.id), None);
         for v in VENDORS {

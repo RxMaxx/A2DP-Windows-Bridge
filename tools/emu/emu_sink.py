@@ -69,7 +69,7 @@ BLUECASTER_ADDRESS = '00:A2:D0:00:00:01'
 # by it, never by the name.
 VENDOR_DEVICE_IDS = {'huawei': (1, 0x027D, 0x0001), 'oppo': (1, 0x079A, 0x0001), 'airpods': (1, 0x004C, 0x2014),
                      'vivo': (1, 0x0837, 0x0001), 'sony': (1, 0x012D, 0x0001),
-                     'nothing': (1, 0x0CCB, 0x0001)}
+                     'nothing': (1, 0x0CCB, 0x0001), 'soundcore': (1, 0x0CC2, 0x0001)}
 SINK_ADDRESS = '00:A2:D0:00:00:02'
 # A second BlueCaster on the link (--second-port): the A2DP sink tool's
 # BlueCaster to BlueCaster case
@@ -1001,6 +1001,93 @@ class NothingEarbuds:
         await asyncio.sleep(4)
         await self.device.set_connectable(True)
         log.info('Nothing control: accepting connections again')
+def soundcore_packet(command, body):
+    """A packet of the earbuds' protocol, from the earbuds (app/src/crates/core/src/vendor/soundcore.rs)."""
+    data = b'\x09\xff\x00\x00\x01' + command + struct.pack('<H', 10 + len(body)) + body
+    return data + bytes([sum(data) & 0xFF])
+
+
+class SoundcoreEarbuds:
+    """The control service of Soundcore earbuds: LDAC is listed while its
+    setting is on. The service UUID ends in the model's digits. model b3947
+    answers the setting's own read and sends the change after a write;
+    b3035 reports the setting only in its state (byte 80); b3999 in neither.
+    silent: nothing answered. no_ldac: the setting changes, LDAC is never
+    listed. restart: the earbuds drop the link at a write, without an
+    answer, and accept no connection for 5 s."""
+
+    PREFIX = '0CF12D31-FAC3-4553-BD80-D6832E7'
+
+    def __init__(self, device, ldac_on, model, silent, no_ldac, restart):
+        self.device, self.setting, self.model = device, int(ldac_on), model
+        self.silent, self.no_ldac, self.restart = silent, no_ldac, restart
+        self.connection = None
+        self.buf = b''
+        device.on('connection', self.on_connection)
+        served = Server(device).listen(self.on_dlc, 0)
+        device.sdp_service_records[0x0001000A] = make_service_sdp_records(
+            0x0001000A, served, UUID(self.PREFIX + model.upper()))
+
+    @property
+    def ldac(self):
+        return self.setting == 1 and not self.no_ldac
+
+    def on_connection(self, connection):
+        self.connection = connection
+
+    def on_dlc(self, dlc):
+        log.info('Soundcore control channel open')
+        self.buf = b''
+        dlc.sink = lambda data: self.on_data(dlc, data)
+
+    def state(self):
+        serial = self.model[1:].upper().encode() + b'ABCDEF012345'
+        if self.model == 'b3035':
+            body = bytes([4, 0xFF]) + b'01.23' + serial
+            return body + bytes(80 - len(body)) + bytes([self.setting, 0])
+        return bytes([0, 1, 3, 4, 0, 0]) + b'01.2301.23' + serial + bytes(20)
+
+    def on_data(self, dlc, data):
+        self.buf += data
+        while len(self.buf) >= 10:
+            length = struct.unpack('<H', self.buf[7:9])[0]
+            if self.buf[:5] != b'\x08\xee\x00\x00\x00' or length < 10:
+                log.info('Soundcore control: broken packet')
+                self.buf = b''
+                return
+            if len(self.buf) < length:
+                return
+            packet, self.buf = self.buf[:length], self.buf[length:]
+            if sum(packet[:-1]) & 0xFF != packet[-1]:
+                log.info('Soundcore control: broken packet')
+                continue
+            command, body = packet[5:7], packet[9:-1]
+            log.info('Soundcore control: %s %s', command.hex(), body.hex())
+            if not self.silent:
+                self.on_command(dlc, command, body)
+
+    def on_command(self, dlc, command, body):
+        if command == b'\x01\x01':
+            dlc.write(soundcore_packet(command, self.state()))
+        elif command == b'\x01\x7f' and self.model == 'b3947':
+            dlc.write(soundcore_packet(command, bytes([self.setting])))
+        elif command == b'\x01\xff' and len(body) == 1:
+            self.setting = body[0]
+            if self.restart:
+                # No answer: the link drops first
+                log.info('Soundcore control: restarting for LDAC %d', self.setting)
+                asyncio.ensure_future(self.restart_link())
+                return
+            dlc.write(soundcore_packet(command, b''))
+            if self.model == 'b3947':
+                dlc.write(soundcore_packet(b'\x01\x7f', bytes([self.setting])))
+
+    async def restart_link(self):
+        await self.connection.disconnect()
+        await self.device.set_connectable(False)
+        await asyncio.sleep(5)
+        await self.device.set_connectable(True)
+        log.info('Soundcore control: accepting connections again')
 
 
 class EchoService:
@@ -1261,6 +1348,10 @@ async def main(args):
     if args.nothing:
         nothing = NothingEarbuds(device, {'standard': 0, 'lhdc': 1, 'ldac': 2}[args.nothing], args.nothing_model,
                                  args.nothing_silent, args.nothing_no_codec, args.nothing_restart)
+    soundcore = None
+    if args.soundcore:
+        soundcore = SoundcoreEarbuds(device, args.soundcore == 'on', args.soundcore_model, args.soundcore_silent,
+                                     args.soundcore_no_ldac, args.soundcore_restart)
     if args.airpods:
         AirPodsEarbuds(device, args.airpods, args.airpods_opens, args.airpods_silent_connect,
                        args.airpods_no_adaptive)
@@ -1429,7 +1520,7 @@ async def main(args):
                                                                          args.aptxad_r2, args.aptxad_rates,
                                                                          oppo is not None and not oppo.unlimited,
                                                                          args.aptxll_ext, args.ssc_flags)):
-            ldac_on = (huawei and huawei.ldac) or (sony and sony.ldac)
+            ldac_on = (huawei and huawei.ldac) or (sony and sony.ldac) or (soundcore and soundcore.ldac)
             vendor_on = nothing is not None and nothing.lists(name)
             if args.codecs and name not in args.codecs and not (name == 'ldac' and ldac_on) and not vendor_on:
                 continue
@@ -1871,6 +1962,14 @@ if __name__ == '__main__':
     parser.add_argument('--nothing-no-codec', action='store_true', help='with --nothing, never list LDAC or LHDC V5')
     parser.add_argument('--nothing-restart', action='store_true',
                         help='with --nothing, drop the link after a write and refuse connections for 4 s')
+    parser.add_argument('--soundcore', choices=['off', 'on'],
+                        help='serve the control channel of Soundcore earbuds, LDAC setting as given')
+    parser.add_argument('--soundcore-model', choices=['b3947', 'b3035', 'b3999'], default='b3947',
+                        help="the model's digits in the service UUID: how the setting is reported")
+    parser.add_argument('--soundcore-silent', action='store_true', help='with --soundcore, answer nothing')
+    parser.add_argument('--soundcore-no-ldac', action='store_true', help='with --soundcore, never list LDAC')
+    parser.add_argument('--soundcore-restart', action='store_true',
+                        help='with --soundcore, drop the link after a write and refuse connections for 5 s')
     parser.add_argument('--airpods', choices=sorted(AirPodsEarbuds.MODELS),
                         help="serve AirPods' control channel (L2CAP PSM 0x1001) as this model")
     parser.add_argument('--airpods-opens', action='store_true',

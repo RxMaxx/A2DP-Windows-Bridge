@@ -322,6 +322,8 @@ SONY_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'WH-1000
 SONY_NAME = ['--device-name', 'WH-1000XM5', '--fallback']
 NOTHING_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'Nothing Ear']
 NOTHING_NAME = ['--device-name', 'Nothing Ear', '--fallback']
+SOUNDCORE_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'Liberty 4 NC']
+SOUNDCORE_NAME = ['--device-name', 'Liberty 4 NC', '--fallback']
 OPPO_NAME =['--device-name', 'OPPO Enco Free4']
 OPPO_TWICE = OPPO_NAME + ['--sessions', '2']
 # AirPods' control channel (issue #595; emu_sink.py AirPodsEarbuds): the
@@ -544,6 +546,28 @@ NEGOTIATION = {
                             NOTHING_NAME),
     'nothing-other-vendor': ('ldac', NOTHING_SINK + ['--nothing', 'standard'] + OTHER_VENDOR, 'aac', NOTHING_NAME),
     'nothing-developer-off': ('ldac', NOTHING_SINK + ['--nothing', 'standard'], 'aac', NOTHING_NAME),
+    # Soundcore earbuds that list LDAC only while it is turned on (the
+    # generic codec switch; developer mode only for now): LDAC chosen turns
+    # it on and connects again, whether the setting is read on its own, from
+    # the state, or not at all (taken as off), also when they restart for it,
+    # and when only their service's UUID prefix tells them (no Device ID);
+    # left alone with LDAC on, when they answer nothing, or with another
+    # maker's Device ID; set back off when LDAC still does not come
+    'soundcore-ldac': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off'], 'ldac', SOUNDCORE_NAME),
+    'soundcore-ldac-state': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-model', 'b3035'], 'ldac',
+                             SOUNDCORE_NAME),
+    'soundcore-ldac-unread': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-model', 'b3999'], 'ldac',
+                              SOUNDCORE_NAME),
+    'soundcore-ldac-no-device-id': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--device-id', 'none'], 'ldac',
+                                    SOUNDCORE_NAME),
+    'soundcore-ldac-mode-on': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'on'], 'ldac', SOUNDCORE_NAME),
+    'soundcore-restart': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-restart'], 'ldac', SOUNDCORE_NAME),
+    'soundcore-no-mode': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-silent'], 'aac', SOUNDCORE_NAME),
+    'soundcore-no-ldac': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-no-ldac'], 'aac', SOUNDCORE_NAME),
+    'soundcore-other-vendor': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off'] + OTHER_VENDOR, 'aac', SOUNDCORE_NAME),
+    'soundcore-already-set': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'on', '--soundcore-no-ldac'], 'aac',
+                              SOUNDCORE_NAME + ['--sessions', '2']),
+    'soundcore-developer-off': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off'], 'aac', SOUNDCORE_NAME),
     # Renamed, by the user or in the earbuds: the Device ID tells them, never
     # the name
     'oppo-renamed': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'] + OTHER_NAME, 'lhdcv5',
@@ -656,6 +680,11 @@ DEV_SETTINGS = {
     **{case: {'debug_mode': True} for case in ('nothing-ldac', 'nothing-lhdc', 'nothing-ldac-no-device-id',
                                                 'nothing-ldac-mode-on', 'nothing-restart', 'nothing-no-mode',
                                                 'nothing-no-ldac', 'nothing-model-lacks', 'nothing-other-vendor')},
+    # Soundcore's too
+    **{case: {'debug_mode': True} for case in ('soundcore-ldac', 'soundcore-ldac-state', 'soundcore-ldac-unread',
+                                                'soundcore-ldac-no-device-id', 'soundcore-ldac-mode-on',
+                                                'soundcore-restart', 'soundcore-no-mode', 'soundcore-no-ldac',
+                                                'soundcore-already-set', 'soundcore-other-vendor')},
 }
 SONY_V2_SQ, SONY_V2_STABLE = 'Sony control: 0C e80200', 'Sony control: 0C e80201'
 SONY_V1_SQ = 'Sony control: 0C e8010000'
@@ -669,6 +698,9 @@ NOTHING_STANDARD = 'Nothing control: F01C 00'
 NOTHING_HINT = 'To use LDAC, turn it on in the Nothing app.'
 # Every frame from the host carried a valid CRC
 NOTHING_CLEAN = [('sink.log', 'Nothing control: frame without CRC', False), ('sink.log', 'Nothing control: bad CRC', False)]
+SOUNDCORE_ON, SOUNDCORE_OFF = 'Soundcore control: 01ff 01', 'Soundcore control: 01ff 00'
+SOUNDCORE_HINT = 'To use LDAC, turn it on in the Soundcore app.'
+SOUNDCORE_CLEAN = [('sink.log', 'Soundcore control: broken packet', False)]
 QUALITY_ON, QUALITY_OFF = 'Huawei control: 2BA2 010101', 'Huawei control: 2BA2 010100'
 HI_RES_ON, HI_RES_OFF, HI_RES_CODEC = 'OPPO control: 0403 1801', 'OPPO control: 0403 1800', 'OPPO control: 041A 080100'
 LL_ASKED = 'LHDC V5: asking for low latency'
@@ -769,6 +801,33 @@ LOG_CHECKS = {
     'nothing-other-vendor': [('sink.log', 'Nothing control', False), ('bluecaster.log', NOTHING_HINT, False)],
     'nothing-developer-off': [('sink.log', 'Nothing control', False), ('bluecaster.log', NOTHING_HINT, True),
                               ('bluecaster.log', 'Nothing: its protocol is used only in developer mode', 1)],
+    'soundcore-ldac': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
+                                         ('sink.log', 'Soundcore control: 017f', 1),
+                                         ('bluecaster.log', 'Soundcore: LDAC set on', 1),
+                                         ('bluecaster.log', SOUNDCORE_HINT, False)],
+    'soundcore-ldac-state': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', 'Soundcore control: 017f', False),
+                                               ('bluecaster.log', 'Soundcore: LDAC is off (state of 82 bytes)', 1)],
+    'soundcore-ldac-unread': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
+                                                ('bluecaster.log', 'Soundcore: LDAC taken as off', 1)],
+    'soundcore-ldac-no-device-id': SOUNDCORE_CLEAN + [
+        ('sink.log', SOUNDCORE_ON, 1),
+        ('bluecaster.log', 'Soundcore: no Device ID from the device, their own service listed', 1),
+        ('bluecaster.log', 'Soundcore: their own service, model digits B3947', 1)],
+    'soundcore-ldac-mode-on': [('sink.log', 'Soundcore control', False), ('bluecaster.log', SOUNDCORE_HINT, False)],
+    'soundcore-restart': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
+                                            ('sink.log', 'Soundcore control: restarting for LDAC 1', 1),
+                                            ('bluecaster.log', 'Soundcore: the control channel closed at the write', 1)],
+    'soundcore-no-mode': [('sink.log', 'Soundcore control: 01ff', False),
+                          ('bluecaster.log', 'Soundcore: no answer to the state request', 1),
+                          ('bluecaster.log', SOUNDCORE_HINT, True)],
+    'soundcore-no-ldac': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, 1),
+                                            ('bluecaster.log', SOUNDCORE_HINT, True)],
+    'soundcore-already-set': SOUNDCORE_CLEAN + [('sink.log', 'Soundcore control: 017f', 1),
+                                                ('sink.log', 'Soundcore control: 01ff', False),
+                                                ('bluecaster.log', SOUNDCORE_HINT, True)],
+    'soundcore-other-vendor': [('sink.log', 'Soundcore control', False), ('bluecaster.log', SOUNDCORE_HINT, False)],
+    'soundcore-developer-off': [('sink.log', 'Soundcore control', False), ('bluecaster.log', SOUNDCORE_HINT, True),
+                                ('bluecaster.log', 'Soundcore: its protocol is used only in developer mode', 1)],
     'oppo-renamed': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2),
                      ('bluecaster.log', 'OPPO: Device ID 1:079A:0001 (theirs)', 1)],
     'airpods': AIRPODS_UP + [('sink.log', 'AirPods: listening mode set to 3', 1),
