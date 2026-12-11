@@ -566,6 +566,10 @@ Status and profile:
     the first prefill waiting, the queue drops its oldest set and buffers one
     set less. This gives back what underruns added and what builds up when
     the audio clock runs ahead of the controller's.
+- Developer > Debug's "Frames sent ahead" (1 to 4, `bt_host::set_send_lead`)
+  replaces the CIS sender's lead of 2 sets. Each set less is one frame less
+  delay and one frame less room for a late timer. A running stream follows the
+  new lead; the queue depth and the prefill are sized when a stream starts.
 - No allocation per frame: sets are recycled through the queue's pool.
 
 ### Channels of a stream to a device

@@ -2111,6 +2111,7 @@ fn apply_dev_overrides(settings: &Settings) {
     bt_host::set_buffer_margin(debug.le_buffer_margin);
     bt_host::set_short_prefill(debug.le_short_prefill);
     bt_host::set_buffer_trim(debug.le_buffer_trim);
+    bt_host::set_send_lead(debug.le_send_lead);
     bt_host::set_realign_off(debug.le_realign_off);
     bt_host::set_mic_game_any_chip(debug.le_mic_game_any_chip);
     // Game Mode (vendor codec, experimental): only with its encoder built in

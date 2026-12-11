@@ -452,7 +452,7 @@ impl BtHost {
         // switch the prefill covers that lead instead (a MediaTek
         // controller's 12 SDUs per CIS make it 150 ms of audio, not 50)
         let depth = queue_depth(iso_count, sending).max(1);
-        let ahead = if super::bap::short_prefill() { depth.min(super::iso_send::LEAD_SETS as u8) } else { depth };
+        let ahead = if super::bap::short_prefill() { depth.min(super::iso_send::lead_sets() as u8) } else { depth };
         tracing::debug!("LE Audio: jitter buffer for {sending} CIS, {ahead} set(s) taken at once");
         {
             let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());

@@ -688,7 +688,12 @@ impl AppSource {
         };
         let exe = crate::diag::log_name(&self.exe);
         tracing::debug!("app capture: attaching to {exe} (PID {pid}) at {} Hz", self.sample_rate);
-        let options = CaptureOptions { preferred_rate: Some(self.sample_rate), fill_silence: true, raw: false };
+        let options = CaptureOptions {
+            preferred_rate: Some(self.sample_rate),
+            fill_silence: true,
+            raw: false,
+            silence_behind: codec::dev::overrides().silence_behind,
+        };
         let started = Capture::open(&Source::Application { process_id: pid }, &options)
             .and_then(|c| c.start(Box::new(input.clone())));
         match started {
@@ -881,8 +886,12 @@ fn open_source(request: &SourceRequest, rate: u32) -> Result<Option<(DeviceSourc
             return Ok(None);
         }
     };
-    let options =
-        CaptureOptions { preferred_rate: Some(rate), fill_silence: *request != SourceRequest::TestTone, raw: false };
+    let options = CaptureOptions {
+        preferred_rate: Some(rate),
+        fill_silence: *request != SourceRequest::TestTone,
+        raw: false,
+        silence_behind: codec::dev::overrides().silence_behind,
+    };
     match open_or_recording_side(&source, &options) {
         Ok((c, side)) => Ok(Some((DeviceSource::new(source, options, side), c))),
         Err(e) => {

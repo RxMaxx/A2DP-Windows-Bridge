@@ -1535,6 +1535,14 @@ pub struct DevOverrides {
     pub auto_mic_tick_poll: bool,
     /// ABR climbs faster and higher than Android's (LHDC V5, LDAC)
     pub abr_extended: bool,
+    /// The most ACL packets of the media link in the controller before the
+    /// next media packet is sent (1..=32); 0 = no limit
+    #[serde(default)]
+    pub controller_media_max: u8,
+    /// Silence fill runs half a device period behind. Applies to the next
+    /// stream
+    #[serde(default)]
+    pub silence_behind: bool,
 }
 
 /// le_mode "both": one device's choices (Settings.device_modes)
@@ -1631,6 +1639,10 @@ pub struct DevDebug {
     /// prefill
     #[serde(default)]
     pub le_buffer_trim: bool,
+    /// LE Audio: SDU sets the CIS sender runs ahead of real time (1..=4);
+    /// 0: the default (2)
+    #[serde(default)]
+    pub le_send_lead: u8,
     /// LE Audio: a CIS that plays a frame behind the others is not
     /// realigned
     #[serde(default)]

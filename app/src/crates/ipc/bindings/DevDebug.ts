@@ -64,6 +64,11 @@ le_short_prefill: boolean,
  */
 le_buffer_trim: boolean, 
 /**
+ * LE Audio: SDU sets the CIS sender runs ahead of real time (1..=4);
+ * 0: the default (2)
+ */
+le_send_lead: number, 
+/**
  * LE Audio: a CIS that plays a frame behind the others is not
  * realigned
  */

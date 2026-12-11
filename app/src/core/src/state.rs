@@ -560,6 +560,8 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             keep_bitrate_on_slow_link: s.dev_overrides.keep_bitrate_on_slow_link,
             auto_mic_tick_poll: s.dev_overrides.auto_mic_tick_poll,
             abr_extended: s.dev_overrides.abr_extended,
+            controller_media_max: s.dev_overrides.controller_media_max,
+            silence_behind: s.dev_overrides.silence_behind,
         },
         dev_vendors: s
             .dev_vendors
@@ -601,6 +603,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             le_buffer_margin: s.dev_debug.le_buffer_margin,
             le_short_prefill: s.dev_debug.le_short_prefill,
             le_buffer_trim: s.dev_debug.le_buffer_trim,
+            le_send_lead: s.dev_debug.le_send_lead,
             le_realign_off: s.dev_debug.le_realign_off,
             le_mic_preset: s.dev_debug.le_mic_preset.clone(),
             le_media_preset: s.dev_debug.le_media_preset.clone(),
@@ -693,6 +696,7 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.le_buffer_margin = b.le_buffer_margin;
     d.le_short_prefill = b.le_short_prefill;
     d.le_buffer_trim = b.le_buffer_trim;
+    d.le_send_lead = b.le_send_lead;
     d.le_realign_off = b.le_realign_off;
     d.le_mic_preset.clone_from(&b.le_mic_preset);
     d.le_media_preset.clone_from(&b.le_media_preset);
@@ -828,6 +832,8 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         keep_bitrate_on_slow_link: s.dev_overrides.keep_bitrate_on_slow_link,
         auto_mic_tick_poll: s.dev_overrides.auto_mic_tick_poll,
         abr_extended: s.dev_overrides.abr_extended,
+        controller_media_max: s.dev_overrides.controller_media_max.min(codec::dev::CONTROLLER_MEDIA_MAX),
+        silence_behind: s.dev_overrides.silence_behind,
     };
     // Known vendors and options only, defaults left out
     c.dev_vendors = s
@@ -874,6 +880,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         le_buffer_margin: s.dev_debug.le_buffer_margin.map(|m| m.min(7)),
         le_short_prefill: s.dev_debug.le_short_prefill,
         le_buffer_trim: s.dev_debug.le_buffer_trim,
+        le_send_lead: s.dev_debug.le_send_lead.min(bt_host::SEND_LEAD_MAX),
         le_realign_off: s.dev_debug.le_realign_off,
         le_mic_preset: s.dev_debug.le_mic_preset.trim().to_string(),
         le_media_preset: s.dev_debug.le_media_preset.trim().to_string(),

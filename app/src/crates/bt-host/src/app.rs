@@ -1353,8 +1353,19 @@ impl HostApp {
         }
     }
 
+    /// Developer mode's limit on the media link's ACL packets in the
+    /// controller is reached: the next packet waits for a completed one
+    fn controller_full(&self, stack: &Stack) -> bool {
+        let max = u32::from(codec::dev::overrides().controller_media_max);
+        max != 0 && self.media_acl.and_then(|h| stack.acl_packets_in_controller(h)).is_some_and(|n| n >= max)
+    }
+
     fn kick_media(&mut self, stack: &Stack) {
         if self.streaming && !self.can_send_requested && self.a2dp_cid != 0 && !self.media.is_empty() {
+            if self.controller_full(stack) {
+                // Number Of Completed Packets asks again
+                return;
+            }
             self.can_send_requested = true;
             self.can_send_asked = Some(Instant::now());
             tracing::trace!("media: request can send now (queued {})", self.media.slots());
@@ -1465,6 +1476,9 @@ impl HostApp {
             self.stats.timing.completed_events.fetch_add(1, Ordering::Relaxed);
             // BTstack counted the completed packets before passing it on
             self.sample_controller_backlog(stack);
+            // A packet held back by developer mode's limit may go now
+            self.drop_stale_media(now);
+            self.kick_media(stack);
         }
         if self.link.on_hci(ev, p, self.streaming) {
             self.publish_link();

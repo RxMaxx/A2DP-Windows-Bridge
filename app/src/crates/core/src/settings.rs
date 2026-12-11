@@ -458,6 +458,9 @@ pub struct DevDebug {
     /// than its first prefill for a while (what underruns and clock drift
     /// added)
     pub le_buffer_trim: bool,
+    /// LE Audio: SDU sets the CIS sender runs ahead of real time (1..=4);
+    /// 0: the default (2)
+    pub le_send_lead: u8,
     /// LE Audio: a CIS that plays a frame behind the others is left as it
     /// is (bt-host's iso_send realigns it otherwise)
     pub le_realign_off: bool,
