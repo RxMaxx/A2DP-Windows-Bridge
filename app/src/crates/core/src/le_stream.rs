@@ -1114,6 +1114,9 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     // The set first: the other earbud is never saved as a device of its own
     inner.learn_le_set(&host, &req.device, &started.status.devices, le.extra_devices.is_empty());
     inner.save_le_device(&addr, &req.device_name);
+    // Saved under a private address before its first pairing: under its
+    // identity from now on, one device with its classic side (issue #827)
+    inner.learn_le_identity(&host, &req.device, &started.status.devices);
 
     // Windows volume <-> headset volume through the VCP module
     let mut sync_volume = source != SourceRequest::TestTone && req.volume_sync != VolumeSync::Off;

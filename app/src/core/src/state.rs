@@ -3643,6 +3643,10 @@ impl CoreState {
                 self.merge_le_sets();
                 return;
             }
+            ServiceEvent::LeIdentityLearned(moved) => {
+                self.move_to_identity(&moved);
+                return;
+            }
             // The adapter a stack opened, or none any more
             ServiceEvent::Adapter(ids, instance) => {
                 let active = ids.map(|(vid, pid)| active_adapter(vid, pid, instance.as_deref(), &s.adapter.adapters));
@@ -3832,6 +3836,28 @@ impl CoreState {
             self.service.set_settings(settings);
         }
         // The addresses of the set too
+        self.refresh_devices();
+    }
+
+    /// An LE Audio device's entry moved from its private address to its
+    /// identity (issue #827): its profiles and saved volume follow
+    fn move_to_identity(&self, moved: &le_sets::Merge) {
+        let dir = self.config_dir();
+        let _tx = self.service.settings_tx();
+        let mut settings = self.service.settings();
+        let merges = std::slice::from_ref(moved);
+        let mut list = profiles::load(&dir);
+        if le_sets::move_profiles(&mut list, merges, &devices::load_le(&dir)) {
+            let (_, s) = self.snapshot();
+            let active = s.active_profile.filter(|a| list.iter().any(|p| &p.name == a));
+            if self.save_profiles(&list, active).is_err() {
+                tracing::warn!("devices: saving the profiles of a device moved to its identity failed");
+            }
+        }
+        if le_sets::move_volumes(&mut settings.saved_volumes, merges) {
+            let _ = settings.save(&dir);
+            self.service.set_settings(settings);
+        }
         self.refresh_devices();
     }
 
@@ -9125,6 +9151,47 @@ mod tests {
             usb: Default::default(),
         };
         CoreState::new(Arc::new(Service::new(options, tx)), Box::new(|_| {}), Box::new(|| {}), Box::new(|_| {}))
+    }
+
+    /// An LE Audio device added from a scan under its private address told
+    /// its identity on the first connection (issue #827): its profile and
+    /// volume move there, and with its classic side it is one device
+    #[test]
+    fn an_le_device_moved_to_its_identity_takes_its_profile_and_volume() {
+        let dir = std::env::temp_dir().join(format!("bluecaster-state-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
+        let (rpa, identity) = ("4A:00:00:00:00:01", "00:A2:D0:00:00:80");
+        devices::save_le(&dir, rpa, "PX8").unwrap();
+        let profile = CoreProfile {
+            name: "PX8 LE Audio".into(),
+            device_address: rpa.into(),
+            device_name: "PX8".into(),
+            le_audio: true,
+            ..CoreProfile::default()
+        };
+        profiles::save(&dir, &[profile]).unwrap();
+        let mut settings = CoreSettings::default();
+        settings.saved_volumes.insert(rpa.into(), 40);
+        settings.save(&dir).unwrap();
+        let state = state_in(&dir);
+
+        // What the LE Audio session did, then told the core
+        let seen = [(identity.to_string(), "PX8".to_string())];
+        assert!(devices::move_le_to_identity(&dir, rpa, identity, &seen).unwrap());
+        state.on_service_event(ServiceEvent::LeIdentityLearned(le_sets::Merge {
+            keep: identity.into(),
+            drop: rpa.into(),
+        }));
+        let s = state.snapshot().1;
+        assert_eq!(s.profiles[0].device_address, identity);
+        assert_eq!(state.service.settings().saved_volumes.get(identity), Some(&40));
+        assert!(!state.service.settings().saved_volumes.contains_key(rpa));
+        let saved: Vec<(String, bool)> =
+            s.devices.iter().filter(|d| d.saved).map(|d| (d.address.clone(), d.le_audio)).collect();
+        assert!(saved.contains(&(identity.to_string(), true)) && saved.contains(&(identity.to_string(), false)));
+        assert!(!saved.iter().any(|(a, _)| a == rpa));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Both earbuds of a pair saved as two devices: one entry, at startup
