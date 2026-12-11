@@ -6,7 +6,7 @@
 //! The rules (order, names, which controls a card shows) are in
 //! ui_model::view::adapter, tested there; this file draws them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui_kit::component::Disableable as _;
@@ -20,7 +20,9 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollAnchor, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, WindowVisibility, div, px,
 };
-use ipc::{AdapterInfo, DiagInfo, DiagInfoParams, DriverKind, FirmwareFile, Method, ProbeResult, Snapshot};
+use ipc::{
+    AdapterInfo, DiagInfo, DiagInfoParams, DriverKind, FirmwareFile, Method, ProbeResult, RepairAction, Snapshot,
+};
 use ui_model::chips::{
     AdapterFirmware, ChipLabels, ChipStatus, LoaderOutcome, TagStatus, VendorFirmware, adapter_firmware_tag,
     build_chip_options, chip_status, loader_outcome, vendor_firmware,
@@ -31,8 +33,8 @@ use ui_model::t;
 use ui_model::view::adapter::{
     AfhMode, Tone, UseButton, adapter_use_button, afh_avoided, afh_channels_bad, afh_mode, afh_shown, afh_strictness,
     assign_enabled, assign_hint, chip_card, chip_hint, chip_setting, chosen_missing, custom_firmware, detected_chip,
-    driver_firmware, driver_firmware_line, is_active_adapter, is_chosen_adapter, loader_line, parse_afh_channels,
-    set_adapter_label, show_choice, status_text, status_tone, vendor_box,
+    driver_firmware, driver_firmware_line, health_line, is_active_adapter, is_chosen_adapter, loader_line,
+    parse_afh_channels, restart_tag, set_adapter_label, show_choice, status_text, status_tone, vendor_box,
 };
 use ui_model::view::developer::feature;
 use ui_model::view::stream::hidden_by_hung;
@@ -187,6 +189,8 @@ pub struct Adapter {
     // Developer mode: WinUSB also for a chip BlueCaster cannot use yet, and the
     // chip probe (read commands only) for whoever adds its loader
     probing: bool,
+    /// Adapters (instance ID) whose repair runs
+    repairing: HashSet<String>,
     // The last probe of each adapter (instance ID): its summary and the
     // report to send stay on the card
     probed: HashMap<String, ProbeResult>,
@@ -319,6 +323,7 @@ impl Adapter {
             core,
             listing: false,
             probing: false,
+            repairing: HashSet::new(),
             probed: HashMap::new(),
             folded: HashMap::new(),
             files: Vec::new(),
@@ -371,6 +376,23 @@ impl Adapter {
 
     fn choose_adapter(adapter_id: String, cx: &mut App) {
         app::save_settings(move |s| s.adapter_id = adapter_id, cx);
+    }
+
+    /// adapter.repair for the card's health line; its button waits
+    fn repair(&mut self, instance_id: String, action: RepairAction, cx: &mut Context<Self>) {
+        if !self.repairing.insert(instance_id.clone()) {
+            return;
+        }
+        cx.notify();
+        let task = crate::ui::stream::repair_adapter(instance_id.clone(), action, cx);
+        cx.spawn(async move |this: WeakEntity<Adapter>, cx: &mut AsyncApp| {
+            task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.repairing.remove(&instance_id);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn probe(&mut self, a: &AdapterInfo, cx: &mut Context<Self>) {
@@ -691,7 +713,7 @@ impl Adapter {
                         Some(a.driver_service.clone()),
                         cx,
                     ))
-                    .when(a.restart_needed, |d| {
+                    .when(restart_tag(a), |d| {
                         d.child(tag(
                             key_id("restart-needed", id),
                             t("ui.adapter.restart_needed"),
@@ -701,6 +723,25 @@ impl Adapter {
                         ))
                     }),
             )
+            // What keeps the adapter from working, with its repair
+            .when_some(health_line(a, chip_tools), |d, line| {
+                let busy = self.repairing.contains(id);
+                let action = line.fix.map(|(action, label)| {
+                    let instance_id = a.instance_id.clone();
+                    ui::button(key_id("repair", id), label, ButtonKind::Strong)
+                        .icon(icon(IconName::Shield))
+                        .loading(busy)
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| this.repair(instance_id.clone(), action, cx)))
+                        .into_any_element()
+                });
+                d.child(ui::banner_line(
+                    BannerKind::Warn,
+                    line.text.into(),
+                    action.unwrap_or_else(|| div().into_any_element()),
+                    cx,
+                ))
+            })
             .map(|d| {
                 let target = a.clone();
                 if a.driver == DriverKind::Winusb {

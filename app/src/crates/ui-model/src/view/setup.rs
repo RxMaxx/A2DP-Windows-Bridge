@@ -175,6 +175,8 @@ mod tests {
             bt_version: None,
             windows_name: None,
             driver_firmware: None,
+            problem_code: None,
+            health: None,
         }
     }
 

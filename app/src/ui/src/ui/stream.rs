@@ -24,14 +24,15 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, point, px,
 };
 use ipc::{
-    AdapterInfo, DiagInfo, DiagInfoParams, ErrorInfo, Method, Msg, NoiseMode, Profile, StreamState, StreamStatus,
-    WindowsPairedDevice,
+    AdapterInfo, DiagInfo, DiagInfoParams, ErrorInfo, Method, Msg, NoiseMode, Profile, RepairAction, StreamState,
+    StreamStatus, WindowsPairedDevice,
 };
 use ui_model::format::{frame_ms, kbps, khz, percent_to_volume, volume_percent};
 use ui_model::i18n::{t, tm};
 use ui_model::links::{BugReport, bug_report_url};
 use ui_model::profile::AudioEntry;
 use ui_model::t;
+use ui_model::view::adapter::adapter_name;
 use ui_model::view::stream::{self as model, BatteryTone, FixAction, QualityStatus};
 
 // The decisions the screens draw with
@@ -1070,6 +1071,7 @@ pub fn fix_icon(fix: &FixAction) -> IconName {
         FixAction::FirmwarePage(_) => IconName::Open,
         FixAction::RestartAdapter => IconName::ArrowReset,
         FixAction::Retry(_) | FixAction::Repair { .. } => IconName::ArrowSync,
+        FixAction::RepairAdapter { .. } => IconName::Shield,
         FixAction::Codecs => IconName::Headphones,
         FixAction::Devices => IconName::Bluetooth,
         FixAction::Diagnostics => IconName::Pulse,
@@ -1128,7 +1130,35 @@ pub fn run_fix(fix: &FixAction, window: &mut Window, cx: &mut App) -> Task<()> {
             repair_dialog(address.clone(), *le_audio, profile.clone(), window, cx);
             Task::ready(())
         }
+        FixAction::RepairAdapter { instance_id, action } => repair_adapter(instance_id.clone(), *action, cx),
     }
+}
+
+/// adapter.repair (an administrator prompt, the driver stays or moves as
+/// the adapter's health said) -> done when it ended; "working properly"
+/// once it works, else the core's reason as a notice
+pub fn repair_adapter(instance_id: String, action: RepairAction, cx: &mut App) -> Task<()> {
+    let name = snap(cx)
+        .and_then(|s| s.adapter.adapters.iter().find(|a| a.instance_id == instance_id).map(adapter_name))
+        .unwrap_or_default();
+    let task = app::run(
+        app::request::<Vec<AdapterInfo>>(Method::AdapterRepair { instance_id: instance_id.clone(), action }, cx),
+        cx,
+    );
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let Some(list) = task.await else { return };
+        // Moved and assigned, but Windows still has to load WinUSB
+        let restart = list.iter().any(|x| x.instance_id == instance_id && x.restart_needed);
+        cx.update(|cx| {
+            if action == RepairAction::MoveDriver {
+                let key = if restart { "ui.adapter.assigned_restart" } else { "ui.adapter.assigned" };
+                let kind = if restart { NoticeKind::Error } else { NoticeKind::Info };
+                app::notify(t!(key, &name), kind, cx);
+            } else {
+                app::notify(t!("ui.adapter.repaired", &name), NoticeKind::Info, cx);
+            }
+        });
+    })
 }
 
 /// Asks, then pairs the profile's device again: its keys go

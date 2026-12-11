@@ -6,7 +6,10 @@
 
 use std::collections::BTreeMap;
 
-use ipc::{ActiveAdapter, AdapterInfo, AdapterState, AdapterStatus, DriverKind, LoaderStatus, ScriptCheck, Settings};
+use ipc::{
+    ActiveAdapter, AdapterInfo, AdapterState, AdapterStatus, DriverKind, LoaderStatus, RepairAction, ScriptCheck,
+    Settings,
+};
 
 use crate::chips::{
     AdapterFirmware, CHIP_NOT_REALTEK, ChipSetting, TagStatus, chip_target_index, is_auto_chip, vendor_firmware,
@@ -264,6 +267,42 @@ pub fn assign_hint(a: &AdapterInfo, developer: bool) -> String {
     t(if assign_enabled(a, developer) { "ui.adapter.assign_short" } else { "ui.adapter.assign_unsupported" })
 }
 
+/// The text of adapter.repair's button for `action`, as Windows names it
+pub fn repair_label_key(action: RepairAction) -> &'static str {
+    match action {
+        RepairAction::Enable => "ui.adapter.repair_enable",
+        RepairAction::Restart => "ui.adapter.repair_restart",
+        RepairAction::MoveDriver => "ui.adapter.repair_move",
+    }
+}
+
+/// What the driver box tells about an adapter that does not work
+/// (AdapterInfo::health): the message and the repair's button, if one
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthLine {
+    pub text: String,
+    /// The repair and its button's text
+    pub fix: Option<(RepairAction, String)>,
+}
+
+/// [`HealthLine`] of an adapter; None while nothing keeps it from working.
+/// Moving the driver assigns WinUSB, so it is offered only where an
+/// assignment is.
+pub fn health_line(a: &AdapterInfo, developer: bool) -> Option<HealthLine> {
+    let h = a.health.as_ref()?;
+    let fix = h
+        .fix
+        .filter(|f| *f != RepairAction::MoveDriver || assign_enabled(a, developer))
+        .map(|f| (f, t(repair_label_key(f))));
+    Some(HealthLine { text: crate::i18n::tm(Some(&h.message)), fix })
+}
+
+/// The "Replug or restart Windows" tag: Windows still has to load the new
+/// driver, and no health line says more
+pub fn restart_tag(a: &AdapterInfo) -> bool {
+    a.restart_needed && a.health.is_none()
+}
+
 /// How often the shown list is asked for anew: there is no Refresh button
 /// (issue #86) and the core has no device notification, so an adapter
 /// plugged in or out shows up by itself
@@ -504,6 +543,8 @@ mod tests {
             bt_version: None,
             windows_name: None,
             driver_firmware: None,
+            problem_code: None,
+            health: None,
         }
     }
 
@@ -824,6 +865,49 @@ mod tests {
         assert!(!script_runnable(Some(&denied), true));
         let errors = ScriptCheck { errors: vec!["line 1".into()], ..ok };
         assert!(!script_runnable(Some(&errors), true));
+    }
+
+    fn unhealthy(key: &str, args: &[&str], fix: Option<RepairAction>) -> AdapterInfo {
+        AdapterInfo {
+            health: Some(ipc::AdapterHealth {
+                issue: ipc::AdapterIssue::StartFailed,
+                message: Msg { key: key.into(), args: args.iter().map(|a| a.to_string()).collect() },
+                fix,
+            }),
+            ..realtek()
+        }
+    }
+
+    #[test]
+    fn an_adapter_that_does_not_work_says_why_with_its_repair() {
+        assert_eq!(health_line(&realtek(), false), None);
+        let line =
+            health_line(&unhealthy("error.adapter_start_failed", &["43"], Some(RepairAction::Restart)), false).unwrap();
+        assert_eq!(
+            line.text,
+            "Windows could not start the Bluetooth adapter (code 43). Restart the device to try again."
+        );
+        assert_eq!(line.fix, Some((RepairAction::Restart, "Restart device".to_string())));
+        let disabled = unhealthy("error.adapter_disabled", &[], Some(RepairAction::Enable));
+        assert_eq!(health_line(&disabled, false).unwrap().fix.map(|f| f.1).as_deref(), Some("Enable device"));
+        // A repair that did not help: the user's step, no button
+        let faulty = unhealthy("error.adapter_faulty", &["43"], None);
+        let line = health_line(&faulty, false).unwrap();
+        assert!(line.text.contains("(code 43)") && line.text.contains("another USB port"), "{}", line.text);
+        assert_eq!(line.fix, None);
+        // Moving the driver assigns WinUSB: not for an adapter BlueCaster
+        // cannot use, but in developer mode
+        let moved = AdapterInfo { vendor_note: note("firmware.vendor_unsupported"), ..mediatek() };
+        let moved = AdapterInfo {
+            health: unhealthy("error.adapter_wrong_node", &[], Some(RepairAction::MoveDriver)).health,
+            ..moved
+        };
+        assert_eq!(health_line(&moved, false).unwrap().fix, None);
+        assert_eq!(health_line(&moved, true).unwrap().fix.map(|f| f.1).as_deref(), Some("Move driver"));
+        // The restart tag only where no line says more
+        let pending = AdapterInfo { restart_needed: true, ..realtek() };
+        assert!(restart_tag(&pending));
+        assert!(!restart_tag(&AdapterInfo { restart_needed: true, ..disabled }));
     }
 
     #[test]
