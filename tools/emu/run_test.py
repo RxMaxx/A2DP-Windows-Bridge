@@ -497,7 +497,11 @@ NEGOTIATION = {
     'vivo-game-mode': ('sbc', VIVO_SINK + ['--vivo', 'off'], 'sbc', VIVO_NAME + ['--sessions', '2']),
     'vivo-game-mode-on': ('sbc', VIVO_SINK + ['--vivo', 'on'], 'sbc', VIVO_NAME),
     'vivo-drop': ('sbc', VIVO_SINK + ['--vivo', 'off', '--vivo-drop'], 'sbc', VIVO_NAME),
-    'vivo-other-vendor': ('sbc', VIVO_SINK + ['--vivo', 'off'] + OTHER_VENDOR, 'sbc', VIVO_NAME),
+    # The TWS 5 Pro's Device ID names their chip's maker (Bestechnic):
+    # vivo's own service tells them
+    'vivo-chip-device-id': ('sbc', VIVO_SINK + ['--vivo', 'off', '--device-id', '1:02B0:0000'], 'sbc', VIVO_NAME),
+    # Another maker's Device ID and no vivo service: left alone
+    'vivo-not-theirs': ('sbc', ['--codecs', 'sbc', '--log-level', 'INFO'] + OTHER_VENDOR, 'sbc', []),
     # Renamed, by the user or in the earbuds: the Device ID tells them, never
     # the name
     'oppo-renamed': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'] + OTHER_NAME, 'lhdcv5',
@@ -654,7 +658,9 @@ LOG_CHECKS = {
                        ('bluecaster.log', 'vivo: game mode is 0', 1)],
     'vivo-game-mode-on': [('sink.log', 'vivo control: 001B/0151', False), ('bluecaster.log', 'vivo: game mode is 1', 1)],
     'vivo-drop': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1), ('bluecaster.log', 'vivo: connecting again', 2)],
-    'vivo-other-vendor': [('sink.log', 'vivo control', False)],
+    'vivo-chip-device-id': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1),
+                            ('bluecaster.log', "vivo: Device ID 1:02B0:0000 (another maker's, their own service listed)", 1)],
+    'vivo-not-theirs': [('bluecaster.log', 'vivo: Device ID 1:000A:0001 (not theirs)', 1)],
     'oppo-renamed': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2),
                      ('bluecaster.log', 'OPPO: Device ID 1:079A:0001 (theirs)', 1)],
     'airpods': AIRPODS_UP + [('sink.log', 'AirPods: listening mode set to 3', 1),
