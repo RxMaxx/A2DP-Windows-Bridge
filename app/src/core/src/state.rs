@@ -311,6 +311,12 @@ fn developer(state: &CoreState) -> Result<(), ErrorInfo> {
     if state.service.settings().debug_mode { Ok(()) } else { Err(err("developer.off", "ipc.error.developer_only")) }
 }
 
+/// Not while the core runs as a service (the server refuses such requests
+/// already: ipc::access)
+fn not_in_service_mode() -> Result<(), ErrorInfo> {
+    if paths::service_mode() { Err(err(ipc::access::NOT_IN_SERVICE, "error.not_in_service")) } else { Ok(()) }
+}
+
 /// A result as JSON (plain data: it cannot fail)
 fn json<T: serde::Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
@@ -4954,6 +4960,30 @@ impl CoreState {
         (self.quit)();
     }
 
+    /// Settings > Restore and Reset all: the core stops as for Exit (the
+    /// stream ends, the adapter is released), `change` is applied to the
+    /// folder, and the core starts again (resident.rs). No Bye: the
+    /// window stays and reconnects.
+    /// Start with Windows as restored or reset settings have it, written
+    /// only when that differs from now (as settings.set does)
+    fn autostart_as(&self, enabled: bool, minimized: bool) {
+        let base = self.service.settings();
+        let mut after = base.clone();
+        after.start_with_windows = enabled;
+        after.start_minimized = minimized;
+        if autostart_changed(&base, &after)
+            && let Err(e) = apply_autostart(enabled, minimized)
+        {
+            tracing::warn!("start with Windows after the settings changed: {e}");
+        }
+    }
+
+    pub fn restart_with(&self, change: crate::settings_backup::Change) {
+        crate::settings_backup::schedule(change);
+        self.default_input.release_now();
+        (self.quit)();
+    }
+
     /// Settings > Shortcut keys: registers the stream restart key saved, or
     /// none (crate::resync_hotkey). A service core has no desktop for it.
     pub fn apply_resync_hotkey(&self) {
@@ -6612,6 +6642,38 @@ impl CoreState {
             Method::AppHiddenToTray => {
                 self.hidden_to_tray();
                 Ok(Value::Null)
+            }
+            Method::SettingsBackup { path, pairings } => {
+                not_in_service_mode()?;
+                blocking(Box::new(move |me| {
+                    crate::settings_backup::create(&me.config_dir(), Path::new(&path), pairings).map(|b| json(&b))
+                }))
+                .await
+            }
+            Method::SettingsInspectBackup { path } => {
+                not_in_service_mode()?;
+                blocking(Box::new(move |_| crate::settings_backup::inspect(Path::new(&path)).map(|r| json(&r.info))))
+                    .await
+            }
+            Method::SettingsRestore { path } => {
+                not_in_service_mode()?;
+                blocking(Box::new(move |me| {
+                    let r = crate::settings_backup::inspect(Path::new(&path))?;
+                    me.autostart_as(r.start_with_windows, r.start_minimized);
+                    me.restart_with(crate::settings_backup::Change::Restore(Box::new(r)));
+                    Ok(Value::Null)
+                }))
+                .await
+            }
+            Method::SettingsReset => {
+                not_in_service_mode()?;
+                blocking(Box::new(|me| {
+                    let defaults = CoreSettings::default();
+                    me.autostart_as(defaults.start_with_windows, defaults.start_minimized);
+                    me.restart_with(crate::settings_backup::Change::Reset);
+                    Ok(Value::Null)
+                }))
+                .await
             }
             Method::AppQuit => {
                 self.quit();

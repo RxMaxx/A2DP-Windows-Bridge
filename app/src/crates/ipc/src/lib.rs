@@ -189,6 +189,7 @@ mod tests {
         DiagInfoParams::export_all(&cfg).unwrap();
         SettingsApplied::export_all(&cfg).unwrap();
         DiagBundle::export_all(&cfg).unwrap();
+        BackupInfo::export_all(&cfg).unwrap();
         DiagBundleParams::export_all(&cfg).unwrap();
         ProbeResult::export_all(&cfg).unwrap();
         ScriptCheck::export_all(&cfg).unwrap();
