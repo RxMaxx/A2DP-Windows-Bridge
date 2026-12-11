@@ -1130,19 +1130,27 @@ pub fn run_fix(fix: &FixAction, window: &mut Window, cx: &mut App) -> Task<()> {
             repair_dialog(address.clone(), *le_audio, profile.clone(), window, cx);
             Task::ready(())
         }
-        FixAction::RepairAdapter { instance_id, action } => repair_adapter(instance_id.clone(), *action, cx),
+        FixAction::RepairAdapter { instance_id, action } => {
+            repair_adapter(instance_id.clone(), *action, Vec::new(), cx)
+        }
     }
 }
 
 /// adapter.repair (an administrator prompt, the driver stays or moves as
 /// the adapter's health said) -> done when it ended; "working properly"
-/// once it works, else the core's reason as a notice
-pub fn repair_adapter(instance_id: String, action: RepairAction, cx: &mut App) -> Task<()> {
+/// once it works, else the core's reason as a notice. `packages`: the
+/// generated driver packages the user confirmed for removal with it
+/// ([`confirm_packages`])
+pub fn repair_adapter(instance_id: String, action: RepairAction, packages: Vec<String>, cx: &mut App) -> Task<()> {
     let name = snap(cx)
         .and_then(|s| s.adapter.adapters.iter().find(|a| a.instance_id == instance_id).map(adapter_name))
         .unwrap_or_default();
+    let remove_packages = (!packages.is_empty()).then_some(packages);
     let task = app::run(
-        app::request::<Vec<AdapterInfo>>(Method::AdapterRepair { instance_id: instance_id.clone(), action }, cx),
+        app::request::<Vec<AdapterInfo>>(
+            Method::AdapterRepair { instance_id: instance_id.clone(), action, remove_packages },
+            cx,
+        ),
         cx,
     );
     cx.spawn(async move |cx: &mut AsyncApp| {
@@ -1154,11 +1162,61 @@ pub fn repair_adapter(instance_id: String, action: RepairAction, cx: &mut App) -
                 let key = if restart { "ui.adapter.assigned_restart" } else { "ui.adapter.assigned" };
                 let kind = if restart { NoticeKind::Error } else { NoticeKind::Info };
                 app::notify(t!(key, &name), kind, cx);
+            } else if action == RepairAction::RemovePackages {
+                app::notify(t!("ui.adapter.restored", &name), NoticeKind::Info, cx);
             } else {
                 app::notify(t!("ui.adapter.repaired", &name), NoticeKind::Info, cx);
             }
         });
     })
+}
+
+/// The driver packages another tool generated, one per line, under the
+/// note that they go: what the dialogs that remove them show
+fn packages_note(a: &AdapterInfo, packages: &[String], also: bool, cx: &App) -> Div {
+    let p = *cx.palette();
+    div()
+        .flex()
+        .flex_col()
+        .gap(theme::S1)
+        .child(div().child(t(if also { "ui.adapter.packages_remove_also" } else { "ui.adapter.packages_remove" })))
+        .children(
+            packages
+                .iter()
+                .map(|n| div().pl(theme::S3).text_color(p.text_2).child(ui_model::view::adapter::package_line(a, n))),
+        )
+}
+
+/// Asks before a repair that removes driver packages another tool
+/// generated (`packages`, named in the dialog), then runs it; `on_go` gets
+/// the confirmed names. `title`: the repair's button text.
+pub fn confirm_packages(
+    a: AdapterInfo,
+    title: String,
+    packages: Vec<String>,
+    also: bool,
+    on_go: impl Fn(Vec<String>, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let shown = packages.clone();
+    dialog::ask(
+        Question::new(title.clone()).confirm(title).confirm_icon(IconName::Shield).danger(),
+        move |_, cx| {
+            let p = *cx.palette();
+            div()
+                .flex()
+                .flex_col()
+                .gap(theme::S3)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(a.display_name.clone()))
+                .child(packages_note(&a, &shown, also, cx))
+                .child(div().text_color(p.text_2).child(t("ui.adapter.uac_note")))
+                .into_any_element()
+        },
+        move |_, cx| on_go(packages.clone(), cx),
+        window,
+        cx,
+    );
 }
 
 /// Asks, then pairs the profile's device again: its keys go
@@ -1420,6 +1478,15 @@ pub fn winusb_dialog(
                         })))
                     }
                 })
+                // Another tool's driver packages go with the restore, named
+                // here; one another adapter uses keeps it on WinUSB
+                .when(mode == WinusbMode::Restore, |d| {
+                    let packages = ui_model::view::adapter::packages_for(&adapter, None);
+                    d.when(!packages.is_empty(), |d| d.child(packages_note(&adapter, &packages, true, cx)))
+                        .when_some(ui_model::view::adapter::restore_blocked(&adapter), |d, m| {
+                            d.child(ui::banner_line(BannerKind::Warn, m.into(), div().into_any_element(), cx))
+                        })
+                })
                 .child(div().text_color(p.text_2).child(t("ui.adapter.uac_note")))
                 .into_any_element()
         }
@@ -1440,8 +1507,12 @@ fn winusb_go(a: AdapterInfo, mode: WinusbMode, on_close: OnWinusbClose, cx: &mut
     let id = a.instance_id.clone();
     let assign = (mode == WinusbMode::Assign)
         .then(|| app::request::<Vec<AdapterInfo>>(Method::AdapterAssignWinusb { instance_id: id.clone() }, cx));
-    let restore = (mode == WinusbMode::Restore)
-        .then(|| app::request::<serde_json::Value>(Method::AdapterRestoreDriver { instance_id: id.clone() }, cx));
+    // The packages the dialog named go with the restore
+    let packages = ui_model::view::adapter::packages_for(&a, None);
+    let remove_packages = (!packages.is_empty()).then_some(packages);
+    let restore = (mode == WinusbMode::Restore).then(|| {
+        app::request::<serde_json::Value>(Method::AdapterRestoreDriver { instance_id: id.clone(), remove_packages }, cx)
+    });
     cx.spawn(async move |cx: &mut AsyncApp| {
         let done = match (assign, restore) {
             (Some(task), _) => match task.await {

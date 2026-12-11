@@ -520,6 +520,16 @@ fn an_adapters_state_leads_to_its_repair() {
         }),
     );
     assert_eq!(fix_for(&snap, None, "error.adapter_faulty"), FixAction::Adapter);
+    // Driver packages to remove are named on the adapter's card first
+    snap.adapter.adapters[1] = adapter_info(
+        "B",
+        "winusb",
+        serde_json::json!({
+            "issue": "generated_package", "message": { "key": "error.adapter_generated_package", "args": [] },
+            "fix": "remove_packages"
+        }),
+    );
+    assert_eq!(fix_for(&snap, None, "error.adapter_generated_package"), FixAction::Adapter);
     // Not on WinUSB: the assignment, as for the stack's general error
     snap.adapter.adapters[0] = adapter_info("A", "bluetooth", serde_json::Value::Null);
     assert!(

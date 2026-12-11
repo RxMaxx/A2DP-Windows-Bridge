@@ -273,6 +273,72 @@ pub fn repair_label_key(action: RepairAction) -> &'static str {
         RepairAction::Enable => "ui.adapter.repair_enable",
         RepairAction::Restart => "ui.adapter.repair_restart",
         RepairAction::MoveDriver => "ui.adapter.repair_move",
+        RepairAction::RemovePackages => "ui.adapter.repair_remove_packages",
+    }
+}
+
+/// The button that removes `n` driver packages
+pub fn remove_packages_label(n: usize) -> String {
+    t(if n == 1 { "ui.adapter.repair_remove_package" } else { "ui.adapter.repair_remove_packages" })
+}
+
+/// The driver packages another tool generated for the adapter that an
+/// action removes once the user confirms them (named in its dialog):
+/// remove_packages and a restore take every one no other device uses, a
+/// move those of the adapter's functions. Empty: the action asks nothing.
+pub fn packages_for(a: &AdapterInfo, action: Option<RepairAction>) -> Vec<String> {
+    let Some(p) = a.driver_packages.as_ref() else { return Vec::new() };
+    p.generated
+        .iter()
+        .filter(|g| !g.in_use_elsewhere)
+        .filter(|g| match action {
+            Some(RepairAction::MoveDriver) => g.interface.is_some(),
+            Some(RepairAction::RemovePackages) | None => true,
+            Some(_) => false,
+        })
+        .map(|g| g.published.clone())
+        .collect()
+}
+
+/// One package in the dialog that removes it: what pnputil and Device
+/// Manager show ("oem14.inf"), then the name it came with and its maker
+pub fn package_line(a: &AdapterInfo, name: &str) -> String {
+    let g = a.driver_packages.as_ref().and_then(|p| p.generated.iter().find(|g| g.published == name));
+    match g {
+        Some(g) => format!("{} ({}, {})", g.published, g.original, g.provider),
+        None => name.to_string(),
+    }
+}
+
+/// Why "Restore original driver" will leave the adapter on WinUSB although
+/// nothing in the dialog removes the cause: a generated package another
+/// present adapter uses (the message to show), None otherwise
+pub fn restore_blocked(a: &AdapterInfo) -> Option<String> {
+    let p = a.driver_packages.as_ref()?;
+    if p.restore_outlook != Some(ipc::RestoreOutlook::Generated) || !packages_for(a, None).is_empty() {
+        return None;
+    }
+    let used = p.generated.iter().find(|g| g.in_use_elsewhere)?;
+    Some(t!("error.driver_package_in_use", &used.published))
+}
+
+/// The driver tag's tooltip: the service, and the filter drivers that are
+/// not Windows' own (a vendor's with its vendor)
+pub fn driver_tooltip(a: &AdapterInfo) -> String {
+    let filters: Vec<String> = a
+        .driver_packages
+        .iter()
+        .flat_map(|p| &p.filters)
+        .filter(|f| f.kind != ipc::FilterKind::Windows)
+        .map(|f| match &f.vendor {
+            Some(v) => format!("{} ({v})", f.service),
+            None => f.service.clone(),
+        })
+        .collect();
+    if filters.is_empty() {
+        a.driver_service.clone()
+    } else {
+        format!("{}\n{}", a.driver_service, t!("ui.adapter.driver_filters", &filters.join(", ")))
     }
 }
 
@@ -290,10 +356,16 @@ pub struct HealthLine {
 /// assignment is.
 pub fn health_line(a: &AdapterInfo, developer: bool) -> Option<HealthLine> {
     let h = a.health.as_ref()?;
+    let removable = packages_for(a, Some(RepairAction::RemovePackages)).len();
     let fix = h
         .fix
         .filter(|f| *f != RepairAction::MoveDriver || assign_enabled(a, developer))
-        .map(|f| (f, t(repair_label_key(f))));
+        // Nothing left that may be removed: the message alone
+        .filter(|f| *f != RepairAction::RemovePackages || removable > 0)
+        .map(|f| match f {
+            RepairAction::RemovePackages => (f, remove_packages_label(removable)),
+            _ => (f, t(repair_label_key(f))),
+        });
     Some(HealthLine { text: crate::i18n::tm(Some(&h.message)), fix })
 }
 
@@ -545,6 +617,7 @@ mod tests {
             driver_firmware: None,
             problem_code: None,
             health: None,
+            driver_packages: None,
         }
     }
 
@@ -926,5 +999,90 @@ mod tests {
         assert!(line.ends_with("26.40.3.69"), "{line}");
         assert_eq!(driver_firmware_line(&fw(&["a.dfu", "b.bin"], None)).as_deref(), Some("a.dfu, b.bin"));
         assert_eq!(driver_firmware_line(&fw(&[], Some("1.0"))), None);
+    }
+
+    fn generated(name: &str, interface: Option<u8>, elsewhere: bool) -> ipc::GeneratedPackage {
+        ipc::GeneratedPackage {
+            published: name.into(),
+            original: "tp-link_ub500_adapter.inf".into(),
+            provider: "libwdi".into(),
+            service: "WinUSB".into(),
+            interface,
+            bound: false,
+            in_use_elsewhere: elsewhere,
+        }
+    }
+
+    fn with_packages(generated: Vec<ipc::GeneratedPackage>, outlook: Option<ipc::RestoreOutlook>) -> AdapterInfo {
+        AdapterInfo {
+            driver_packages: Some(ipc::AdapterDriverPackages {
+                generated,
+                restore_outlook: outlook,
+                ..Default::default()
+            }),
+            ..realtek()
+        }
+    }
+
+    #[test]
+    fn generated_packages_are_named_before_they_go() {
+        let a = with_packages(
+            vec![
+                generated("oem14.inf", None, false),
+                generated("oem20.inf", Some(0), false),
+                generated("oem97.inf", None, true),
+            ],
+            Some(ipc::RestoreOutlook::Generated),
+        );
+        // A restore and the removal: all but the one another adapter uses
+        assert_eq!(packages_for(&a, None), ["oem14.inf", "oem20.inf"]);
+        assert_eq!(packages_for(&a, Some(RepairAction::RemovePackages)), ["oem14.inf", "oem20.inf"]);
+        // A move: the function's
+        assert_eq!(packages_for(&a, Some(RepairAction::MoveDriver)), ["oem20.inf"]);
+        assert!(packages_for(&a, Some(RepairAction::Restart)).is_empty());
+        assert!(packages_for(&realtek(), None).is_empty());
+        assert_eq!(package_line(&a, "oem14.inf"), "oem14.inf (tp-link_ub500_adapter.inf, libwdi)");
+        assert_eq!(restore_blocked(&a), None);
+        // Only one another adapter uses: the restore cannot help
+        let blocked = with_packages(vec![generated("oem97.inf", None, true)], Some(ipc::RestoreOutlook::Generated));
+        assert!(restore_blocked(&blocked).is_some_and(|m| m.contains("oem97.inf")));
+        assert_eq!(restore_blocked(&with_packages(vec![], Some(ipc::RestoreOutlook::Windows))), None);
+        // The health line's button counts them
+        let left = |packages| AdapterInfo {
+            health: unhealthy("error.adapter_generated_package", &[], Some(RepairAction::RemovePackages)).health,
+            ..with_packages(packages, Some(ipc::RestoreOutlook::Generated))
+        };
+        let one = health_line(&left(vec![generated("oem14.inf", None, false)]), false).unwrap();
+        assert_eq!(one.fix, Some((RepairAction::RemovePackages, "Remove driver package".to_string())));
+        let two =
+            health_line(&left(vec![generated("oem14.inf", None, false), generated("oem20.inf", None, false)]), false);
+        assert_eq!(two.unwrap().fix.map(|f| f.1).as_deref(), Some("Remove driver packages"));
+        // None left that may go: the message alone
+        assert_eq!(health_line(&left(vec![generated("oem97.inf", None, true)]), false).unwrap().fix, None);
+    }
+
+    #[test]
+    fn the_driver_tag_names_filters_that_are_not_windows() {
+        assert_eq!(driver_tooltip(&realtek()), realtek().driver_service);
+        let filter = |service: &str, kind, vendor: Option<&str>| ipc::FilterDriver {
+            service: service.into(),
+            kind,
+            vendor: vendor.map(str::to_owned),
+            class_wide: false,
+            upper: false,
+        };
+        let a = AdapterInfo {
+            driver_service: "BTHUSB".into(),
+            driver_packages: Some(ipc::AdapterDriverPackages {
+                filters: vec![
+                    filter("brbtusb", ipc::FilterKind::Vendor, Some("Barrot")),
+                    filter("WUDFRd", ipc::FilterKind::Windows, None),
+                    filter("XFlt", ipc::FilterKind::ThirdParty, None),
+                ],
+                ..Default::default()
+            }),
+            ..realtek()
+        };
+        assert_eq!(driver_tooltip(&a), "BTHUSB\nFilter drivers: brbtusb (Barrot), XFlt");
     }
 }

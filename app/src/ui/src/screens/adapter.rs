@@ -33,8 +33,9 @@ use ui_model::t;
 use ui_model::view::adapter::{
     AfhMode, Tone, UseButton, adapter_use_button, afh_avoided, afh_channels_bad, afh_mode, afh_shown, afh_strictness,
     assign_enabled, assign_hint, chip_card, chip_hint, chip_setting, chosen_missing, custom_firmware, detected_chip,
-    driver_firmware, driver_firmware_line, health_line, is_active_adapter, is_chosen_adapter, loader_line,
-    parse_afh_channels, restart_tag, set_adapter_label, show_choice, status_text, status_tone, vendor_box,
+    driver_firmware, driver_firmware_line, driver_tooltip, health_line, is_active_adapter, is_chosen_adapter,
+    loader_line, packages_for, parse_afh_channels, restart_tag, set_adapter_label, show_choice, status_text,
+    status_tone, vendor_box,
 };
 use ui_model::view::developer::feature;
 use ui_model::view::stream::hidden_by_hung;
@@ -49,7 +50,7 @@ use crate::core::{Core, CoreEvent, WantKind};
 use crate::host;
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::stream::{
-    WinusbMode, adapter_hung, error_panel, firmware_download, firmware_folder_button, winusb_dialog,
+    WinusbMode, adapter_hung, confirm_packages, error_panel, firmware_download, firmware_folder_button, winusb_dialog,
 };
 use crate::ui::{self, BannerKind, ButtonKind, Choice, IconName, dialog, icon};
 
@@ -378,13 +379,14 @@ impl Adapter {
         app::save_settings(move |s| s.adapter_id = adapter_id, cx);
     }
 
-    /// adapter.repair for the card's health line; its button waits
-    fn repair(&mut self, instance_id: String, action: RepairAction, cx: &mut Context<Self>) {
+    /// adapter.repair for the card's health line; its button waits.
+    /// `packages`: the generated driver packages the user confirmed.
+    fn repair(&mut self, instance_id: String, action: RepairAction, packages: Vec<String>, cx: &mut Context<Self>) {
         if !self.repairing.insert(instance_id.clone()) {
             return;
         }
         cx.notify();
-        let task = crate::ui::stream::repair_adapter(instance_id.clone(), action, cx);
+        let task = crate::ui::stream::repair_adapter(instance_id.clone(), action, packages, cx);
         cx.spawn(async move |this: WeakEntity<Adapter>, cx: &mut AsyncApp| {
             task.await;
             let _ = this.update(cx, |this, cx| {
@@ -615,13 +617,7 @@ impl Adapter {
                     cx,
                 ))
             })
-            .child(tag(
-                key_id("sum-driver", id),
-                drv.text.clone(),
-                Some(drv.status),
-                Some(a.driver_service.clone()),
-                cx,
-            ))
+            .child(tag(key_id("sum-driver", id), drv.text.clone(), Some(drv.status), Some(driver_tooltip(a)), cx))
             .when(firmware_needed, |d| {
                 d.child(tag(key_id("sum-firmware", id), fw_text.clone(), Some(fw.status), None, cx))
             });
@@ -707,13 +703,7 @@ impl Adapter {
         let driver_box = adapter_box(cx)
             .child(
                 box_heading(t("ui.adapter.driver"))
-                    .child(tag(
-                        key_id("driver", id),
-                        drv.text.clone(),
-                        Some(drv.status),
-                        Some(a.driver_service.clone()),
-                        cx,
-                    ))
+                    .child(tag(key_id("driver", id), drv.text.clone(), Some(drv.status), Some(driver_tooltip(a)), cx))
                     .when(restart_tag(a), |d| {
                         d.child(tag(
                             key_id("restart-needed", id),
@@ -728,12 +718,35 @@ impl Adapter {
             .when_some(health_line(a, chip_tools), |d, line| {
                 let busy = self.repairing.contains(id);
                 let action = line.fix.map(|(action, label)| {
-                    let instance_id = a.instance_id.clone();
+                    let target = a.clone();
+                    let title = label.clone();
                     ui::button(key_id("repair", id), label, ButtonKind::Strong)
                         .icon(icon(IconName::Shield))
                         .loading(busy)
                         .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| this.repair(instance_id.clone(), action, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            // Driver packages it removes are named first
+                            let packages = packages_for(&target, Some(action));
+                            let id = target.instance_id.clone();
+                            if packages.is_empty() {
+                                this.repair(id, action, Vec::new(), cx);
+                                return;
+                            }
+                            let weak = cx.entity().downgrade();
+                            let also = action != RepairAction::RemovePackages;
+                            confirm_packages(
+                                target.clone(),
+                                title.clone(),
+                                packages,
+                                also,
+                                move |packages, cx| {
+                                    let id = id.clone();
+                                    let _ = weak.update(cx, |this, cx| this.repair(id, action, packages, cx));
+                                },
+                                window,
+                                cx,
+                            );
+                        }))
                         .into_any_element()
                 });
                 d.child(ui::banner_line(

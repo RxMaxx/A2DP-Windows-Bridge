@@ -760,7 +760,9 @@ fn adapter_fix(snap: &Snapshot, key: &str) -> Option<FixAction> {
     // The adapter whose state this is, with its repair
     let by_health = adapters.iter().find_map(|a| {
         let h = a.health.as_ref().filter(|h| h.message.key == key)?;
-        Some(h.fix.map(|f| repair(a, f)).unwrap_or(FixAction::Adapter))
+        // Removing driver packages names them first: on the adapter's card
+        let fix = h.fix.filter(|f| *f != RepairAction::RemovePackages);
+        Some(fix.map(|f| repair(a, f)).unwrap_or(FixAction::Adapter))
     });
     if let Some(fix) = by_health {
         return Some(fix);
