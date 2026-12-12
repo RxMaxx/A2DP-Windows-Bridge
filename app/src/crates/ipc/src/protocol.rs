@@ -2426,6 +2426,22 @@ pub struct DiagBundle {
     pub files: u32,
 }
 
+/// A backup of the settings (settings.backup, settings.inspect_backup)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+
+pub struct BackupInfo {
+    /// The version of BlueCaster that made it
+    pub app_version: String,
+    /// When it was made: local time, "YYYY-MM-DD HH:MM"
+    pub created: String,
+    /// Files in it (settings, devices, firmware, pairings)
+    pub files: u32,
+    /// Firmware files among them
+    pub firmware: u32,
+    /// Whether the pairings are in it
+    pub pairings: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
 
 pub struct DiagBundleParams {
@@ -3484,6 +3500,29 @@ pub enum Method {
     /// -> SettingsApplied (the settings come back as an event too)
     #[serde(rename = "settings.set")]
     SettingsSet { settings: Box<Settings> },
+    /// Writes a backup to `path` (a .zip the user chose): the settings,
+    /// profiles, saved devices and firmware files, and with `pairings` the
+    /// pairing keys (still encrypted for this Windows user) -> BackupInfo.
+    /// Error settings.backup_failed.
+    #[serde(rename = "settings.backup")]
+    SettingsBackup { path: String, pairings: bool },
+    /// Reads and checks the backup at `path` without changing anything ->
+    /// BackupInfo. Errors settings.backup_invalid (not a backup, or
+    /// damaged), settings.backup_newer (made by a newer version).
+    #[serde(rename = "settings.inspect_backup")]
+    SettingsInspectBackup { path: String },
+    /// Restores the backup at `path`: checked as settings.inspect_backup,
+    /// then the core stops (streaming stops), writes the files and starts
+    /// again; the window reconnects -> null. Pairings that are not in the
+    /// backup stay as they are.
+    #[serde(rename = "settings.restore")]
+    SettingsRestore { path: String },
+    /// Returns BlueCaster to its defaults: the settings, profiles, saved
+    /// devices and pairings are removed (firmware files, adapter driver
+    /// records and logs stay), then the core starts again as
+    /// settings.restore does -> null
+    #[serde(rename = "settings.reset")]
+    SettingsReset,
     /// -> AdapterInfo[] (also as an event)
     #[serde(rename = "adapter.list")]
     AdapterList,
