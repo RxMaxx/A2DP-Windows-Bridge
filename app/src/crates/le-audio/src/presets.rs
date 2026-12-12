@@ -142,7 +142,15 @@ pub fn game_mic_presets(octets: u16) -> [StreamPreset; 2] {
     [(6250u16, 50u16, 12u16), (5000, 40, 9)].map(|(us, default, latency)| StreamPreset {
         presentation_delay_us: 10000,
         vendor: Some(GAME_CODEC_TWS),
-        ..make(&game_mic_name(us), 16000, us, if octets == 0 { default } else { octets }, 2, latency, TARGET_LATENCY_LOW)
+        ..make(
+            &game_mic_name(us),
+            16000,
+            us,
+            if octets == 0 { default } else { octets },
+            2,
+            latency,
+            TARGET_LATENCY_LOW,
+        )
     })
 }
 

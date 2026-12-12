@@ -663,11 +663,8 @@ impl Measure {
         let mic = an.mic.as_ref().map(|s| side_view(t("ui.dev.measure_mic_side"), s, &self.sonogram_mic, a, true, &p));
         let mic_row = mic.map(|m| side_by_side(m, Some(self.mic_stats_view(&an, &p, cx))));
         let keep_column = || (mic_row.is_some()).then(|| div());
-        let xy_in = if a.xy {
-            Some(xy_view(t("ui.dev.measure_xy_input"), an.input.as_ref(), &p))
-        } else {
-            keep_column()
-        };
+        let xy_in =
+            if a.xy { Some(xy_view(t("ui.dev.measure_xy_input"), an.input.as_ref(), &p)) } else { keep_column() };
         let xy_out = if a.xy && output.is_some() {
             Some(xy_view(t("ui.dev.measure_xy_output"), an.output.as_ref(), &p))
         } else {
@@ -788,7 +785,8 @@ impl Measure {
             || "—".to_owned(),
             |v| {
                 let name = ui_model::view::stream::voice_codec_name(&v.codec);
-                let frame = if v.frame_us > 0 { format!(" · {} ms", v.frame_us as f32 / 1000.0) } else { String::new() };
+                let frame =
+                    if v.frame_us > 0 { format!(" · {} ms", v.frame_us as f32 / 1000.0) } else { String::new() };
                 format!("{name} · {}{frame}", ui_model::codecdetails::khz(v.rate))
             },
         );
@@ -926,10 +924,11 @@ impl Measure {
         let this = cx.weak_entity();
         let on = tools.monitor;
         let level_choices = MONITOR_STEPS.iter().map(|&db| Choice::new(db, format!("{db:+} dB"))).collect();
-        let level_select = ui::select("measure-mic-monitor-level", &level, level_choices, busy, move |db: &i8, _, cx| {
-            let db = *db;
-            let _ = this.update(cx, |this, cx| this.set_mic_monitor(on, db, cx));
-        });
+        let level_select =
+            ui::select("measure-mic-monitor-level", &level, level_choices, busy, move |db: &i8, _, cx| {
+                let db = *db;
+                let _ = this.update(cx, |this, cx| this.set_mic_monitor(on, db, cx));
+            });
         let monitor_row = div()
             .flex()
             .flex_col()
@@ -949,10 +948,9 @@ impl Measure {
                 .disabled(busy || !open)
                 .on_click(cx.listener(|this, _, _, cx| this.mic_record(true, cx)))
         };
-        let recorded = tools
-            .recording
-            .as_ref()
-            .map(|name| div().child(t!("ui.dev.measure_mic_recorded", name.clone(), format!("{:.1}", tools.recorded_s))));
+        let recorded = tools.recording.as_ref().map(|name| {
+            div().child(t!("ui.dev.measure_mic_recorded", name.clone(), format!("{:.1}", tools.recorded_s)))
+        });
         let record_row = div()
             .flex()
             .flex_col()

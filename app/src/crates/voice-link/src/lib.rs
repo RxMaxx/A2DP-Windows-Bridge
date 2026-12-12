@@ -33,7 +33,7 @@ mod tap;
 mod uplink;
 mod wav;
 
-pub use codec::{set_decoded_tap, DecoderStats, EncoderStats, FirstSound, VoiceCodec, VoiceDecoder, VoiceEncoder};
+pub use codec::{DecoderStats, EncoderStats, FirstSound, VoiceCodec, VoiceDecoder, VoiceEncoder, set_decoded_tap};
 pub use process::{MicDsp, MicSettings};
 pub use render::{
     PcmConsumer, PcmProducer, RenderError, RenderStats, Renderer, StereoFrame, StereoProducer, StereoRenderer,

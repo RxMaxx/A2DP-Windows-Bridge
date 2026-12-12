@@ -894,7 +894,8 @@ fn codecs_the_user_hid_stay_on_codecs_tagged_with_only_supported_ones_shown() {
 fn le_audio_cards_the_user_hid_stay_tagged() {
     let off = vec!["lc3_ll".to_owned()];
     let mut settings = snapshot().settings;
-    let shown = |s: &ipc::Settings, chosen| le_cards(s, &off, chosen).iter().map(|(c, h)| (c.id, *h)).collect::<Vec<_>>();
+    let shown =
+        |s: &ipc::Settings, chosen| le_cards(s, &off, chosen).iter().map(|(c, h)| (c.id, *h)).collect::<Vec<_>>();
     assert_eq!(shown(&settings, "lc3"), [("lc3", false), ("lc3_ll", true)]);
     // Game Mode's card: with its Developer switch on, or chosen
     assert_eq!(shown(&settings, "game").len(), 3);

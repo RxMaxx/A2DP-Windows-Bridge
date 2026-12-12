@@ -431,7 +431,9 @@ fn mic_tools() -> ipc::MeasureMic {
     let running = m::recording();
     let (recording, recorded_s) = match &running {
         Some((path, secs)) => (path.file_name().map(|n| n.to_string_lossy().into_owned()), *secs as f32),
-        None => MIC_RECORDING.lock().unwrap_or_else(|e| e.into_inner()).clone().map_or((None, 0.0), |(n, s)| (Some(n), s)),
+        None => {
+            MIC_RECORDING.lock().unwrap_or_else(|e| e.into_inner()).clone().map_or((None, 0.0), |(n, s)| (Some(n), s))
+        }
     };
     ipc::MeasureMic {
         monitor: m::monitor_on(),
