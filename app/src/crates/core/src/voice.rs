@@ -675,6 +675,8 @@ impl VoiceLink {
         self.wire_processing(&mut out, rate);
         out.set_tap(self.tap.clone(), rate);
         let uplink = self.start_uplink(rate, source);
+        // Developer > Measurements sees (and pre-gains) the microphone
+        voice_link::set_decoded_tap(pipeline::mic_monitor::tap);
         *self.rx.lock().unwrap_or_else(|e| e.into_inner()) = Some(RxParts { decoder: VoiceDecoder::new(codec), out });
         *self.tx.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(TxParts { encoder: VoiceEncoder::new(codec), uplink });
@@ -719,6 +721,9 @@ impl VoiceLink {
         let mut eq = pipeline::eq::EqProcessor::new(crate::media_eq::handle(), rate, 1);
         let mut buf = vec![0f32; (rate as usize / 50).max(1)];
         consumer.set_process(Box::new(move |samples: &mut [i16]| {
+            // Developer > Measurements: the headset microphone back into
+            // the headphones (its monitor)
+            pipeline::mic_monitor::mix_mono(rate, samples);
             if !eq.active() {
                 return;
             }

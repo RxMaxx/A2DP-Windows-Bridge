@@ -410,11 +410,16 @@ pub const VOICE_CARDS: [FixedCard; 3] = [
     fixed("cvsd", "codec.cvsd", (1, 4, 5), Some(8000), Some(64)),
 ];
 
-/// LE Audio's: LC3 as the device offers it best (the default), or its low
-/// latency configuration (the profile's le_low_latency). A preset chosen
-/// by hand is a developer override in their settings.
-pub const LE_CARDS: [FixedCard; 2] =
-    [fixed("lc3", "codec.lc3", (4, 3, 4), None, None), fixed("lc3_ll", "codec.lc3_ll", (3, 5, 3), None, None)];
+/// LE Audio's: LC3 as the device offers it best (the default), its low
+/// latency configuration (the profile's le_low_latency), or Game Mode (the
+/// vendor game codec, experimental: le_game; offered as
+/// le_presets::card_offered says). A preset chosen by hand is a developer
+/// override in their settings.
+pub const LE_CARDS: [FixedCard; 3] = [
+    fixed("lc3", "codec.lc3", (4, 3, 4), None, None),
+    fixed("lc3_ll", "codec.lc3_ll", (3, 5, 3), None, None),
+    fixed("game", "codec.le_game", (4, 5, 3), Some(48000), None),
+];
 
 /// A hearing aid's (ASHA, a proof of concept): G.722 at 16 kHz, 64 kbit/s
 /// for each one, nothing to choose
@@ -426,10 +431,15 @@ pub fn hidden_by_user(off: &[String], id: &str) -> bool {
     off.iter().any(|c| c == id)
 }
 
-/// LE Audio's cards, each with whether the user hid it (tagged here, left
-/// out on Home)
-pub fn le_cards(off: &[String]) -> Vec<(FixedCard, bool)> {
-    LE_CARDS.iter().map(|c| (*c, hidden_by_user(off, c.id))).collect()
+/// LE Audio's cards offered (le_presets::card_offered: Game Mode's only
+/// with its Developer switch on, or chosen), each with whether the user
+/// hid it (tagged here, left out on Home)
+pub fn le_cards(settings: &ipc::Settings, off: &[String], chosen: &str) -> Vec<(FixedCard, bool)> {
+    LE_CARDS
+        .iter()
+        .filter(|c| crate::le_presets::card_offered(settings, c.id, chosen))
+        .map(|c| (*c, hidden_by_user(off, c.id)))
+        .collect()
 }
 
 /// A device saved on both sides, its cards in one list: the LE Audio side

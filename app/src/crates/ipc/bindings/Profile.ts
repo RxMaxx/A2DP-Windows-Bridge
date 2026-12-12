@@ -86,6 +86,18 @@ hearing_aid_volume: number,
  */
 le_low_latency: boolean, 
 /**
+ * LE Audio: Game Mode (the vendor game codec, experimental) instead of
+ * LC3 (its card, offered while Developer > Game Mode is on); wins over
+ * le_low_latency and le_preset
+ */
+le_game: boolean, 
+/**
+ * The headset microphone's own level before its processing (dB,
+ * -12..30; LE Audio): Windows, the monitor and the recordings of
+ * Measurements get it
+ */
+mic_gain_db: number, 
+/**
  * LE Audio: these headphones' preset (the LC3 cards' Developer tab),
  * tried first; "": Auto
  */

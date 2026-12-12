@@ -500,6 +500,7 @@ impl BtHost {
                 sample_rate: src.preset.sampling_hz,
                 frame_us: u32::from(src.preset.frame_us),
                 preset: src.preset.name.clone(),
+                vendor: src.preset.vendor,
                 stats: stats.clone(),
             });
             rx_producer = Some((producer, stats));

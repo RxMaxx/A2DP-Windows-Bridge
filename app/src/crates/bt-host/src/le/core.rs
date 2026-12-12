@@ -2393,6 +2393,12 @@ impl<'a> LeCtx<'a> {
             for p in le_audio::presets::game_presets() {
                 presets.add(p);
             }
+            // Its microphone (developer test, game_codec.json)
+            if let Some(octets) = crate::le::bap::game_mic() {
+                for p in le_audio::presets::game_mic_presets(octets) {
+                    presets.add(p);
+                }
+            }
         }
         *self.core.shared.supported_presets.lock().unwrap_or_else(|e| e.into_inner()) =
             le_audio::plan::supported_presets(&devs, &presets);

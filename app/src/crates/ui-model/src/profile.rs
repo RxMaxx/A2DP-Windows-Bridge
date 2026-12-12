@@ -147,6 +147,8 @@ pub fn new_profile() -> Profile {
         hearing_aid_volume: -20,
         // LE Audio: LC3 unless LC3 LL is chosen (issue #86)
         le_low_latency: false,
+        le_game: false,
+        mic_gain_db: 0,
         le_preset: String::new(),
         le_call_preset: String::new(),
         le_call_game: false,

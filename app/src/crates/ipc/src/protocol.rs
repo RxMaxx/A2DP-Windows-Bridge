@@ -1077,6 +1077,46 @@ pub struct MeasureAnalysis {
     pub recorder: Option<MeasureRecorder>,
     /// The output device the signal also plays on
     pub second: Option<MeasureSecondOutput>,
+    /// The headset microphone's spectrum on the same bands (those above
+    /// half its rate at the floor); None: no microphone runs
+    #[serde(default)]
+    pub mic: Option<MeasureSpectrum>,
+    /// The microphone's monitor, recording and pre-gain
+    #[serde(default)]
+    pub mic_tools: MeasureMic,
+}
+
+/// measure.mic_monitor / measure.mic_record: the headset microphone's
+/// monitor (mixed into the stream to the headphones), its WAV recording
+/// and the pre-gain in force
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, Default)]
+pub struct MeasureMic {
+    pub monitor: bool,
+    /// The monitor's level (dB, -40..12)
+    pub monitor_db: i8,
+    /// The recording's file name (in the measurements folder) while it runs
+    /// or after it ended; None: none
+    pub recording: Option<String>,
+    /// It runs
+    pub recording_on: bool,
+    /// Its length (s)
+    pub recorded_s: f32,
+    /// The pre-gain in force (dB, Profile.mic_gain_db of the device)
+    pub gain_db: i8,
+    /// The LE Audio microphone's frames since it opened: decoded, concealed
+    /// (lost or damaged), SDUs too late; None: none runs
+    pub frames: Option<MeasureMicFrames>,
+}
+
+/// MeasureMic.frames
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct MeasureMicFrames {
+    #[ts(type = "number")]
+    pub decoded: u64,
+    #[ts(type = "number")]
+    pub concealed: u64,
+    #[ts(type = "number")]
+    pub late: u64,
 }
 
 /// measure.second_output: the output device the signal also plays on
@@ -1130,7 +1170,8 @@ pub struct MeasureSpectrum {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
 
 pub struct VoiceStatus {
-    /// "cvsd" | "msbc" | "lc3_swb" | "lc3"
+    /// "cvsd" | "msbc" | "lc3_swb" | "lc3" | "le" (a vendor codec over LE
+    /// Audio: Game Mode's microphone)
     pub codec: String,
     /// "hfp" (classic: playback is mono call quality) | "le"
     pub link: String,
@@ -1442,6 +1483,16 @@ pub struct Profile {
     /// by default: LC3); other headsets get the media configuration either way
     #[serde(default)]
     pub le_low_latency: bool,
+    /// LE Audio: Game Mode (the vendor game codec, experimental) instead of
+    /// LC3 (its card, offered while Developer > Game Mode is on); wins over
+    /// le_low_latency and le_preset
+    #[serde(default)]
+    pub le_game: bool,
+    /// The headset microphone's own level before its processing (dB,
+    /// -12..30; LE Audio): Windows, the monitor and the recordings of
+    /// Measurements get it
+    #[serde(default)]
+    pub mic_gain_db: i8,
     /// LE Audio: these headphones' preset (the LC3 cards' Developer tab),
     /// tried first; "": Auto
     #[serde(default)]
@@ -3437,6 +3488,16 @@ pub enum Method {
     /// Developer mode only.
     #[serde(rename = "measure.second_output")]
     MeasureSecondOutput { device: Option<String> },
+    /// -> MeasureMic: the headset microphone mixed straight into the stream
+    /// to the headphones (`on`) at `level_db` (-40..12), or not. Developer
+    /// mode only.
+    #[serde(rename = "measure.mic_monitor")]
+    MeasureMicMonitor { on: bool, level_db: i8 },
+    /// -> MeasureMic: a WAV file of the headset microphone (its rate, after
+    /// the pre-gain) in the measurements folder starts (`on`) or ends.
+    /// Error measure.mic_record_failed. Developer mode only.
+    #[serde(rename = "measure.mic_record")]
+    MeasureMicRecord { on: bool },
     /// -> AuracastReceivers: the saved LE Audio devices an assistant can
     /// tell (`bass` as their GATT services were kept at the last
     /// connection), and what the receivers of the broadcast running (or of

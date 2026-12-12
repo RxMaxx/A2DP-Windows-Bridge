@@ -107,6 +107,8 @@ pub fn access(m: &Method) -> Access {
         | Method::MeasureSpectrum { .. }
         | Method::MeasureRecord { .. }
         | Method::MeasureSecondOutput { .. }
+        | Method::MeasureMicMonitor { .. }
+        | Method::MeasureMicRecord { .. }
         | Method::AuracastReceivers => Open,
         // Developer mode and what it sets, the chip and firmware settings
         Method::SettingsSet { .. } => Depends,

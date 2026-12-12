@@ -759,12 +759,16 @@ fn le_codec_picker(entry: &AudioEntry, cx: &App) -> AnyElement {
     let value = ui_model::le_presets::card_of(&shown);
     let label = |id: &str| match id {
         "lc3_ll" => t("codec.lc3_ll"),
+        "game" => t("codec.le_game"),
         _ => t("ui.codec.lc3"),
     };
     let off = ui_model::profile::device_modes(&snap.settings, &entry.address).codecs_off;
     let choices = model::LE_CHOICES
         .iter()
-        .filter(|id| *id == &value || !off.iter().any(|o| o == *id))
+        .filter(|id| {
+            *id == &value
+                || (!off.iter().any(|o| o == *id) && ui_model::le_presets::card_offered(&snap.settings, id, value))
+        })
         .map(|id| ui::Choice::new(*id, label(id)))
         .collect();
     let busy = codec_saving(&entry.key, None) || settling(cx);
@@ -824,7 +828,11 @@ fn dual_codec_picker(entry: &AudioEntry, dual: model::DualPicker, cx: &App) -> A
         .map(|id| ui::Choice::new(Some(id.clone()), t(codec_spec(id).label)).group(classic_group.clone()))
         .collect();
     choices.extend(dual.le_choices.iter().map(|id| {
-        let label = if id == "lc3_ll" { "codec.lc3_ll" } else { "ui.codec.lc3" };
+        let label = match id.as_str() {
+            "lc3_ll" => "codec.lc3_ll",
+            "game" => "codec.le_game",
+            _ => "ui.codec.lc3",
+        };
         ui::Choice::new(Some(id.clone()), t(label)).group(le_group.clone())
     }));
     if dual.value.is_none() {

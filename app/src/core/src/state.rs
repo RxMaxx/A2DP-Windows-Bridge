@@ -347,6 +347,8 @@ fn to_ipc_profile(p: &CoreProfile, legacy: u16) -> Profile {
         hearing_aid_delay_ms: p.hearing_aid_delay_ms,
         hearing_aid_volume: p.hearing_aid_volume,
         le_low_latency: p.le_low_latency,
+        le_game: p.le_game,
+        mic_gain_db: p.mic_gain_db,
         le_preset: p.le_preset.clone(),
         le_call_preset: p.le_call_preset.clone(),
         le_call_game: p.le_call_game,
@@ -420,6 +422,70 @@ fn from_ipc_codec_values(v: &ipc::CodecValues) -> profiles::CodecValues {
 
 /// The microphone's processing within the ranges the chain takes (a gate
 /// below its lowest threshold is off)
+/// The last microphone recording of Measurements: its file name and length
+static MIC_RECORDING: std::sync::Mutex<Option<(String, f32)>> = std::sync::Mutex::new(None);
+
+/// measure.mic_monitor's and measure.mic_record's answer
+fn mic_tools() -> ipc::MeasureMic {
+    use pipeline::mic_monitor as m;
+    let running = m::recording();
+    let (recording, recorded_s) = match &running {
+        Some((path, secs)) => (path.file_name().map(|n| n.to_string_lossy().into_owned()), *secs as f32),
+        None => MIC_RECORDING.lock().unwrap_or_else(|e| e.into_inner()).clone().map_or((None, 0.0), |(n, s)| (Some(n), s)),
+    };
+    ipc::MeasureMic {
+        monitor: m::monitor_on(),
+        monitor_db: m::monitor_db(),
+        recording,
+        recording_on: running.is_some(),
+        recorded_s,
+        gain_db: m::gain_db(),
+        frames: pipeline::le_rx::running_counters().map(|c| ipc::MeasureMicFrames {
+            decoded: c.decoded,
+            concealed: c.concealed,
+            late: c.late,
+        }),
+    }
+}
+
+/// measure.mic_record: a WAV file of the headset microphone in `dir`
+/// starts (`on`) or the one running ends
+fn mic_record(dir: &std::path::Path, on: bool) -> Result<ipc::MeasureMic, ErrorInfo> {
+    use pipeline::mic_monitor as m;
+    if let Some(done) = m::stop_recording() {
+        match done {
+            Ok((path, secs)) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                tracing::info!("measurements: microphone recorded to {name} ({secs:.1} s)");
+                *MIC_RECORDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((name, secs as f32));
+            }
+            Err(e) => tracing::warn!("measurements: the microphone recording did not finish: {e}"),
+        }
+    }
+    if on {
+        let stamp = paths::local_stamp();
+        let path = dir.join(format!("mic-{stamp}.wav"));
+        m::start_recording(&path).map_err(|e| {
+            tracing::warn!("measurements: the microphone recording does not start: {e}");
+            ErrorInfo {
+                code: "measure.mic_record_failed".into(),
+                message: Msg { key: "error.measure_mic_record_failed".into(), args: vec![e.to_string()] },
+            }
+        })?;
+        tracing::info!("measurements: recording the microphone");
+    }
+    Ok(mic_tools())
+}
+
+/// The headset microphone's pre-gain in force (Profile.mic_gain_db),
+/// logged when it changes
+fn set_mic_gain(db: i8) {
+    if pipeline::mic_monitor::gain_db() != db {
+        tracing::info!("microphone pre-gain: {db} dB");
+    }
+    pipeline::mic_monitor::set_gain_db(db);
+}
+
 fn clamp_mic_processing(p: ipc::MicProcessing) -> ipc::MicProcessing {
     ipc::MicProcessing {
         enabled: p.enabled,
@@ -466,6 +532,8 @@ fn merge_profile(base: Option<&CoreProfile>, p: &Profile) -> CoreProfile {
     c.hearing_aid_volume =
         if beside.is_some() { p.hearing_aid_volume.min(0) } else { bluecaster_core::asha::DEFAULT_VOLUME };
     c.le_low_latency = p.le_low_latency;
+    c.le_game = p.le_audio && p.le_game;
+    c.mic_gain_db = p.mic_gain_db.clamp(pipeline::mic_monitor::GAIN_MIN_DB, pipeline::mic_monitor::GAIN_MAX_DB);
     c.le_preset = if p.le_audio { p.le_preset.trim().to_owned() } else { String::new() };
     c.le_call_preset = if p.le_audio { p.le_call_preset.trim().to_owned() } else { String::new() };
     c.le_call_game = p.le_audio && p.le_call_game;
@@ -2437,6 +2505,8 @@ fn voice_line(lang: &str, codec: &str) -> String {
         "msbc" => tr("codec.msbc", "mSBC"),
         "lc3_swb" => tr("codec.lc3_swb", "LC3"),
         "lc3" => "LC3".to_string(),
+        // a vendor codec over LE Audio (Game Mode's microphone)
+        "le" => "LE".to_string(),
         other => other.to_string(),
     };
     bluecaster_core::messages::format_printf(&tr("status.voice_codec", "Voice: %s"), &[name])
@@ -3466,6 +3536,7 @@ impl CoreState {
         let (eq, mic) = p.call_sound(stream.voice.as_ref());
         media_eq::apply((!self.eq_off(&p.device_address)).then_some(&eq));
         self.service.set_mic_processing(mic);
+        set_mic_gain(p.mic_gain_db);
     }
 
     /// A service event (from its thread)
@@ -4657,6 +4728,9 @@ impl CoreState {
         if processing_only && restart_after_save(&s.stream, &key) {
             self.service.set_mic_processing(call_mic);
         }
+        if restart_after_save(&s.stream, &key) {
+            set_mic_gain(in_order.mic_gain_db);
+        }
         let order_keeps_codec = order_only && !restart_for_order(&s.stream, &in_order, auto_select);
         let headset = headset_change(&s.stream, before.as_ref(), &in_order);
         let headset_kept = match headset {
@@ -5737,6 +5811,8 @@ impl CoreState {
                         delay_match: a.delay.map(|d| d.score as f32),
                         recorder,
                         second,
+                        mic: a.mic.map(side),
+                        mic_tools: mic_tools(),
                     }))
                 }))
                 .await
@@ -5748,6 +5824,19 @@ impl CoreState {
             Method::MeasureSecondOutput { device } => {
                 self.developer_only()?;
                 blocking(Box::new(move |me| Ok(json(&me.measure_second(device.as_deref())?)))).await
+            }
+            Method::MeasureMicMonitor { on, level_db } => {
+                self.developer_only()?;
+                if on != pipeline::mic_monitor::monitor_on() {
+                    tracing::info!("measurements: microphone monitor {}", if on { "on" } else { "off" });
+                }
+                pipeline::mic_monitor::set_monitor(on, level_db);
+                Ok(json(&mic_tools()))
+            }
+            Method::MeasureMicRecord { on } => {
+                self.developer_only()?;
+                let dir = self.config_dir().join("measurements");
+                blocking(Box::new(move |_| Ok(json(&mic_record(&dir, on)?)))).await
             }
             Method::AuracastReceivers => {
                 self.developer_only()?;

@@ -186,6 +186,8 @@ mod tests {
         MeasureAnalysis::export_all(&cfg).unwrap();
         MeasureRecorder::export_all(&cfg).unwrap();
         MeasureSecondOutput::export_all(&cfg).unwrap();
+        MeasureMic::export_all(&cfg).unwrap();
+        MeasureMicFrames::export_all(&cfg).unwrap();
         DiagInfoParams::export_all(&cfg).unwrap();
         SettingsApplied::export_all(&cfg).unwrap();
         DiagBundle::export_all(&cfg).unwrap();

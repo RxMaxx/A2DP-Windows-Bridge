@@ -255,6 +255,8 @@ pub(crate) mod mock {
             hearing_aid_delay_ms: 0,
             hearing_aid_volume: -20,
             le_low_latency: false,
+            le_game: false,
+            mic_gain_db: 0,
             le_preset: String::new(),
             le_call_preset: String::new(),
             le_call_game: false,

@@ -447,6 +447,27 @@ pub(crate) fn game_mode() -> bool {
     GAME_MODE.load(std::sync::atomic::Ordering::Acquire)
 }
 
+/// Game Mode's microphone: 0 off, else 1 + the octets per SDU asked for
+/// (1: the presets' own, the default)
+static GAME_MIC: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
+
+/// Lets the next Game Mode streams take the headset's game codec
+/// microphone (on by default; game_codec.json can turn it off): `octets`
+/// per SDU, 0 for the presets' own (le_audio::presets::game_mic_presets)
+pub fn set_game_mic(on: bool, octets: u16) {
+    let v = if on { octets.saturating_add(1) } else { 0 };
+    GAME_MIC.store(v, std::sync::atomic::Ordering::Release);
+}
+
+/// [`set_game_mic`]'s value: the octets asked for (0: the presets' own),
+/// None when off
+pub fn game_mic() -> Option<u16> {
+    match GAME_MIC.load(std::sync::atomic::Ordering::Acquire) {
+        0 => None,
+        v => Some(v - 1),
+    }
+}
+
 /// Game Mode's flush timeout C->P (ISO intervals an SDU may be sent in);
 /// 0: [`GAME_FLUSH_TIMEOUT_DEFAULT`]
 static GAME_FLUSH_TIMEOUT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
