@@ -311,6 +311,12 @@ fn developer(state: &CoreState) -> Result<(), ErrorInfo> {
     if state.service.settings().debug_mode { Ok(()) } else { Err(err("developer.off", "ipc.error.developer_only")) }
 }
 
+/// Not while the core runs as a service (the server refuses such requests
+/// already: ipc::access)
+fn not_in_service_mode() -> Result<(), ErrorInfo> {
+    if paths::service_mode() { Err(err(ipc::access::NOT_IN_SERVICE, "error.not_in_service")) } else { Ok(()) }
+}
+
 /// A result as JSON (plain data: it cannot fail)
 fn json<T: serde::Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
@@ -747,7 +753,10 @@ fn hifi_cable(devices: &[audio_capture::DeviceInfo]) -> Option<&audio_capture::D
 /// what reaches past the stream (the adapter's transport and raw commands,
 /// keys handed to Windows, logging, vendor protocols, the tools that show
 /// keys or install drivers, the shared radio), the chip, its firmware and
-/// radio settings, the receiver host.
+/// radio settings, the receiver host, the PC audio link's role, PC sent to,
+/// address, port and microphone output (receiving lets paired PCs play
+/// into the headphones and take their microphone, sending takes this PC's
+/// audio off the machine).
 /// Not the adapter to use (or the Auracast adapter): a choice among the
 /// adapters an administrator already gave to BlueCaster. Not developer
 /// mode's overrides of the codec and the stream ([`stream_only_dev`]):
@@ -768,6 +777,11 @@ pub(crate) fn admin_settings_change(base: &CoreSettings, s: &Settings) -> bool {
         || m.shared_radio_enabled != base.shared_radio_enabled
         || m.shared_radio_adapter != base.shared_radio_adapter
         || m.shared_radio_peers != base.shared_radio_peers
+        || m.pc_link.role != base.pc_link.role
+        || m.pc_link.send_to != base.pc_link.send_to
+        || m.pc_link.host != base.pc_link.host
+        || m.pc_link.port != base.pc_link.port
+        || m.pc_link.mic_output != base.pc_link.mic_output
 }
 
 /// `m` with the developer settings that change only the codec and the
@@ -896,7 +910,10 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.all_audio_devices = s.all_audio_devices;
     c.debug_mode = s.developer_mode;
     c.dev_features = s.dev_features;
+    // The paired PCs are the core's: kept whatever the client sends
+    let paired = std::mem::take(&mut c.pc_link.paired);
     c.pc_link.clone_from(&s.pc_link);
+    c.pc_link.paired = paired;
     c.shared_radio_enabled = s.shared_radio_enabled;
     c.shared_radio_adapter.clone_from(&s.shared_radio_adapter);
     c.shared_radio_peers = shared_radio_peers(&s.shared_radio_peers);
@@ -3786,6 +3803,13 @@ impl CoreState {
                 if v != s.pc_link {
                     self.publish(Event::PcLink(v));
                 }
+                // The link changed its list of paired PCs (a PC paired or
+                // was forgotten): saved already, the clients hear of it
+                let now = self.service.settings();
+                if now.pc_link.paired != s.settings.pc_link.paired || now.pc_link.send_to != s.settings.pc_link.send_to
+                {
+                    self.publish(Event::Settings(to_ipc_settings(&now)));
+                }
                 return;
             }
             // Another saved device connected while the one streamed was off
@@ -5030,6 +5054,30 @@ impl CoreState {
         self.remember_session(false);
         self.default_input.release_now();
         self.publish(Event::Bye);
+        (self.quit)();
+    }
+
+    /// Settings > Restore and Reset all: the core stops as for Exit (the
+    /// stream ends, the adapter is released), `change` is applied to the
+    /// folder, and the core starts again (resident.rs). No Bye: the
+    /// window stays and reconnects.
+    /// Start with Windows as restored or reset settings have it, written
+    /// only when that differs from now (as settings.set does)
+    fn autostart_as(&self, enabled: bool, minimized: bool) {
+        let base = self.service.settings();
+        let mut after = base.clone();
+        after.start_with_windows = enabled;
+        after.start_minimized = minimized;
+        if autostart_changed(&base, &after)
+            && let Err(e) = apply_autostart(enabled, minimized)
+        {
+            tracing::warn!("start with Windows after the settings changed: {e}");
+        }
+    }
+
+    pub fn restart_with(&self, change: crate::settings_backup::Change) {
+        crate::settings_backup::schedule(change);
+        self.default_input.release_now();
         (self.quit)();
     }
 
@@ -6518,6 +6566,49 @@ impl CoreState {
                 .await
             }
             Method::SinkStatus => Ok(json(&self.service.sink_status())),
+            // PC audio link: discovery and pairing block for seconds (worker
+            // threads; the link keeps one scan and one pairing at a time)
+            Method::PcLinkScan { host } => {
+                self.developer_only()?;
+                blocking(Box::new(move |me| {
+                    let port = me.service.settings().pc_link.port;
+                    Ok(json(&me.service.pc_link().scan(port, host.as_deref())))
+                }))
+                .await
+            }
+            Method::PcLinkPairingOpen => {
+                self.developer_only()?;
+                // The code goes to this client only, and is wiped here
+                // once it is in the answer
+                let mut open = self.service.pc_link().pairing_open().map_err(|(code, key)| err(code, key))?;
+                let answer = json(&open);
+                zeroize::Zeroize::zeroize(&mut open.code);
+                Ok(answer)
+            }
+            Method::PcLinkPairingClose => {
+                self.developer_only()?;
+                self.service.pc_link().pairing_close();
+                Ok(Value::Null)
+            }
+            Method::PcLinkPair { id, code, host } => {
+                self.developer_only()?;
+                blocking(Box::new(move |me| {
+                    let port = me.service.settings().pc_link.port;
+                    me.service.pc_link().pair(&id, &code, host.as_deref(), port).map(|p| json(&p)).map_err(|f| {
+                        let (code, key) = f.codes();
+                        err(code, key)
+                    })
+                }))
+                .await
+            }
+            Method::PcLinkForget { id } => {
+                self.developer_only()?;
+                blocking(Box::new(move |me| {
+                    me.service.pc_link().forget(&id);
+                    Ok(Value::Null)
+                }))
+                .await
+            }
             Method::OutputsAdd { address } => {
                 self.developer_only()?;
                 if !self.service.settings().multi_output() {
@@ -6717,6 +6808,38 @@ impl CoreState {
             Method::AppHiddenToTray => {
                 self.hidden_to_tray();
                 Ok(Value::Null)
+            }
+            Method::SettingsBackup { path, pairings } => {
+                not_in_service_mode()?;
+                blocking(Box::new(move |me| {
+                    crate::settings_backup::create(&me.config_dir(), Path::new(&path), pairings).map(|b| json(&b))
+                }))
+                .await
+            }
+            Method::SettingsInspectBackup { path } => {
+                not_in_service_mode()?;
+                blocking(Box::new(move |_| crate::settings_backup::inspect(Path::new(&path)).map(|r| json(&r.info))))
+                    .await
+            }
+            Method::SettingsRestore { path } => {
+                not_in_service_mode()?;
+                blocking(Box::new(move |me| {
+                    let r = crate::settings_backup::inspect(Path::new(&path))?;
+                    me.autostart_as(r.start_with_windows, r.start_minimized);
+                    me.restart_with(crate::settings_backup::Change::Restore(Box::new(r)));
+                    Ok(Value::Null)
+                }))
+                .await
+            }
+            Method::SettingsReset => {
+                not_in_service_mode()?;
+                blocking(Box::new(|me| {
+                    let defaults = CoreSettings::default();
+                    me.autostart_as(defaults.start_with_windows, defaults.start_minimized);
+                    me.restart_with(crate::settings_backup::Change::Reset);
+                    Ok(Value::Null)
+                }))
+                .await
             }
             Method::AppQuit => {
                 self.quit();
@@ -9473,6 +9596,48 @@ mod tests {
         assert!(merge_settings(&on, &ui).hid_host);
         ui.hid_host = false;
         assert!(!merge_settings(&on, &ui).hid_host);
+    }
+
+    #[test]
+    fn the_pc_links_role_target_and_microphone_output_need_an_administrator() {
+        let base = CoreSettings { debug_mode: true, ..CoreSettings::default() };
+        let ui = to_ipc_settings(&base);
+        assert!(!admin_settings_change(&base, &ui));
+        type Change = fn(&mut ipc::PcLinkSettings);
+        let changes: [(&str, Change); 5] = [
+            ("role", |p| p.role = "receive".into()),
+            ("send_to", |p| p.send_to = "ab".repeat(16)),
+            ("host", |p| p.host = "10.0.0.2".into()),
+            ("port", |p| p.port = 50_000),
+            ("mic_output", |p| p.mic_output = r"C:\Windows\x.wav".into()),
+        ];
+        for (name, change) in changes {
+            let mut ui = to_ipc_settings(&base);
+            change(&mut ui.pc_link);
+            assert!(admin_settings_change(&base, &ui), "{name}");
+        }
+        // The microphone on or off is the user's own
+        let mut ui = to_ipc_settings(&base);
+        ui.pc_link.mic = true;
+        assert!(!admin_settings_change(&base, &ui));
+    }
+
+    #[test]
+    fn settings_set_keeps_the_cores_paired_pcs() {
+        let pc = |n: &str| ipc::PcLinkPaired { id: n.repeat(32), name: format!("PC {n}") };
+        let mut base = CoreSettings { debug_mode: true, ..CoreSettings::default() };
+        base.pc_link.paired = vec![pc("a"), pc("b")];
+        // A client that adds one, drops one, or sends none: the core's list
+        let mut ui = to_ipc_settings(&base);
+        ui.pc_link.paired = vec![pc("a"), pc("c")];
+        ui.pc_link.role = "send".into();
+        ui.pc_link.send_to = "b".repeat(32);
+        let merged = merge_settings(&base, &ui);
+        assert_eq!(merged.pc_link.paired, [pc("a"), pc("b")]);
+        // The rest of the link's settings are the client's
+        assert_eq!((merged.pc_link.role.as_str(), merged.pc_link.send_to.as_str()), ("send", "b".repeat(32).as_str()));
+        ui.pc_link.paired.clear();
+        assert_eq!(merge_settings(&base, &ui).pc_link.paired, [pc("a"), pc("b")]);
     }
 
     #[test]

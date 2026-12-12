@@ -216,8 +216,8 @@ pub fn silence_set(plan: &StreamPlan) -> SduSet {
     set
 }
 
-/// -3 dB (v1: 0.707107f)
-pub(crate) const MINUS_3DB: f32 = std::f32::consts::FRAC_1_SQRT_2;
+// -3 dB (v1: 0.707107f)
+pub(crate) use speaker_layout::MINUS_3DB;
 
 /// Stereo from one input frame's channels (v1: mono on both sides; more
 /// than two channels downmixed as ITU-R BS.775 in WASAPI's channel order FL
@@ -242,50 +242,12 @@ pub fn downmix(ch: &[f32]) -> (f32, f32) {
 /// stereo downmix, or the front speakers), rear left and right
 pub const LANES: usize = 4;
 
-/// Input channels the encoder reads (more are ignored)
-pub(crate) const MAX_INPUT: usize = 8;
-
+// Input channels the encoder reads (more are ignored), and the speaker of
+// each by the channel mask (crate speaker-layout, shared with the PC audio
+// link)
 /// WAVEFORMATEXTENSIBLE dwChannelMask speaker bits
-pub mod speaker {
-    pub const FRONT_LEFT: u32 = 0x1;
-    pub const FRONT_RIGHT: u32 = 0x2;
-    pub const FRONT_CENTER: u32 = 0x4;
-    pub const LOW_FREQUENCY: u32 = 0x8;
-    pub const BACK_LEFT: u32 = 0x10;
-    pub const BACK_RIGHT: u32 = 0x20;
-    pub const FRONT_LEFT_OF_CENTER: u32 = 0x40;
-    pub const FRONT_RIGHT_OF_CENTER: u32 = 0x80;
-    pub const BACK_CENTER: u32 = 0x100;
-    pub const SIDE_LEFT: u32 = 0x200;
-    pub const SIDE_RIGHT: u32 = 0x400;
-}
-
-/// The usual mask of a channel count (the order [`downmix`] assumes), for
-/// a source that states none or one that does not match its channels
-fn default_mask(channels: usize) -> u32 {
-    match channels {
-        1 => 0x4,
-        2 => 0x3,
-        3 => 0x7,
-        4 => 0x33,
-        5 => 0x37,
-        6 => 0x3F,
-        7 => 0x13F,
-        _ => 0x63F,
-    }
-}
-
-/// The speaker of each interleaved input channel: the mask's bits in
-/// ascending order (WAVEFORMATEXTENSIBLE), 0 for a channel it does not name
-pub(crate) fn speakers(channels: usize, mask: u32) -> [u32; MAX_INPUT] {
-    let mask = if mask.count_ones() as usize >= channels.min(MAX_INPUT) { mask } else { default_mask(channels) };
-    let mut out = [0; MAX_INPUT];
-    let bits = (0..32).map(|b| 1u32 << b).filter(|b| mask & b != 0);
-    for (o, bit) in out.iter_mut().take(channels).zip(bits) {
-        *o = bit;
-    }
-    out
-}
+pub use speaker_layout::speaker;
+pub(crate) use speaker_layout::{MAX_INPUT, speakers};
 
 /// Gains of the input channels for each lane, front left / right / rear
 /// left / right, for a source of `channels` with the speakers of `mask`.
@@ -1349,6 +1311,26 @@ mod tests {
         // 3.0: FC only
         let (l, r) = downmix(&[0.0, 0.0, 0.5]);
         assert!((l - 0.3535534).abs() < 1e-6 && (r - 0.3535534).abs() < 1e-6);
+    }
+
+    /// The PC audio link's downmix by speaker (speaker_layout::stereo_gains)
+    /// has this downmix's coefficients: every channel alone, for the layouts
+    /// whose speakers sit where this downmix expects them
+    #[test]
+    fn the_speaker_downmix_matches_this_one() {
+        for (channels, mask) in [(1, 0), (2, 0), (2, 0x3), (3, 0x7), (6, 0x3F), (6, 0x60F), (8, 0x63F), (8, 0)] {
+            let gains = speaker_layout::stereo_gains(channels, mask);
+            for i in 0..channels {
+                let mut ch = [0.0f32; 8];
+                ch[i] = 0.75;
+                let want = downmix(&ch[..channels]);
+                let got = speaker_layout::apply(&gains, &ch[..channels]);
+                assert!(
+                    (want.0 - got.0).abs() < 1e-6 && (want.1 - got.1).abs() < 1e-6,
+                    "{channels} ch, mask 0x{mask:x}, channel {i}: {want:?} vs {got:?}"
+                );
+            }
+        }
     }
 
     #[test]

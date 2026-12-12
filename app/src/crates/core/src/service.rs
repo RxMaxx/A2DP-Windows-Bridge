@@ -878,7 +878,43 @@ pub(crate) struct Inner {
     sink_tcp: Mutex<Option<String>>,
 }
 
+/// The PC audio link's pairings in the service's settings
+struct LinkOwner(std::sync::Weak<Inner>);
+
+impl crate::pc_link::Owner for LinkOwner {
+    fn link_settings(&self) -> ipc::PcLinkSettings {
+        self.0
+            .upgrade()
+            .map(|i| i.settings.lock().unwrap_or_else(|e| e.into_inner()).pc_link.clone())
+            .unwrap_or_default()
+    }
+
+    fn update(&self, change: &mut dyn FnMut(&mut ipc::PcLinkSettings)) {
+        let Some(inner) = self.0.upgrade() else { return };
+        {
+            let _tx = inner.settings_tx.enter();
+            let mut s = inner.settings.lock().unwrap_or_else(|e| e.into_inner());
+            change(&mut s.pc_link);
+            if let Err(e) = s.save(&inner.opts.config_dir) {
+                tracing::warn!("PC audio link: the settings cannot be saved ({})", e.kind());
+            }
+        }
+        // The link as the settings say now; the clients hear of the list
+        // with the link's event
+        inner.apply_pc_link();
+    }
+}
+
 impl Inner {
+    /// PC audio link: runs as the settings say now (started, stopped,
+    /// started again with another role, address, port or pairing, or the
+    /// running one told of the microphone and the paired PCs)
+    pub(crate) fn apply_pc_link(&self) {
+        let settings = self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let config = self.pc_link.config(&settings);
+        self.pc_link.apply(config, &self.event_sender());
+    }
+
     /// The microphone's processing in force from the next samples on
     pub(crate) fn apply_mic_processing(&self, p: &ipc::MicProcessing) {
         let s = crate::voice::mic_settings(p);
@@ -2419,7 +2455,10 @@ impl Service {
             last_request: Mutex::new(None),
             _power: power,
         };
-        // PC audio link: in force from the start (no adapter needed)
+        // PC audio link: its pairings (the keys and the settings' list
+        // brought together), then in force from the start (no adapter needed)
+        let dir = service.inner.opts.config_dir.clone();
+        service.inner.pc_link.set_store(&dir, Arc::new(LinkOwner(Arc::downgrade(&service.inner))));
         service.apply_pc_link();
         service
     }
@@ -2506,11 +2545,15 @@ impl Service {
         self.apply_pc_link();
     }
 
-    /// PC audio link: runs as the settings say now (started, stopped, or
-    /// started again with another role, address or port)
+    /// PC audio link: runs as the settings say now
     fn apply_pc_link(&self) {
-        let config = crate::pc_link::Config::from_settings(&self.settings());
-        self.inner.pc_link.apply(config, &self.inner.event_sender());
+        self.inner.apply_pc_link();
+    }
+
+    /// PC audio link: what the methods of the IPC and the command line use
+    /// (pairing, scanning, forgetting, the microphone's way out)
+    pub fn pc_link(&self) -> &crate::pc_link::PcLink {
+        &self.inner.pc_link
     }
 
     /// PC audio link: `config` in place of the settings' (the command line)
@@ -2538,6 +2581,9 @@ impl Service {
         let settings = Settings::load(&dir);
         *self.inner.codecs.lock().unwrap_or_else(|e| e.into_inner()) = crate::devices::load_codecs(&dir);
         self.set_settings(settings.clone());
+        // The moved settings' paired PCs have no key here: dropped
+        self.inner.pc_link.set_store(&dir, Arc::new(LinkOwner(Arc::downgrade(&self.inner))));
+        let settings = self.settings();
         let idle = !self.is_running() && !self.is_scanning();
         let released = self.reload_adapter(idle);
         tracing::info!("service: the moved data read again (stack released now: {released})");
