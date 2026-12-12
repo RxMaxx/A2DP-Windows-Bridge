@@ -420,8 +420,6 @@ fn from_ipc_codec_values(v: &ipc::CodecValues) -> profiles::CodecValues {
     }
 }
 
-/// The microphone's processing within the ranges the chain takes (a gate
-/// below its lowest threshold is off)
 /// The last microphone recording of Measurements: its file name and length
 static MIC_RECORDING: std::sync::Mutex<Option<(String, f32)>> = std::sync::Mutex::new(None);
 
@@ -480,14 +478,19 @@ fn mic_record(dir: &std::path::Path, on: bool) -> Result<ipc::MeasureMic, ErrorI
 }
 
 /// The headset microphone's pre-gain in force (Profile.mic_gain_db),
-/// logged when it changes
-fn set_mic_gain(db: i8) {
+/// logged when it changes. Only in developer mode (`developer`): its one
+/// control is in Developer > Measurements, so with developer mode off a
+/// saved pre-gain is not applied (0 dB)
+fn set_mic_gain(db: i8, developer: bool) {
+    let db = if developer { db } else { 0 };
     if pipeline::mic_monitor::gain_db() != db {
         tracing::info!("microphone pre-gain: {db} dB");
     }
     pipeline::mic_monitor::set_gain_db(db);
 }
 
+/// The microphone's processing within the ranges the chain takes (a gate
+/// below its lowest threshold is off)
 fn clamp_mic_processing(p: ipc::MicProcessing) -> ipc::MicProcessing {
     ipc::MicProcessing {
         enabled: p.enabled,
@@ -2508,7 +2511,7 @@ fn voice_line(lang: &str, codec: &str) -> String {
         "lc3_swb" => tr("codec.lc3_swb", "LC3"),
         "lc3" => "LC3".to_string(),
         // a vendor codec over LE Audio (Game Mode's microphone)
-        "le" => "LE".to_string(),
+        "le" => tr("codec.le_game", "Game Mode"),
         other => other.to_string(),
     };
     bluecaster_core::messages::format_printf(&tr("status.voice_codec", "Voice: %s"), &[name])
@@ -3538,7 +3541,7 @@ impl CoreState {
         let (eq, mic) = p.call_sound(stream.voice.as_ref());
         media_eq::apply((!self.eq_off(&p.device_address)).then_some(&eq));
         self.service.set_mic_processing(mic);
-        set_mic_gain(p.mic_gain_db);
+        set_mic_gain(p.mic_gain_db, self.service.settings().debug_mode);
     }
 
     /// A service event (from its thread)
@@ -4731,7 +4734,7 @@ impl CoreState {
             self.service.set_mic_processing(call_mic);
         }
         if restart_after_save(&s.stream, &key) {
-            set_mic_gain(in_order.mic_gain_db);
+            set_mic_gain(in_order.mic_gain_db, self.service.settings().debug_mode);
         }
         let order_keeps_codec = order_only && !restart_for_order(&s.stream, &in_order, auto_select);
         let headset = headset_change(&s.stream, before.as_ref(), &in_order);
@@ -5994,6 +5997,17 @@ impl CoreState {
                         let (_, s) = me.snapshot();
                         let list = profiles::load(&me.config_dir());
                         let now = me.service.settings();
+                        // The microphone pre-gain is a developer setting: in
+                        // force with developer mode only. Off, the monitor and
+                        // the recording of Measurements end too
+                        let gain = s.stream.profile.as_deref().and_then(|n| list.iter().find(|p| p.name == n));
+                        set_mic_gain(gain.map_or(0, |p| p.mic_gain_db), now.debug_mode);
+                        if !now.debug_mode {
+                            pipeline::mic_monitor::set_monitor(false, pipeline::mic_monitor::monitor_db());
+                            if let Err(e) = mic_record(&me.config_dir().join("measurements"), false) {
+                                tracing::warn!("developer mode off: {}", e.message.key);
+                            }
+                        }
                         let saved_on = |p: &&CoreProfile| {
                             !p.le_audio && p.headset_mic_mode() == HeadsetMic::On && !p.mic_device_id.is_empty()
                         };

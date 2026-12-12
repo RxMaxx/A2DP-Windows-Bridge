@@ -806,12 +806,13 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             &device_first(&le_debug, le.preferred_call_preset.as_ref(), le.preferred_mic_preset.as_ref()),
         );
         // Game Mode with its microphone (developer test, game_codec.json):
-        // Game Mode stays the sinks' preset next to the microphone
+        // Game Mode stays the sinks' preset next to the microphone. The
+        // planner tries it before the microphone's presets only where the
+        // table has its microphone; a group without Game Mode gets the usual
+        // LC3 stream with the microphone (the sinks following it)
         if bt_host::game_mic().is_some() && request.preset_order.first().is_some_and(|p| p == le_audio::presets::GAME) {
             call_request.preset_order.retain(|p| p != le_audio::presets::GAME);
             call_request.preset_order.insert(0, le_audio::presets::GAME.into());
-            call_request.sinks_follow_microphone = false;
-            call_request.duplex_sinks = None;
         }
         // A media preset from Developer > Debug is taken as it is
         let low_latency = low_latency && le_debug.media_preset.is_empty();

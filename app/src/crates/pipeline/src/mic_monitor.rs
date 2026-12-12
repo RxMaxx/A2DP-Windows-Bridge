@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use std::io::{Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::convert::SampleType;
 
@@ -33,6 +33,8 @@ static MONITOR: AtomicU32 = AtomicU32::new(0);
 static MONITOR_DB: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-6);
 static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
 static RECORD: Mutex<Option<Recording>> = Mutex::new(None);
+/// A recording runs ([`RECORD`] holds one): [`tap`] takes the lock only then
+static RECORDING: AtomicBool = AtomicBool::new(false);
 
 fn factor(db: f32) -> f32 {
     10f32.powf(db / 20.0)
@@ -356,12 +358,24 @@ pub fn start_recording(path: &Path) -> std::io::Result<()> {
     file.write_all(&header(0, 0))?;
     *RECORD.lock().unwrap_or_else(|e| e.into_inner()) =
         Some(Recording { path: path.to_path_buf(), file, rate: 0, samples: 0 });
+    RECORDING.store(true, Ordering::Release);
     Ok(())
 }
 
-/// Finishes the recording: its file and length (s); None: none ran
+/// Finishes the recording: its file and length (s); None: none ran. A
+/// recording that got no microphone sound is deleted (its rate is unknown)
 pub fn stop_recording() -> Option<std::io::Result<(PathBuf, f64)>> {
-    let r = RECORD.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    let r = {
+        let mut g = RECORD.lock().unwrap_or_else(|e| e.into_inner());
+        RECORDING.store(false, Ordering::Release);
+        g.take()?
+    };
+    if r.samples == 0 {
+        let path = r.path.clone();
+        drop(r);
+        let _ = std::fs::remove_file(&path);
+        return Some(Err(std::io::Error::other("no microphone sound reached the recording")));
+    }
     Some(r.finish())
 }
 
@@ -389,9 +403,13 @@ pub fn tap(rate: u32, pcm: &mut [i16]) {
     if monitor().is_some() {
         QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(rate, pcm, 1.0);
     }
-    if let Ok(mut g) = RECORD.try_lock()
-        && let Some(r) = g.as_mut()
-    {
+    // Waits for the lock (held only briefly by the window's poll and by the
+    // start and the end): a frame skipped would be a gap in the file
+    if !RECORDING.load(Ordering::Acquire) {
+        return;
+    }
+    let mut g = RECORD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = g.as_mut() {
         if r.rate == 0 {
             r.rate = rate;
         }
@@ -536,6 +554,27 @@ mod tests {
         assert_eq!(&h[0..4], b"RIFF");
         assert_eq!(u32::from_le_bytes([h[24], h[25], h[26], h[27]]), 16_000);
         assert_eq!(u32::from_le_bytes([h[40], h[41], h[42], h[43]]), 16_000);
+    }
+
+    #[test]
+    fn a_recording_keeps_every_frame_and_one_without_sound_is_deleted() {
+        let dir = std::env::temp_dir().join(format!("bc-mic-rec-{}", std::process::id()));
+        let path = dir.join("mic.wav");
+        // No frame: no file left (a WAV of an unknown rate)
+        start_recording(&path).unwrap();
+        assert!(stop_recording().unwrap().is_err());
+        assert!(!path.exists());
+        // Frames while the window polls: none left out
+        start_recording(&path).unwrap();
+        for _ in 0..50 {
+            let _ = recording();
+            tap(16_000, &mut [100i16; 80]);
+        }
+        let (_, secs) = stop_recording().unwrap().unwrap();
+        assert!((secs - 0.25).abs() < 1e-9, "{secs}");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 44 + 50 * 80 * 2);
+        assert!(stop_recording().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

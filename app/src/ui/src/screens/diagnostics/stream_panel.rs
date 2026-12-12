@@ -292,11 +292,11 @@ impl Render for StreamPanel {
                     t!(
                         "ui.diag.iso_latency_parts",
                         // LC3 unless the stream is a vendor codec's (Game
-                        // Mode: "LE"); a broadcast has no summary and is LC3
+                        // Mode); a broadcast has no summary and is LC3
                         if link.le().is_some_and(|i| !i.summary.is_empty() && !i.summary.starts_with("LC3")) {
-                            "LE"
+                            t("codec.le_game")
                         } else {
-                            "LC3"
+                            "LC3".to_owned()
                         },
                         ms_fine(l.codec),
                         ms_fine(l.buffer),

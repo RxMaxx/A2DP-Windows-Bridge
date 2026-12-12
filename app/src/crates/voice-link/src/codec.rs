@@ -364,7 +364,14 @@ impl VoiceDecoder {
                         let b = &mut buf[..chunk.len()];
                         b.copy_from_slice(chunk);
                         tap(rate as u32, b);
-                        n += out.push(b);
+                        let pushed = out.push(b);
+                        n += pushed;
+                        // The queue is full: the rest of the block is
+                        // dropped, as one push drops its tail (no hole in
+                        // the middle)
+                        if pushed < b.len() {
+                            break;
+                        }
                     }
                     n
                 }

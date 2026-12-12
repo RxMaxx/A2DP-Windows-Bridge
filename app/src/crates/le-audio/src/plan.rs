@@ -667,10 +667,22 @@ fn plan_request(
     } else {
         Vec::new()
     };
+    // Game Mode asked for first with its microphone in the table: tried
+    // before the microphone's presets (its own microphone goes with it).
+    // Without it the sinks follow the microphone as usual
+    let game_first: Vec<String> = if !follow.is_empty()
+        && request.preset_order.first().is_some_and(|n| n == crate::presets::GAME)
+        && [crate::presets::GAME, crate::presets::GAME_TWS].iter().any(|n| {
+            presets.find(n).is_some_and(|p| presets.find(&crate::presets::game_mic_name(p.frame_us)).is_some())
+        }) {
+        vec![crate::presets::GAME.into()]
+    } else {
+        Vec::new()
+    };
     let mut chosen = None;
     let mut too_many = false;
     let mut followed = false;
-    'orders: for (order, following) in [(&follow, true), (&request.preset_order, false)] {
+    'orders: for (order, following) in [(&game_first, false), (&follow, true), (&request.preset_order, false)] {
         // Game Mode: its joint-stereo form, else its one-channel form
         let names = order.iter().flat_map(|n| {
             let tws = (n == crate::presets::GAME).then_some(crate::presets::GAME_TWS);
@@ -1329,12 +1341,15 @@ mod tests {
             1, 0xFF, 0x0A, 0x00, 0x02, 0x00, 0x0D, 0x03, 0x01, 0x04, 0x00, 0x02, 0x03, 0x01, 0x05, 0x04, 0x14, 0x00,
             0xF4, 0x01, 0x04, 0x03, 0x01, 0x08, 0x00,
         ];
-        let request = StreamRequest {
-            preset_order: vec!["game_48".into()],
-            sinks_follow_microphone: false,
-            conversational: true,
-            ..StreamRequest::default()
-        };
+        // As the stream asks: Game Mode first, LC3's after it, the sinks
+        // following the microphone should Game Mode not be taken
+        let mut request = conversational();
+        request.preset_order.insert(0, crate::presets::GAME.into());
+        // Headphones without Game Mode: the usual LC3 stream with the
+        // microphone, the sinks following it
+        let lc3_only = with_mic(sink(1, LOCATION_FRONT_LEFT | LOCATION_FRONT_RIGHT, 2, 0x03), LOCATION_FRONT_LEFT);
+        let p = plan_stream(std::slice::from_ref(&lc3_only), &request, &table, EMU_ISO).unwrap();
+        assert_eq!((p.preset.name.as_str(), p.source.as_ref().unwrap().preset.name.as_str()), ("32_2_2", "32_2_2"));
         // Joint stereo (5 ms): the 5 ms microphone on the sink's CIS
         let mut headset = with_mic(sink(1, LOCATION_FRONT_LEFT | LOCATION_FRONT_RIGHT, 2, 0x03), LOCATION_FRONT_LEFT);
         headset.sink_pacs = vendor_pacs(0x03);

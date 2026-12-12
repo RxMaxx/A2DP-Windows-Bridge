@@ -285,7 +285,7 @@ pub fn voice_codec_name(codec: &str) -> String {
         "cvsd" | "msbc" | "lc3_swb" => t(&format!("codec.{codec}")),
         "lc3" => "LC3".to_owned(),
         // a vendor codec over LE Audio (Game Mode's microphone)
-        "le" => "LE".to_owned(),
+        "le" => t("codec.le_game"),
         _ => codec.to_owned(),
     }
 }
