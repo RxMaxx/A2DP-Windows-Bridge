@@ -102,7 +102,7 @@ fn is_secret(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n.starts_with("link_keys")
         || n.starts_with("le_audio_bonds")
-        || ["le_audio_csip.txt", "windows_le_keys.txt", "auracast_code.bin"].contains(&n.as_str())
+        || ["le_audio_csip.txt", "windows_le_keys.txt", "auracast_code.bin", "pc_link_keys.txt"].contains(&n.as_str())
 }
 
 /// A file of the pairing folder that a backup carries
@@ -629,6 +629,14 @@ mod tests {
                 (MANIFEST, &manifest(1, 10)),
                 ("settings.json", b"{}"),
                 ("pairing/link_keys.txt", b"plain")
+            ])),
+            "settings.backup_invalid"
+        );
+        assert_eq!(
+            code(&archive(&[
+                (MANIFEST, &manifest(1, 10)),
+                ("settings.json", b"{}"),
+                ("pairing/pc_link_keys.txt", b"plain")
             ])),
             "settings.backup_invalid"
         );

@@ -33,9 +33,19 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// (after 3.0.3), "hid-host" for the hid.* methods and the
 /// [`Event::HidDevices`] events (experimental, issue #413), "adapter_repair"
 /// for adapter.repair, "driver_packages" for AdapterInfo::driver_packages
-/// and the `remove_packages` of adapter.repair and adapter.restore_driver
-pub const FEATURES: &[&str] =
-    &["rfcomm", "media_button", "tool_controls", "hid-host", "stream_resync", "adapter_repair", "driver_packages"];
+/// and the `remove_packages` of adapter.repair and adapter.restore_driver,
+/// "pc_link_pairing" for pc_link.scan, pc_link.pairing_open,
+/// pc_link.pairing_close, pc_link.pair and pc_link.forget
+pub const FEATURES: &[&str] = &[
+    "rfcomm",
+    "media_button",
+    "tool_controls",
+    "hid-host",
+    "stream_resync",
+    "adapter_repair",
+    "driver_packages",
+    "pc_link_pairing",
+];
 
 /// The largest step of `stream.volume_step`, either way: the whole AVRCP
 /// range (0..127)
@@ -3714,6 +3724,56 @@ pub enum Method {
     /// -> SinkState | null (off)
     #[serde(rename = "sink.status")]
     SinkStatus,
+    /// PC audio link (developer mode, DevFeatures::pc_link): asks the local
+    /// networks for receiving PCs (a UDP broadcast on PcLinkSettings::port,
+    /// IPv4 and IPv6, about 1.5 s), and `host` (an address or name) too
+    /// when given. In any role; while the link is on, PcLinkState::found
+    /// and `scanning` follow it. -> PcLinkFound[]. Errors developer_only.
+    #[serde(rename = "pc_link.scan")]
+    PcLinkScan {
+        #[ts(optional = nullable)]
+        #[serde(default)]
+        host: Option<String>,
+    },
+    /// Receiving PC: opens pairing for PC_LINK_PAIRING_SECONDS with a new
+    /// random 6-digit code (an open one is replaced). It closes by itself
+    /// after a PC paired, after 3 wrong codes, or when its time is up. The
+    /// code is in this answer only (never in the state, which every client
+    /// reads): PcLinkState::pairing shows that pairing is open, its time
+    /// and the wrong codes. -> PcLinkPairingCode.
+    /// Errors developer_only, pc_link.not_receiving (the role is not
+    /// "receive", or the link does not run).
+    #[serde(rename = "pc_link.pairing_open")]
+    PcLinkPairingOpen,
+    /// Receiving PC: closes pairing -> null
+    #[serde(rename = "pc_link.pairing_close")]
+    PcLinkPairingClose,
+    /// Sending PC: pairs with the receiving PC `id` (PcLinkFound::id) using
+    /// the `code` it shows; `host`: its address or name when it was typed
+    /// (else where pc_link.scan found it). Answered when done, within 15 s;
+    /// PcLinkState::pair_progress shows it meanwhile. On success the PC is
+    /// added to PcLinkSettings::paired (replacing an older pairing with
+    /// it) and becomes `send_to` when none was chosen. -> PcLinkPaired.
+    /// Errors developer_only, pc_link.bad_code (not six digits),
+    /// pc_link.wrong_code, pc_link.pairing_closed (not open there, timed
+    /// out, or closed after 3 wrong codes), pc_link.not_found (not found on
+    /// the network), pc_link.no_answer, pc_link.busy (it is pairing with
+    /// other PCs), pc_link.mismatch (its key confirmation failed), each
+    /// with the error.pc_link_* message of the same name.
+    #[serde(rename = "pc_link.pair")]
+    PcLinkPair {
+        id: String,
+        code: String,
+        #[ts(optional = nullable)]
+        #[serde(default)]
+        host: Option<String>,
+    },
+    /// Forgets the paired PC `id` on this PC (its key is deleted): it is
+    /// removed from PcLinkSettings::paired (and from `send_to`); a session
+    /// with it ends at once. The other PC keeps its side until it forgets
+    /// too. An unknown id changes nothing. -> null
+    #[serde(rename = "pc_link.forget")]
+    PcLinkForget { id: String },
     /// More headphones (developer mode): `address` plays the stream's audio
     /// too, beside the stream's headphones, connected while a stream runs
     /// (at most 3) -> OutputState[]. Errors developer_only, outputs.full
@@ -4043,25 +4103,122 @@ pub const PC_LINK_PORT: u16 = 51210;
 /// The most PCs that send to one receiving PC at a time
 pub const PC_LINK_MAX_PEERS: usize = 4;
 
+/// How long pairing stays open on the receiving PC (seconds)
+pub const PC_LINK_PAIRING_SECONDS: u32 = 120;
+
 /// PC audio link (developer mode): one PC sends what it plays to another PC
 /// over the local network, and that PC plays it through its headphones.
-/// Not encrypted and not authenticated: for a network the user trusts.
+/// The PCs pair once (the receiving PC shows a 6-digit code, the sending
+/// PC types it); only paired PCs are heard, and every packet is encrypted.
+/// A settings.json of an older version (without the fields below, or
+/// without `pc_link`) loads with their defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct PcLinkSettings {
-    /// "off"; "send": this PC's audio goes to `host`; "receive": the audio
-    /// other PCs send plays on this PC
+    /// "off"; "send": this PC's audio goes to the paired PC `send_to`;
+    /// "receive": the audio paired PCs send plays on this PC
     pub role: String,
-    /// send: the receiving PC's address (IPv4 or IPv6) or name
+    /// send: the receiving PC's address (IPv4 or IPv6) or name, typed by
+    /// the user: used instead of finding `send_to` on the network; "" finds
+    /// it (pc_link.scan's discovery, again whenever it stops answering)
     pub host: String,
     /// The UDP port: send: the receiving PC's, receive: the one listened on
+    /// (discovery and pairing use it too)
     pub port: u16,
+    /// The PCs paired with this one, oldest first. A pairing works both
+    /// ways round (either PC may send later). Written by the core only:
+    /// after pc_link.pair on the sending PC, after a PC paired while
+    /// pairing was open on this one, and by pc_link.forget; settings.set
+    /// keeps the core's list whatever it carries. The keys are never here
+    /// (nor anywhere in IPC): the core keeps them apart, protected for this
+    /// Windows user.
+    pub paired: Vec<PcLinkPaired>,
+    /// send: the paired PC (PcLinkPaired::id) this PC sends to; "" none
+    /// chosen yet (error.pc_link_not_paired)
+    pub send_to: String,
+    /// send: the receiving PC's headset microphone plays on this PC
+    pub mic: bool,
+    /// send: where it plays: a Windows output's id (a virtual cable, so
+    /// that apps on this PC can record it); "" Windows' default output
+    pub mic_output: String,
 }
 
 impl Default for PcLinkSettings {
     fn default() -> Self {
-        PcLinkSettings { role: "off".into(), host: String::new(), port: PC_LINK_PORT }
+        PcLinkSettings {
+            role: "off".into(),
+            host: String::new(),
+            port: PC_LINK_PORT,
+            paired: Vec::new(),
+            send_to: String::new(),
+            mic: false,
+            mic_output: String::new(),
+        }
     }
+}
+
+/// A PC paired with this one (PcLinkSettings::paired)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct PcLinkPaired {
+    /// Its install id: 32 lowercase hex digits
+    pub id: String,
+    /// Its computer name when it paired
+    pub name: String,
+}
+
+/// A receiving PC that answered pc_link.scan (PcLinkState::found)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct PcLinkFound {
+    /// Its install id: 32 lowercase hex digits
+    pub id: String,
+    /// Its computer name, as it says
+    pub name: String,
+    /// The address it answered from (IPv4 or IPv6, without the port)
+    pub address: String,
+    /// It is in PcLinkSettings::paired
+    pub paired: bool,
+    /// Pairing is open there now: pc_link.pair with its code works
+    pub pairing_open: bool,
+}
+
+/// Pairing is open on this (receiving) PC (PcLinkState::pairing): no code
+/// here, the state goes to every client
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct PcLinkPairingOpen {
+    /// Seconds until pairing closes by itself (from PC_LINK_PAIRING_SECONDS)
+    pub seconds_left: u32,
+    /// Wrong codes tried so far (pairing closes at 3, with
+    /// error.pc_link_pairing_attempts)
+    pub failures: u32,
+}
+
+/// The answer of pc_link.pairing_open: the code for the client that opened
+/// pairing
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct PcLinkPairingCode {
+    /// Six digits, to be typed on the sending PC
+    pub code: String,
+    /// Seconds until pairing closes by itself (from PC_LINK_PAIRING_SECONDS)
+    pub seconds_left: u32,
+    /// Wrong codes tried so far (pairing closes at 3, with
+    /// error.pc_link_pairing_attempts)
+    pub failures: u32,
+}
+
+/// The last pairing, on either PC (PcLinkState::pair_progress): while it
+/// runs and after it ended, until the next one or the role changes
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct PcLinkPairProgress {
+    /// The other PC's install id (32 hex digits) and name ("" until known)
+    pub id: String,
+    pub name: String,
+    /// "pairing" (sending PC: pc_link.pair runs), "paired" or "failed"
+    pub status: String,
+    /// "failed": why (error.pc_link_*: wrong code, pairing closed or timed
+    /// out, no answer, busy, mismatch)
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub error: Option<Msg>,
 }
 
 /// PC audio link while its role is "send" or "receive" (Snapshot::pc_link,
@@ -4070,9 +4227,11 @@ impl Default for PcLinkSettings {
 pub struct PcLinkState {
     /// "send" or "receive"
     pub role: String,
-    /// Why it does not run (error.pc_link_*: no address set, the port is
-    /// taken, the address does not resolve, no audio to capture); None:
-    /// it runs
+    /// Why it does not run (error.pc_link_*: the port is taken, the
+    /// address does not resolve, no audio to capture; send: no paired PC
+    /// chosen (not_paired), the paired PC not found on the network
+    /// (not_found), found but it does not accept this PC (not_accepted));
+    /// None: it runs
     #[ts(optional = nullable)]
     #[serde(default)]
     pub error: Option<Msg>,
@@ -4095,11 +4254,55 @@ pub struct PcLinkState {
     /// on Windows' default output
     #[serde(default)]
     pub direct: bool,
+    /// send: the paired PC sent to (PcLinkSettings::send_to) has set up a
+    /// session with this one: it accepts this PC. False while it is being
+    /// looked for or does not answer.
+    #[serde(default)]
+    pub connected: bool,
+    /// send: where that PC was found ("" not yet; the typed host when set)
+    #[serde(default)]
+    pub target_address: String,
+    /// send: a pc_link.scan runs
+    #[serde(default)]
+    pub scanning: bool,
+    /// send: the receiving PCs the last pc_link.scan found (paired or not),
+    /// in the order they answered
+    #[serde(default)]
+    pub found: Vec<PcLinkFound>,
+    /// receive: pairing is open: its time and the wrong codes (the code is
+    /// only in the answer of pc_link.pairing_open); None: closed
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub pairing: Option<PcLinkPairingOpen>,
+    /// The last pairing, on either PC: running, done or failed
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub pair_progress: Option<PcLinkPairProgress>,
+    /// send: the receiving PC's microphone arrives (within the last second;
+    /// PcLinkSettings::mic on)
+    #[serde(default)]
+    pub mic_arriving: bool,
+    /// send: microphone packets arrived, and lost on the way
+    #[ts(type = "number")]
+    #[serde(default)]
+    pub mic_packets: u64,
+    #[ts(type = "number")]
+    #[serde(default)]
+    pub mic_lost: u64,
+    /// send: why the microphone does not play here (error.pc_link_mic_*:
+    /// its output is missing); None: it plays, or it is off. Apart from
+    /// `error`: the audio still goes out.
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub mic_error: Option<Msg>,
 }
 
 /// A PC that sends its audio to this one (PcLinkState::peers)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
 pub struct PcLinkPeer {
+    /// Its install id (32 hex digits): one of PcLinkSettings::paired
+    #[serde(default)]
+    pub id: String,
     /// The name the sending PC gave (its computer name), "" before it did
     pub name: String,
     /// Audio packets arrived, and lost on the way (sequence gaps)
@@ -4110,6 +4313,10 @@ pub struct PcLinkPeer {
     /// Its audio is playing: in the stream (the first peer while `direct`)
     /// or on Windows' default output
     pub playing: bool,
+    /// It asked for the headset microphone and gets it (the headset's
+    /// microphone is open for it)
+    #[serde(default)]
+    pub mic: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -4715,6 +4922,23 @@ fn default_hearing_aid_volume() -> i8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pc_link_settings_of_the_first_version_still_load() {
+        let old: PcLinkSettings =
+            serde_json::from_value(serde_json::json!({"role": "send", "host": "pc2", "port": 50000})).unwrap();
+        assert_eq!(
+            old,
+            PcLinkSettings { role: "send".into(), host: "pc2".into(), port: 50000, ..PcLinkSettings::default() }
+        );
+        assert!(old.paired.is_empty() && old.send_to.is_empty() && !old.mic && old.mic_output.is_empty());
+        // Peers and states of the first version too
+        let peer: PcLinkPeer =
+            serde_json::from_value(serde_json::json!({"name": "A", "packets": 1, "lost": 0, "playing": true})).unwrap();
+        assert!(peer.id.is_empty() && !peer.mic);
+        let state: PcLinkState = serde_json::from_value(serde_json::json!({"role": "receive"})).unwrap();
+        assert!(state.found.is_empty() && state.pairing.is_none() && state.pair_progress.is_none());
+    }
 
     #[test]
     fn mic_processing_reads_the_old_noise_suppression_switch() {

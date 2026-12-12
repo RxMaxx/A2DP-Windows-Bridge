@@ -41,6 +41,7 @@ use voice_link::PcmProducer;
 
 use crate::messages::Msg;
 use crate::mute_output::OutputMute;
+use crate::pc_link::RemoteMic;
 use crate::service::Inner;
 use crate::stream::{
     DefaultDeviceGuard, DiscontinuityLog, SourceRequest, StreamInfo, StreamRequest, StreamState, VolumeSync,
@@ -344,13 +345,20 @@ impl Drop for LeAudioPath {
 
 /// The le-decode thread's output: the voice link's queue in front of the
 /// [`MicOutput`] (the renderer's drift control absorbs the headset's clock;
-/// the decode thread has none of its own)
-struct ProducerOut(PcmProducer);
+/// the decode thread has none of its own), and the paired sending PCs that
+/// ask for the microphone (PC audio link; RemoteMic never waits)
+struct ProducerOut {
+    out: PcmProducer,
+    remote: Option<(Arc<RemoteMic>, u32)>,
+}
 
 impl PcmOut for ProducerOut {
     fn push(&mut self, mono_i16: &[i16]) {
+        if let Some((remote, rate)) = &self.remote {
+            remote.push(*rate, 1, mono_i16);
+        }
         // What does not fit counts as the queue's overflow
-        self.0.push(mono_i16);
+        self.out.push(mono_i16);
     }
 }
 
@@ -367,14 +375,21 @@ pub struct LeMicPath {
 
 impl LeMicPath {
     /// Opens `target` at the stream's source rate and starts decoding into
-    /// it, through the processing `dsp` asks for
-    pub fn start(rx: LeRxHandle, target: &MicTarget, dsp: voice_link::MicDsp) -> Result<LeMicPath, String> {
+    /// it, through the processing `dsp` asks for (and into `remote`, the
+    /// PC audio link's sending PCs that ask for it)
+    pub fn start(
+        rx: LeRxHandle,
+        target: &MicTarget,
+        dsp: voice_link::MicDsp,
+        remote: Option<Arc<RemoteMic>>,
+    ) -> Result<LeMicPath, String> {
         let rate = rx.sample_rate;
         let frame_us = rx.frame_us;
         let mut output = MicOutput::open(target, rate)?;
         let mut producer = output.producer().ok_or("the microphone output has no producer")?;
         producer.set_processing(dsp, rate);
-        let pipeline = LeRxPipeline::start(rx, Box::new(ProducerOut(producer)))?;
+        let out = ProducerOut { out: producer, remote: remote.map(|r| (r, rate)) };
+        let pipeline = LeRxPipeline::start(rx, Box::new(out))?;
         tracing::info!("LE Audio: microphone to {target} at {rate} Hz");
         Ok(LeMicPath { pipeline: Some(pipeline), output: Some(output), target: target.clone(), rate, frame_us })
     }
@@ -436,9 +451,10 @@ pub fn start_mic(
     target: &MicTarget,
     stream: u32,
     dsp: voice_link::MicDsp,
+    remote: Option<Arc<RemoteMic>>,
 ) -> Result<Option<LeMicPath>, String> {
     let Some(rx) = started.rx.take() else { return Ok(None) };
-    LeMicPath::start(rx, &target.nth(stream), dsp).map(Some).inspect_err(|e| {
+    LeMicPath::start(rx, &target.nth(stream), dsp, remote).map(Some).inspect_err(|e| {
         tracing::error!("LE Audio: microphone: {e}");
     })
 }
@@ -1370,7 +1386,8 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             && let Some(w) = auto_watch.as_mut()
         {
             let now = Instant::now();
-            let recording = w.poll(le.mic_output.as_deref(), now, Some(&waker));
+            let remote = inner.pc_link.remote_mic().wanted();
+            let recording = w.poll(le.mic_output.as_deref(), now, Some(&waker), remote);
             switch_mic = auto_mic.switch(mic_live.get(), recording, now);
         }
         // Another LC3 choice (LC3 or LC3 LL, a preset) saved while it
@@ -1726,7 +1743,7 @@ fn open_mic(
     note: &mut Option<Msg>,
 ) -> Option<LeMicPath> {
     let target = target?;
-    match start_mic(started, target, stream, inner.mic_dsp.clone()) {
+    match start_mic(started, target, stream, inner.mic_dsp.clone(), Some(inner.pc_link.remote_mic())) {
         Ok(Some(m)) => {
             inner.voice_status(Some(m.status()));
             *note = None;
@@ -2985,7 +3002,7 @@ mod tests {
     #[test]
     fn the_decode_thread_pushes_into_the_voice_link_queue() {
         let (producer, mut consumer) = voice_link::pcm_channel(4);
-        let mut out = ProducerOut(producer);
+        let mut out = ProducerOut { out: producer, remote: Some((Arc::default(), 16_000)) };
         out.push(&[1, 2, 3]);
         out.push(&[4, 5]);
         let mut got = [0i16; 4];
@@ -3007,7 +3024,7 @@ mod tests {
             preset: "16_2_1".into(),
             stats: Arc::default(),
         };
-        let mic = LeMicPath::start(rx, &MicTarget::Wav(path.clone()), voice_link::MicDsp::new()).unwrap();
+        let mic = LeMicPath::start(rx, &MicTarget::Wav(path.clone()), voice_link::MicDsp::new(), None).unwrap();
         assert_eq!(mic.rate(), 16000);
         let status = mic.status();
         assert_eq!((status.codec.as_str(), status.link.as_str(), status.rate), ("lc3", "le", 16000));

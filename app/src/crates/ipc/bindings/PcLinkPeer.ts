@@ -5,6 +5,10 @@
  */
 export type PcLinkPeer = { 
 /**
+ * Its install id (32 hex digits): one of PcLinkSettings::paired
+ */
+id: string, 
+/**
  * The name the sending PC gave (its computer name), "" before it did
  */
 name: string, 
@@ -16,4 +20,9 @@ packets: number, lost: number,
  * Its audio is playing: in the stream (the first peer while `direct`)
  * or on Windows' default output
  */
-playing: boolean, };
+playing: boolean, 
+/**
+ * It asked for the headset microphone and gets it (the headset's
+ * microphone is open for it)
+ */
+mic: boolean, };
