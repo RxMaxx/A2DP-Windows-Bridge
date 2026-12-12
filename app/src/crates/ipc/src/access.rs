@@ -110,6 +110,12 @@ pub fn access(m: &Method) -> Access {
         | Method::AuracastReceivers => Open,
         // Developer mode and what it sets, the chip and firmware settings
         Method::SettingsSet { .. } => Depends,
+        // Files at a path the client names, and the service's protected
+        // folder replaced or emptied
+        Method::SettingsBackup { .. }
+        | Method::SettingsInspectBackup { .. }
+        | Method::SettingsRestore { .. }
+        | Method::SettingsReset => NotInService,
         Method::AdapterList
         | Method::AdapterWindowsDevices { .. }
         | Method::AdapterRestart

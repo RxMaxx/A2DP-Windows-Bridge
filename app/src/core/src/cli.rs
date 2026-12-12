@@ -1852,6 +1852,8 @@ fn stream_session(
             Ok(ServiceEvent::SharedRadio(_)) => {}
             // The set is kept with the saved device; merging is the UI core's
             Ok(ServiceEvent::LeSetLearned) => {}
+            // The entry moved already; profiles are the UI core's
+            Ok(ServiceEvent::LeIdentityLearned(_)) => {}
             // Over TCP there is no USB adapter to tell
             Ok(ServiceEvent::Adapter(..)) => {}
             // Keyboards and mice have their own mode (--hid-test)

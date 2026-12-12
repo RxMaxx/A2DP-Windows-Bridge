@@ -338,7 +338,7 @@ Un adaptador que BlueCaster no puede usar (algunos modelos de MediaTek y Qualcom
 | Métodos abreviados de teclado | **Restablecer el retraso del audio**: **Ninguno** (el valor predeterminado), **Ctrl+Alt+R**, **Ctrl+Alt+S**, **Ctrl+Shift+F9** o **Ctrl+Alt+F12**. El método abreviado funciona en todas las aplicaciones, también en los juegos (consulte [Retardo que aumenta](#growing-delay)) |
 | Notificaciones | **Notificar cuando se conecta un dispositivo** (activado de forma predeterminada); **Avisar cuando la batería esté baja**: **Por debajo del 20%** (el valor predeterminado), **Por debajo del 10%**, **Por debajo del 5%** o **Nunca**, una vez por conexión |
 | Actualizaciones | **Buscar actualizaciones**, **Buscar actualizaciones al iniciar**, **Incluir versiones preliminares al buscar actualizaciones**, **Actualizar ahora** (consulte [Actualizaciones](#updates)) |
-| Avanzado | **Modo de desarrollador** (consulte [Opciones avanzadas y modo de desarrollador](advanced#developer-mode)), **Abrir la carpeta de configuración**, **Ejecutar la configuración inicial** |
+| Avanzado | **Modo de desarrollador** (consulte [Opciones avanzadas y modo de desarrollador](advanced#developer-mode)), **Abrir la carpeta de configuración**, **Ejecutar la configuración inicial**, **Crear copia**, **Restaurar**, **Restablecer todos los ajustes** |
 
 **Salir de BlueCaster** está al final de la página. **Acerca de** muestra la versión, las licencias y el diálogo de los cables de audio virtuales.
 
@@ -395,6 +395,16 @@ BlueCaster guarda su configuración, los dispositivos guardados, los emparejamie
 
 {: .warning }
 No ejecute BlueCaster en dos instalaciones con la misma carpeta a la vez.
+
+## Copia de seguridad, restauración y restablecimiento {#backup}
+
+**Configuración > Copia de seguridad** guarda sus ajustes, perfiles, dispositivos guardados y archivos de firmware en un solo archivo .zip.
+
+- **Crear copia** pregunta dónde guardar el archivo. Active **Incluir emparejamientos** para conservar también los emparejamientos de sus auriculares. Las claves de emparejamiento siguen cifradas, así que solo la misma cuenta de Windows puede restaurarlas.
+- **Restaurar** abre una copia de seguridad y muestra cuándo se creó. La restauración reemplaza sus ajustes y dispositivos guardados actuales, y también los emparejamientos si la copia los incluye. Los emparejamientos que no están en la copia se conservan. No se puede restaurar una copia de una versión más reciente de BlueCaster.
+- **Restablecer todos los ajustes** elimina sus ajustes, perfiles, dispositivos guardados y emparejamientos. Tendrá que volver a emparejar sus auriculares. Los archivos de firmware, los registros y el controlador del adaptador se conservan. **Crear copia primero** guarda una copia de seguridad antes del restablecimiento.
+
+La transmisión se detiene durante una restauración o un restablecimiento, y BlueCaster se reinicia automáticamente. Los registros no forman parte de una copia de seguridad.
 
 ## Modo CLI {#cli-mode}
 
@@ -905,4 +915,5 @@ En el registro, `signaling connection failed (0x66)` significa que los auricular
 #### Reconexión {#reconnecting}
 
 - BlueCaster restablece automáticamente una conexión perdida, hasta 10 intentos, y también al reanudarse el PC tras la suspensión.
+- BlueCaster vuelve a conectar los auriculares al iniciar sesión en Windows si seguían conectados al apagar o reiniciar el PC. Esto no ocurre después de **Desconectar** o **Salir**.
 - Desactive **Dispositivos de audio > Reconectar automáticamente** si cambia los auriculares entre el PC y un teléfono apagándolos y encendiéndolos. BlueCaster libera entonces el adaptador tras una conexión perdida. Vuelva a conectar los auriculares con **Conectar** en Inicio.

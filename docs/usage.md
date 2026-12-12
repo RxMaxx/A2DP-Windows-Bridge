@@ -337,7 +337,7 @@ An adapter BlueCaster cannot use (some MediaTek and Qualcomm models) keeps its d
 | Keyboard shortcuts | **Reset audio delay**: **None** (the default), **Ctrl+Alt+R**, **Ctrl+Alt+S**, **Ctrl+Shift+F9** or **Ctrl+Alt+F12**. The shortcut works in every app, including games (see [Delay that grows](#growing-delay)) |
 | Notifications | **Notify when a device connects** (on by default); **Notify when the battery is low**: **Below 20%** (the default), **Below 10%**, **Below 5%** or **Never**, once per connection |
 | Updates | **Check for Updates**, **Check for Updates on Startup**, **Include Pre-releases in Update Checks**, **Update now** (see [Updates](#updates)) |
-| Advanced | **Developer mode** (see [Advanced and Developer Mode](advanced#developer-mode)), **Open Settings Folder**, **Run setup** |
+| Advanced | **Developer mode** (see [Advanced and Developer Mode](advanced#developer-mode)), **Open Settings Folder**, **Run setup**, **Back up**, **Restore**, **Reset all settings** |
 
 **Quit BlueCaster** is at the bottom. **About** shows the version, the licenses and the virtual audio cables' dialog.
 
@@ -394,6 +394,16 @@ BlueCaster keeps its settings, saved devices, pairings and logs in `%AppData%\Bl
 
 {: .warning }
 Don't run BlueCaster on two installations with the same folder at the same time.
+
+## Backup, Restore and Reset {#backup}
+
+**Settings > Backup** saves your settings, profiles, saved devices and firmware files to one .zip file.
+
+- **Back up** asks where to save the file. Turn on **Include pairings** to keep your headphones' pairings too. The pairing keys stay encrypted, so only the same Windows account can restore them.
+- **Restore** opens a backup and shows when it was created. Restoring replaces your current settings and saved devices, and the pairings if the backup has them. Pairings that are not in the backup are kept. A backup from a newer version of BlueCaster can't be restored.
+- **Reset all settings** removes your settings, profiles, saved devices and pairings. You'll need to pair your headphones again. Firmware files, logs and the adapter's driver are kept. **Back up first** saves a backup before the reset.
+
+Streaming stops during a restore or reset, and BlueCaster restarts automatically. Logs are not part of a backup.
 
 ## CLI Mode {#cli-mode}
 
@@ -904,4 +914,5 @@ In the log, `signaling connection failed (0x66)` means the headphones kept the k
 #### Reconnecting {#reconnecting}
 
 - BlueCaster reconnects a lost connection automatically, up to 10 attempts, and after the PC wakes from sleep.
+- BlueCaster reconnects the headphones when you sign in to Windows if they were still connected at shutdown or restart. This doesn't happen after **Disconnect** or **Exit**.
 - Turn off **Audio Devices > Reconnect automatically** if you switch the headphones between the PC and a phone by turning them off and on. BlueCaster then releases the adapter after a lost connection. Reconnect with **Connect** on Home.

@@ -72,6 +72,11 @@ const IDLE_LISTEN_CHECK: Duration = Duration::from_secs(30);
 /// not there or did not start
 const IDLE_LISTEN_RETRY: Duration = Duration::from_secs(300);
 
+/// How long [`CoreState::resume_last_session`] waits for a USB adapter after
+/// the core started, and how often it looks
+const RESUME_ADAPTER_WAIT: Duration = Duration::from_secs(60);
+const RESUME_ADAPTER_TICK: Duration = Duration::from_secs(2);
+
 /// How long the "connected" balloon waits for the battery: HFP is opened once
 /// the stream is established, so the level often comes just after it
 const BATTERY_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
@@ -240,6 +245,18 @@ fn wants_idle_listen(settings: &CoreSettings, profiles: &[CoreProfile], state: S
         && profiles.iter().any(|p| !p.le_audio)
 }
 
+/// The profile [`CoreState::resume_last_session`] connects: the last one,
+/// when its session was still running as BlueCaster stopped, reconnecting
+/// is on and nothing was started since
+fn session_to_resume(settings: &CoreSettings, profiles: &[CoreProfile], state: StreamState) -> Option<String> {
+    (settings.setup_done
+        && settings.auto_reconnect
+        && settings.resume_session
+        && matches!(state, StreamState::Idle | StreamState::Error)
+        && profiles.iter().any(|p| p.name == settings.last_profile))
+    .then(|| settings.last_profile.clone())
+}
+
 /// What measure.play does with the stream's source: (the source to play,
 /// the one to give back later). `back` is what an earlier play kept.
 fn measure_swap(
@@ -292,6 +309,12 @@ pub(crate) fn bad_request(code: &str, method: &str, why: String) -> ErrorInfo {
 /// Developer mode is on (the HID host's requests)
 fn developer(state: &CoreState) -> Result<(), ErrorInfo> {
     if state.service.settings().debug_mode { Ok(()) } else { Err(err("developer.off", "ipc.error.developer_only")) }
+}
+
+/// Not while the core runs as a service (the server refuses such requests
+/// already: ipc::access)
+fn not_in_service_mode() -> Result<(), ErrorInfo> {
+    if paths::service_mode() { Err(err(ipc::access::NOT_IN_SERVICE, "error.not_in_service")) } else { Ok(()) }
 }
 
 /// A result as JSON (plain data: it cannot fail)
@@ -3637,6 +3660,10 @@ impl CoreState {
                 self.merge_le_sets();
                 return;
             }
+            ServiceEvent::LeIdentityLearned(moved) => {
+                self.move_to_identity(&moved);
+                return;
+            }
             // The adapter a stack opened, or none any more
             ServiceEvent::Adapter(ids, instance) => {
                 let active = ids.map(|(vid, pid)| active_adapter(vid, pid, instance.as_deref(), &s.adapter.adapters));
@@ -3833,6 +3860,28 @@ impl CoreState {
             self.service.set_settings(settings);
         }
         // The addresses of the set too
+        self.refresh_devices();
+    }
+
+    /// An LE Audio device's entry moved from its private address to its
+    /// identity (issue #827): its profiles and saved volume follow
+    fn move_to_identity(&self, moved: &le_sets::Merge) {
+        let dir = self.config_dir();
+        let _tx = self.service.settings_tx();
+        let mut settings = self.service.settings();
+        let merges = std::slice::from_ref(moved);
+        let mut list = profiles::load(&dir);
+        if le_sets::move_profiles(&mut list, merges, &devices::load_le(&dir)) {
+            let (_, s) = self.snapshot();
+            let active = s.active_profile.filter(|a| list.iter().any(|p| &p.name == a));
+            if self.save_profiles(&list, active).is_err() {
+                tracing::warn!("devices: saving the profiles of a device moved to its identity failed");
+            }
+        }
+        if le_sets::move_volumes(&mut settings.saved_volumes, merges) {
+            let _ = settings.save(&dir);
+            self.service.set_settings(settings);
+        }
         self.refresh_devices();
     }
 
@@ -4290,6 +4339,8 @@ impl CoreState {
         // The microphone's codec chosen, as the codec: only with Auto-select off
         set_mic_codec(&mut req, p, settings.auto_codec);
         self.set_active_profile_as(Some(name.to_string()), remember);
+        // A shutdown before Disconnect: the next start connects it again
+        self.remember_session(true);
         self.begin_stream(req, Some(name.to_string()));
         Ok(())
     }
@@ -4772,7 +4823,16 @@ impl CoreState {
         r
     }
 
+    /// The user's Disconnect (Home, the tray, stream.stop): the next start
+    /// of the app connects nothing
     pub fn stop(&self) {
+        self.remember_session(false);
+        self.end_stream();
+    }
+
+    /// Ends the stream as Disconnect does, but a later start of the app
+    /// still connects the session again (the console's user changed)
+    pub(crate) fn end_stream(&self) {
         *self.manual_disconnect.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let service = self.service.clone();
         let ticket = service.ticket();
@@ -4837,6 +4897,61 @@ impl CoreState {
             .expect("spawning the idle listen thread");
     }
 
+    /// Settings.resume_session, saved when it changes
+    fn remember_session(&self, running: bool) {
+        let _tx = self.service.settings_tx();
+        let mut s = self.service.settings();
+        if s.resume_session != running {
+            s.resume_session = running;
+            if let Err(e) = s.save(&self.config_dir()) {
+                tracing::warn!("settings: the running session was not saved: {e}");
+            }
+            self.service.set_settings(s);
+        }
+    }
+
+    /// Connects the session that was running when the PC shut down or
+    /// restarted (issue #829): once, a few seconds after the core started
+    /// (service mode: after the user signed in, when the agent connected),
+    /// as soon as an adapter is there. Only with reconnecting on, and not
+    /// after Disconnect or Exit. The headphones are paged this one time;
+    /// after that, idle listening waits for them to connect by themselves.
+    pub fn resume_last_session(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new().name("resume-session".into()).spawn(move || {
+            std::thread::sleep(IDLE_LISTEN_INITIAL_WAIT);
+            let started = Instant::now();
+            loop {
+                let Some(state) = weak.upgrade() else { return };
+                let Some(name) = state.session_to_resume() else { return };
+                if state.service.adapter_available() {
+                    tracing::info!(
+                        "start: connecting {} again, it was in use when BlueCaster last stopped",
+                        bluecaster_core::diag::quoted(&name)
+                    );
+                    if let Err(e) = state.start_profile(&name) {
+                        tracing::warn!("start: the last session does not start: {}", e.message.key);
+                    }
+                    return;
+                }
+                if started.elapsed() >= RESUME_ADAPTER_WAIT {
+                    tracing::info!("start: no adapter, the last session is not connected");
+                    return;
+                }
+                drop(state);
+                std::thread::sleep(RESUME_ADAPTER_TICK);
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("start: cannot spawn the session resume: {e}");
+        }
+    }
+
+    fn session_to_resume(&self) -> Option<String> {
+        let state = self.with_snapshot(|s| s.stream.state);
+        session_to_resume(&self.service.settings(), &profiles::load(&self.config_dir()), state)
+    }
+
     fn wants_idle_listen(&self) -> bool {
         let state = self.with_snapshot(|s| s.stream.state);
         wants_idle_listen(&self.service.settings(), &profiles::load(&self.config_dir()), state)
@@ -4854,9 +4969,36 @@ impl CoreState {
         !s.tray_click_opens_window && !s.flyout_with_quick_settings
     }
 
+    /// Exit (the tray, the window, app.quit): the next start connects
+    /// nothing. Windows shutting down ends the process without it.
     pub fn quit(&self) {
+        self.remember_session(false);
         self.default_input.release_now();
         self.publish(Event::Bye);
+        (self.quit)();
+    }
+
+    /// Settings > Restore and Reset all: the core stops as for Exit (the
+    /// stream ends, the adapter is released), `change` is applied to the
+    /// folder, and the core starts again (resident.rs). No Bye: the
+    /// window stays and reconnects.
+    /// Start with Windows as restored or reset settings have it, written
+    /// only when that differs from now (as settings.set does)
+    fn autostart_as(&self, enabled: bool, minimized: bool) {
+        let base = self.service.settings();
+        let mut after = base.clone();
+        after.start_with_windows = enabled;
+        after.start_minimized = minimized;
+        if autostart_changed(&base, &after)
+            && let Err(e) = apply_autostart(enabled, minimized)
+        {
+            tracing::warn!("start with Windows after the settings changed: {e}");
+        }
+    }
+
+    pub fn restart_with(&self, change: crate::settings_backup::Change) {
+        crate::settings_backup::schedule(change);
+        self.default_input.release_now();
         (self.quit)();
     }
 
@@ -6561,6 +6703,38 @@ impl CoreState {
             Method::AppHiddenToTray => {
                 self.hidden_to_tray();
                 Ok(Value::Null)
+            }
+            Method::SettingsBackup { path, pairings } => {
+                not_in_service_mode()?;
+                blocking(Box::new(move |me| {
+                    crate::settings_backup::create(&me.config_dir(), Path::new(&path), pairings).map(|b| json(&b))
+                }))
+                .await
+            }
+            Method::SettingsInspectBackup { path } => {
+                not_in_service_mode()?;
+                blocking(Box::new(move |_| crate::settings_backup::inspect(Path::new(&path)).map(|r| json(&r.info))))
+                    .await
+            }
+            Method::SettingsRestore { path } => {
+                not_in_service_mode()?;
+                blocking(Box::new(move |me| {
+                    let r = crate::settings_backup::inspect(Path::new(&path))?;
+                    me.autostart_as(r.start_with_windows, r.start_minimized);
+                    me.restart_with(crate::settings_backup::Change::Restore(Box::new(r)));
+                    Ok(Value::Null)
+                }))
+                .await
+            }
+            Method::SettingsReset => {
+                not_in_service_mode()?;
+                blocking(Box::new(|me| {
+                    let defaults = CoreSettings::default();
+                    me.autostart_as(defaults.start_with_windows, defaults.start_minimized);
+                    me.restart_with(crate::settings_backup::Change::Reset);
+                    Ok(Value::Null)
+                }))
+                .await
             }
             Method::AppQuit => {
                 self.quit();
@@ -9102,6 +9276,47 @@ mod tests {
         CoreState::new(Arc::new(Service::new(options, tx)), Box::new(|_| {}), Box::new(|| {}), Box::new(|_| {}))
     }
 
+    /// An LE Audio device added from a scan under its private address told
+    /// its identity on the first connection (issue #827): its profile and
+    /// volume move there, and with its classic side it is one device
+    #[test]
+    fn an_le_device_moved_to_its_identity_takes_its_profile_and_volume() {
+        let dir = std::env::temp_dir().join(format!("bluecaster-state-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
+        let (rpa, identity) = ("4A:00:00:00:00:01", "00:A2:D0:00:00:80");
+        devices::save_le(&dir, rpa, "PX8").unwrap();
+        let profile = CoreProfile {
+            name: "PX8 LE Audio".into(),
+            device_address: rpa.into(),
+            device_name: "PX8".into(),
+            le_audio: true,
+            ..CoreProfile::default()
+        };
+        profiles::save(&dir, &[profile]).unwrap();
+        let mut settings = CoreSettings::default();
+        settings.saved_volumes.insert(rpa.into(), 40);
+        settings.save(&dir).unwrap();
+        let state = state_in(&dir);
+
+        // What the LE Audio session did, then told the core
+        let seen = [(identity.to_string(), "PX8".to_string())];
+        assert!(devices::move_le_to_identity(&dir, rpa, identity, &seen).unwrap());
+        state.on_service_event(ServiceEvent::LeIdentityLearned(le_sets::Merge {
+            keep: identity.into(),
+            drop: rpa.into(),
+        }));
+        let s = state.snapshot().1;
+        assert_eq!(s.profiles[0].device_address, identity);
+        assert_eq!(state.service.settings().saved_volumes.get(identity), Some(&40));
+        assert!(!state.service.settings().saved_volumes.contains_key(rpa));
+        let saved: Vec<(String, bool)> =
+            s.devices.iter().filter(|d| d.saved).map(|d| (d.address.clone(), d.le_audio)).collect();
+        assert!(saved.contains(&(identity.to_string(), true)) && saved.contains(&(identity.to_string(), false)));
+        assert!(!saved.iter().any(|(a, _)| a == rpa));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Both earbuds of a pair saved as two devices: one entry, at startup
     /// (set known from before) or once a connection learns the set
     #[test]
@@ -9533,6 +9748,35 @@ mod tests {
         // Falls back to first classic profile when last_profile differs
         assert_eq!(find_classic_profile(&list, "Other", "C8:7B:23:4C:3E:82").as_deref(), Some("Bose | AAC"));
         assert_eq!(find_classic_profile(&list, "Bose | SBC XQ", "00:11:22:33:44:55"), None);
+    }
+
+    #[test]
+    fn the_session_running_at_shutdown_resumes_at_start() {
+        let settings = CoreSettings {
+            setup_done: true,
+            auto_reconnect: true,
+            resume_session: true,
+            last_profile: "PX8 | LE".into(),
+            ..CoreSettings::default()
+        };
+        // An LE Audio profile resumes too: LE devices never connect by
+        // themselves, so idle listening cannot bring them back
+        let le = CoreProfile { name: "PX8 | LE".into(), le_audio: true, ..CoreProfile::default() };
+        let list = std::slice::from_ref(&le);
+        assert_eq!(session_to_resume(&settings, list, StreamState::Idle).as_deref(), Some("PX8 | LE"));
+        assert_eq!(session_to_resume(&settings, list, StreamState::Error).as_deref(), Some("PX8 | LE"));
+        // Something connected meanwhile (the headphones by themselves)
+        assert_eq!(session_to_resume(&settings, list, StreamState::Connecting), None);
+        assert_eq!(session_to_resume(&settings, list, StreamState::Streaming), None);
+        // After Disconnect or Exit, with reconnecting off, before the setup
+        // is done, or with the profile gone
+        let stopped = CoreSettings { resume_session: false, ..settings.clone() };
+        assert_eq!(session_to_resume(&stopped, list, StreamState::Idle), None);
+        let off = CoreSettings { auto_reconnect: false, ..settings.clone() };
+        assert_eq!(session_to_resume(&off, list, StreamState::Idle), None);
+        let new = CoreSettings { setup_done: false, ..settings.clone() };
+        assert_eq!(session_to_resume(&new, list, StreamState::Idle), None);
+        assert_eq!(session_to_resume(&settings, &[], StreamState::Idle), None);
     }
 
     #[test]

@@ -562,6 +562,10 @@ pub enum ServiceEvent {
     /// LE Audio: a connection learned a coordinated set
     /// (le_audio_sets.txt): saved entries of one set become one
     LeSetLearned,
+    /// LE Audio: a device saved under a private address told its identity
+    /// address, and its entry moved there (issue #827): its profiles and
+    /// volume follow (`keep`: the identity, `drop`: the private address)
+    LeIdentityLearned(crate::le_sets::Merge),
     /// The USB adapter (VID, PID) a stack started on and its device
     /// instance ID (two of one model differ in that only), or None: the
     /// stack stopped (also a stack over TCP, which has no adapter)
@@ -859,6 +863,10 @@ pub(crate) struct Inner {
     /// options it supports" off / on ([`Service::change_unlisted`]); None
     /// while none is set up
     unlisted_keeps: Mutex<Option<[bool; 2]>>,
+    /// The classic devices (address, name) the last scan found: the
+    /// classic side of an LE Audio device that tells its identity later
+    /// ([`Inner::learn_le_identity`])
+    scan_classic: Mutex<Vec<(String, String)>>,
     /// The A2DP sink tool (developer mode)
     pub(crate) sink: crate::sink::SinkTool,
     /// More headphones (developer mode)
@@ -2129,6 +2137,41 @@ impl Inner {
         }
         self.send_event(ServiceEvent::LeSetLearned);
     }
+
+    /// An LE Audio stream started on one device asked for under a private
+    /// address (saved from a scan before its first pairing), and the
+    /// pairing told its identity address: the saved entry moves there,
+    /// with the classic side the last scan found under it (issue #827: the
+    /// two showed as two devices, and the classic side's codecs were not
+    /// offered). A coordinated set's members are [`Inner::learn_le_set`]'s.
+    pub fn learn_le_identity(&self, host: &BtHost, device: &[u8; 6], streamed: &[LeDeviceId]) {
+        let [id] = streamed else { return };
+        let Some(told) = host.le_devices().into_iter().find(|d| d.id == *id).map(|d| d.addr) else { return };
+        if !moves_to_identity(device, &told) {
+            return;
+        }
+        let (from, to) = (bt_host::addr_str(device), bt_host::addr_str(&told.addr));
+        let sets = self.known_le_sets(Some(host));
+        if sets.group_of(&from).is_some() || sets.group_of(&to).is_some() {
+            return;
+        }
+        let seen = self.scan_classic.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        match crate::devices::move_le_to_identity(&self.opts.config_dir, &from, &to, &seen) {
+            Ok(true) => {
+                self.send_event(ServiceEvent::LeIdentityLearned(crate::le_sets::Merge { keep: to, drop: from }))
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!("LE Audio: moving the device to its identity address: {e}"),
+        }
+    }
+}
+
+/// `asked` is a resolvable private address and `told` another address that
+/// is an identity (public, or random static: top bits 0b11)
+fn moves_to_identity(asked: &[u8; 6], told: &bt_host::LeAddr) -> bool {
+    let asked_rpa = asked[0] & 0xC0 == 0x40;
+    let identity = told.addr_type == bt_host::LeAddr::PUBLIC || told.addr[0] & 0xC0 == 0xC0;
+    asked_rpa && identity && told.addr != *asked
 }
 
 pub struct Service {
@@ -2362,6 +2405,7 @@ impl Service {
             bitpool_change: Mutex::new(None),
             resync_request: AtomicBool::new(false),
             unlisted_keeps: Mutex::new(None),
+            scan_classic: Mutex::new(Vec::new()),
         });
         // Without a window, also while only the tray runs
         let weak = Arc::downgrade(&inner);
@@ -3419,6 +3463,14 @@ impl Service {
         }
     }
 
+    /// A stack runs, or an adapter is there to start one on (USB adapters
+    /// come some seconds after Windows starts)
+    pub fn adapter_available(&self) -> bool {
+        self.host().is_some()
+            || self.inner.opts.hci_tcp.is_some()
+            || crate::adapter::free_winusb_present(&self.inner.adapter_to_open(), self.inner.adapter_filter())
+    }
+
     /// Starts the stack while nothing streams or scans, so that saved
     /// headphones that are turned on find the PC and connect to it
     /// ([`ServiceEvent::DeviceBack`]). Nothing is sent to any device. Only
@@ -3565,6 +3617,8 @@ impl Service {
             on_found(&list);
         });
         let mut list: Vec<ScannedDevice> = classic.iter().map(ScannedDevice::classic).collect();
+        *self.inner.scan_classic.lock().unwrap_or_else(|e| e.into_inner()) =
+            list.iter().filter(|d| !d.name.trim().is_empty()).map(|d| (d.address.clone(), d.name.clone())).collect();
         for d in &list {
             tracing::debug!(
                 "scan: {} \"{}\" rssi {} class {:06x} audio {}",
@@ -4800,6 +4854,20 @@ mod tests {
         assert_eq!(list[0].name, "Buds");
         // No device with its address: still unnamed (the UI shows the address)
         assert_eq!(list[1].name, "");
+    }
+
+    #[test]
+    fn only_a_private_address_moves_to_an_identity() {
+        let rpa = [0x4A, 0, 0, 0, 0, 1];
+        let public = bt_host::LeAddr { addr: [0x00, 0xA2, 0xD0, 0, 0, 0x80], addr_type: bt_host::LeAddr::PUBLIC };
+        let static_random = bt_host::LeAddr { addr: [0xC1, 0, 0, 0, 0, 2], addr_type: bt_host::LeAddr::RANDOM };
+        let other_rpa = bt_host::LeAddr { addr: [0x5B, 0, 0, 0, 0, 3], addr_type: bt_host::LeAddr::RANDOM };
+        assert!(moves_to_identity(&rpa, &public));
+        assert!(moves_to_identity(&rpa, &static_random));
+        // No identity told (the address it connected with), or saved by it already
+        assert!(!moves_to_identity(&rpa, &other_rpa));
+        assert!(!moves_to_identity(&public.addr, &public));
+        assert!(!moves_to_identity(&static_random.addr, &public));
     }
 
     #[test]
