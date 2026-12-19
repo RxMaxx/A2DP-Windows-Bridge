@@ -50,9 +50,6 @@ const fn chip(pid: u16, chip_name: &'static str, fw_name: &'static str, cfg_name
 /// firmware name: see resolve_realtek_pid.
 pub static REALTEK_CHIPS: &[RealtekChip] = &[
     chip(0x8771, "RTL8761BU", "rtl8761bu_fw", "rtl8761bu_config"),
-    // Bluetooth 6.0 (HCI version 0x0E on the 8761 ROM); BTstack's table gets
-    // its entry from btstack-sys (patched_realtek)
-    chip(0x876C, "RTL8761CU", "rtl8761cu_fw", "rtl8761cu_config"),
     chip(0xB82C, "RTL8822BU", "rtl8822bu_fw", "rtl8822bu_config"),
     chip(0xC821, "RTL8821CU", "rtl8821cu_fw", "rtl8821cu_config"),
     chip(0xC82C, "RTL8822CU", "rtl8822cu_fw", "rtl8822cu_config"),
@@ -117,11 +114,6 @@ pub static OEM_TABLE: &[OemChipMapping] = &[
     OemChipMapping { vid: 0x0B05, pid: 0x18EB, realtek_pid: 0xC821 }, // RTL8821CU
     OemChipMapping { vid: 0x0B05, pid: 0x18EF, realtek_pid: 0xC82C }, // RTL8822CU
     OemChipMapping { vid: 0x0B05, pid: 0x190E, realtek_pid: 0x8771 }, // RTL8761BU
-    // ASUS USB-BT600 (issue #808): answers from the 8761 ROM (LMP subversion
-    // 0x8761, HCI version 0x0E) until the RTL8761CU firmware is sent, then
-    // runs it (LMP subversion 0xEEE3), as Bumble's rtk driver loads it. The
-    // RTL8761BU firmware made it drop off USB.
-    OemChipMapping { vid: 0x0B05, pid: 0x1D70, realtek_pid: 0x876C },
     OemChipMapping { vid: 0x0BDA, pid: 0x2550, realtek_pid: 0x8771 }, // RTL8761BU
     OemChipMapping { vid: 0x0BDA, pid: 0x8150, realtek_pid: 0xB851 }, // RTL8851BU
     OemChipMapping { vid: 0x0BDA, pid: 0x8151, realtek_pid: 0xB851 }, // RTL8851BU
@@ -255,14 +247,14 @@ const RTL8922D: RealtekOtherChip = RealtekOtherChip { name: "RTL8922D", built_in
 /// 18.4045 to 246.4051 and RtkBtFilterD 20.11.3038 (USB ID to chip table),
 /// and the INFs of RtkBtFilterD 22.11.3038 to 118.11.3041, whose only file is
 /// the RTL8761C's. 0B05:1D70 (ASUS USB-BT600) is in none of them: ASUS' own
-/// download for it has RTL8761CU files (issue #808), so it is in
-/// [`OEM_TABLE`] with them.
+/// download for it has RTL8761CU files (issue #808).
 /// None is in BTstack's table, [`OEM_TABLE`] or
 /// crate::realtek_btnic::CHIPS.
 pub static REALTEK_OTHER_CHIPS: &[(u16, u16, &RealtekOtherChip)] = &[
     (0x04BB, 0x0A16, &RTL8761C),
     (0x0B05, 0x1BEF, &RTL8761C),
     (0x0B05, 0x1BF6, &RTL8761C),
+    (0x0B05, 0x1D70, &RTL8761C),
     (0x0BDA, 0xC761, &RTL8761C),
     (0x2C0A, 0x876E, &RTL8761C),
     (0x7392, 0xF611, &RTL8761C),
