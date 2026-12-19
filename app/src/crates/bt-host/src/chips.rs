@@ -243,8 +243,8 @@ pub struct RealtekOtherChip {
 }
 
 /// RTL8761C: firmware in flash. The driver's only file for it is a flash
-/// update (rtl8761c_mp_chip_upgrade.dat). The ASUS USB-BT540 / BT600 and the
-/// Edimax 7392:F611 run on it without any file (issues #498, #808, #936).
+/// update (rtl8761c_mp_chip_upgrade.dat). The ASUS USB-BT540 and the Edimax
+/// 7392:F611 run on it without any file (issues #498, #936).
 const RTL8761C: RealtekOtherChip = RealtekOtherChip { name: "RTL8761C", built_in_firmware: true };
 /// RTL8922D: needs a download, but its firmware (rtl8922d_mp_chip_new.dat)
 /// holds only signed sections with a configuration of their own, which

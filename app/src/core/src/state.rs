@@ -9735,7 +9735,9 @@ mod tests {
             "firmware.vendor_realtek_driver_other"
         );
         // RTL8761C: built-in firmware; RTL8922D: no loader yet
-        assert_eq!(vendor_note(ChipVendor::Realtek, 0x0B05, 0x1D70).unwrap().key, "firmware.vendor_realtek_builtin");
+        assert_eq!(vendor_note(ChipVendor::Realtek, 0x0B05, 0x1BF6).unwrap().key, "firmware.vendor_realtek_builtin");
+        // ASUS USB-BT600: RTL8761CU, loaded like any chip of BTstack's table
+        assert!(vendor_note(ChipVendor::Realtek, 0x0B05, 0x1D70).is_none());
         assert_eq!(vendor_note(ChipVendor::Realtek, 0x0BDA, 0x88F1).unwrap().key, "firmware.vendor_unsupported");
         // ROM dongles and Wi-Fi-loaded combos: a note, never "unsupported"
         assert_eq!(vendor_note(ChipVendor::Barrot, 0x33FA, 0x0010).unwrap().key, "firmware.vendor_barrot");
