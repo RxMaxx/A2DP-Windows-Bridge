@@ -134,7 +134,7 @@ fn realtek_other_chips() {
         assert_eq!(chip_supported(ChipVendor::Realtek, vid, pid), chip.built_in_firmware, "{id}");
     }
     // RTL8761C: firmware in flash, runs as it is (ASUS USB-BT600, Edimax)
-    assert_eq!(realtek_other_chip(0x0B05, 0x1D70).map(|c| c.name), Some("RTL8761C"));
+    assert_eq!(realtek_other_chip(0x0B05, 0x1BF6).map(|c| c.name), Some("RTL8761C"));
     assert_eq!(display_name(0x7392, 0xF611, None, ChipVendor::Realtek), "RTL8761C (0x7392:0xF611)");
     assert_eq!(chip_support_tag(ChipVendor::Realtek, 0x0B05, 0x1BEF), None);
     // RTL8922D: no loader yet

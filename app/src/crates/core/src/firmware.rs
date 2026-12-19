@@ -338,7 +338,10 @@ mod tests {
 
     #[test]
     fn every_table_chip_but_custom_has_a_source() {
-        for c in chips::REALTEK_CHIPS.iter().filter(|c| c.pid != chips::CUSTOM_CHIP_PID) {
+        // RTL8761CU (ASUS USB-BT600): no source known; its files come with
+        // ASUS' own driver download and are put in the folder by hand
+        let by_hand = [0x876C];
+        for c in chips::REALTEK_CHIPS.iter().filter(|c| c.pid != chips::CUSTOM_CHIP_PID && !by_hand.contains(&c.pid)) {
             assert!(available(&format!("{}.bin", c.fw_name)), "{}", c.chip_name);
         }
         assert!(available("RTL8761BU_fw.bin"));

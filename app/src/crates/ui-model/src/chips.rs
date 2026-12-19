@@ -18,8 +18,9 @@ pub struct Chip {
     pub stem: &'static str,
 }
 
-pub const REALTEK_CHIPS: [Chip; 9] = [
+pub const REALTEK_CHIPS: [Chip; 10] = [
     Chip { pid: 0x8771, name: "RTL8761BU", stem: "rtl8761bu" },
+    Chip { pid: 0x876c, name: "RTL8761CU", stem: "rtl8761cu" },
     Chip { pid: 0xb82c, name: "RTL8822BU", stem: "rtl8822bu" },
     Chip { pid: 0xc821, name: "RTL8821CU", stem: "rtl8821cu" },
     Chip { pid: 0xc82c, name: "RTL8822CU", stem: "rtl8822cu" },

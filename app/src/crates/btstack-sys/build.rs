@@ -772,6 +772,32 @@ fn patched_realtek(btstack: &Path) -> PathBuf {
         "if ((realtek_interface == REALTEK_INTERFACE_USB) && (key_id == 0)) {",
         "if (0) { /* BlueCaster: key ID 0, a chip without a security key */",
     );
+    // RTL8761CU (Bluetooth 6.0, the 8761 ROM with HCI version 0x0E; the ASUS
+    // USB-BT600): BTstack has no USB entry for it. Its epatch is the old
+    // style the 8761B download takes (as Bumble's rtk driver loads it), so
+    // the entry is the 8761BU one with its own files under a PID of its own.
+    replace_once(
+        &mut source,
+        FILE,
+        "    {0x8771, 0x8761, \"mp_rtl8761b_fw\", \"rtl8761bu_fw\",",
+        "    {0x876C, 0x8761, \"mp_rtl8761c_fw\", \"rtl8761cu_fw\", \"rtl8761cu_config\", NULL, 0, RTL8761BU}, /* BlueCaster: RTL8761CU */\n\
+         \x20   {0x8771, 0x8761, \"mp_rtl8761b_fw\", \"rtl8761bu_fw\",",
+    );
+    // The RTL8761CU drops off USB when asked for its security key ID (vendor
+    // read of 0xB0000DA4 after the ROM version; it never answers). Bumble
+    // never asks it: its epatch has no key sections, so the download goes on
+    // with key ID 0.
+    replace_once(
+        &mut source,
+        FILE,
+        "            case STATE_PHASE_2_READ_SEC_PROJ:",
+        "            case STATE_PHASE_2_READ_SEC_PROJ:\n\
+         \x20               if (product_id == 0x876C) { /* BlueCaster: RTL8761CU, no key ID read */\n\
+         \x20                   g_key_id = 0;\n\
+         \x20                   chipset_prepare_download();\n\
+         \x20                   continue;\n\
+         \x20               }\n",
+    );
     let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("btstack_chipset_realtek_patched.c");
     std::fs::write(&path, source).unwrap();
     println!("cargo:rerun-if-changed={}", btstack.join("chipset/realtek").join(FILE).display());
