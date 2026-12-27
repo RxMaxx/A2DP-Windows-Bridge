@@ -179,6 +179,12 @@ pub trait Pairing: Send + Sync {
     /// no stack with LE holds the bonds: the caller edits the files.
     fn forget_le_bond(&self, addr: [u8; 6]) -> bool;
 
+    /// Like [`Pairing::forget_le_bond`], but touches only the running stack
+    /// (and its own bonds file), not the shared file or the other adapters'
+    /// files. For a deliberate Re-pair, so the receiver keeps its pairing
+    /// with the other adapters. False when no stack with LE holds the bonds.
+    fn forget_le_bond_running(&self, addr: [u8; 6]) -> bool;
+
     /// Drops `addr`'s link key alone from the running stack and its file
     /// (one from an LE pairing, issue #86). False when the stack did not
     /// answer.
@@ -268,6 +274,10 @@ mod tests {
         }
 
         fn forget_le_bond(&self, _: [u8; 6]) -> bool {
+            false
+        }
+
+        fn forget_le_bond_running(&self, _: [u8; 6]) -> bool {
             false
         }
 

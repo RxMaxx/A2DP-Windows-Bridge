@@ -1693,10 +1693,12 @@ fn connect_later(
         let kicked = take_kick(i);
         let repair = take_repair(i);
         // Dropping the stale bond lets the look that follows pair anew (the
-        // dongle changed, say): a plain Reconnect would be refused again
+        // dongle changed, say): a plain Reconnect would be refused again.
+        // Only from this running stack — the receiver keeps its pairing with
+        // the other adapters.
         if repair
             && let Some(addr) = bt_api::parse_addr(who)
-            && host.forget_le_bond(addr)
+            && host.forget_le_bond_running(addr)
         {
             out(&format!("Assistant {who}: dropped its bond, pairing anew"));
         }
@@ -1867,8 +1869,10 @@ fn assist(
             if host.le_connected(id) {
                 host.le_disconnect(id);
             }
+            // Only from this running stack, so the receiver keeps its pairing
+            // with the other adapters it is bonded to
             if let Some(addr) = bt_api::parse_addr(who)
-                && host.forget_le_bond(addr)
+                && host.forget_le_bond_running(addr)
             {
                 out(&format!("Assistant {who}: dropped its bond, pairing anew"));
             }

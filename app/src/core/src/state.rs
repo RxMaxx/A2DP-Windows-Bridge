@@ -423,7 +423,11 @@ struct ClassicSource {
 /// main speaker's buttons move the others (one at 0 or 100 % could not step
 /// that way any more; all of them, so that their levels stay alike)
 fn classic_in_range(volume: u8, main: bool) -> u8 {
-    if main { volume.clamp(CLASSIC_VOLUME_LOW, CLASSIC_VOLUME_HIGH) } else { volume }
+    // An explicit 0 (muted) passes through; only a non-zero level is held
+    // inside 1..99 % so a main speaker (or Windows while carried) can still
+    // step it either way. Raising a 0 to 1 would leave the speakers faintly
+    // audible while the UI shows them muted, and make the poll re-send it.
+    if main && volume != 0 { volume.clamp(CLASSIC_VOLUME_LOW, CLASSIC_VOLUME_HIGH) } else { volume }
 }
 
 /// 1 % and 99 % as AVRCP volumes
@@ -6401,13 +6405,10 @@ impl CoreState {
                 let limit = if a.is_remote() { ASSISTANT_CHILD_STOP_WAIT } else { ASSISTANT_STOP_WAIT };
                 a.stop_within(limit);
             }
+            // disconnect_for drops the front's gate itself once the session is
+            // stopped, and only while this ticket is still current — so a
+            // quick Stop then Start cannot clear the new broadcast's gate.
             service.disconnect_for(ticket);
-            // Only now, with the session stopped: no front to hold any more,
-            // so drop any rear channels left to confirm. Clearing the gate
-            // before this would let `own_part` see an empty gate while the
-            // rear is still up and air the front during the teardown —
-            // exactly what the gate is there to prevent.
-            bluecaster_core::surround_rear::arm_gate(Vec::new());
         });
     }
 
@@ -11330,7 +11331,10 @@ mod tests {
 
     #[test]
     fn with_a_main_speaker_the_volumes_stay_within_1_to_99_percent() {
-        assert_eq!(classic_in_range(0, true), 1);
+        // An explicit 0 (muted) is left alone; a non-zero level is kept inside
+        // 1..99 % so the speakers never sit stuck at 0 or 100 %
+        assert_eq!(classic_in_range(0, true), 0);
+        assert_eq!(classic_in_range(1, true), 1);
         assert_eq!(classic_in_range(127, true), 126);
         assert_eq!(classic_in_range(64, true), 64);
         assert_eq!(classic_in_range(0, false), 0);

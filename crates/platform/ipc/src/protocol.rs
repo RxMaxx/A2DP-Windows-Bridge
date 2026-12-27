@@ -2442,7 +2442,7 @@ pub enum ProcessPriority {
 }
 
 /// Experiments of developer mode (bluecaster_core::settings::DevDebug)
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct DevDebug {
     /// LE Audio on the MediaTek adapter's bulk pipe, not its interrupt
@@ -2558,6 +2558,53 @@ pub struct DevDebug {
     /// the one it has)
     #[serde(default)]
     pub process_priority: ProcessPriority,
+}
+
+impl Default for DevDebug {
+    /// Written out by hand rather than derived so `auracast_volume_limit`
+    /// starts at its safety ceiling (Some(20)), not `None` ("no ceiling"):
+    /// the container's `#[serde(default)]` fills a missing `dev_debug` object
+    /// from this impl, so `#[derive(Default)]` would start a fresh install
+    /// uncapped. Mirrors bluecaster_core::settings::DevDebug. (A struct
+    /// literal, so a new field forces this to be updated.)
+    fn default() -> Self {
+        DevDebug {
+            mtk_iso_bulk: false,
+            usb_priority_completions_off: false,
+            mtk_iso_pad: 0,
+            mtk_command: String::new(),
+            mtk_iso_queue: 0,
+            mtk_command_before_reset: false,
+            mtk_register: String::new(),
+            le_keys_to_windows: false,
+            le_latency_c_to_p_ms: 0,
+            le_latency_p_to_c_ms: 0,
+            le_rtn_c_to_p: None,
+            le_rtn_p_to_c: None,
+            le_interleaved: false,
+            auracast_big_interleaved: false,
+            auracast_keep_big_with_links: false,
+            auracast_check_receivers: false,
+            auracast_control_receivers: Vec::new(),
+            auracast_wait_channels: Vec::new(),
+            auracast_set_volume_apart: false,
+            auracast_sync_master_volume: false,
+            auracast_volume_limit: auracast_volume_limit(),
+            le_buffer_margin: None,
+            le_buffer_trim: false,
+            le_send_lead: 0,
+            le_realign_off: false,
+            le_mic_preset: String::new(),
+            le_media_preset: String::new(),
+            le_game_context: false,
+            le_mic_game_any_chip: false,
+            le_mic_retry_same_link: false,
+            le_game_mode: false,
+            le_game_flush_timeout: 0,
+            le_game_presentation_ms: 0,
+            process_priority: ProcessPriority::default(),
+        }
+    }
 }
 
 /// Game Mode's flush timeout when [`DevDebug::le_game_flush_timeout`] is 0,
@@ -6519,6 +6566,14 @@ fn default_hearing_aid_volume() -> i8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_fresh_dev_debug_caps_the_auracast_volume() {
+        use super::DevDebug;
+        assert_eq!(DevDebug::default().auracast_volume_limit, Some(20));
+        let d: DevDebug = serde_json::from_str("{}").unwrap();
+        assert_eq!(d.auracast_volume_limit, Some(20));
+    }
+
     #[test]
     fn assign_and_its_older_name_ask_the_same() {
         use super::{BindingMethod, Method};

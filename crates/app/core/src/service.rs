@@ -4244,6 +4244,12 @@ impl Service {
                 self.inner.notify(StreamState::Idle, Msg::new("status.ready"));
             }
             self.release_link();
+            // Now the session is stopped: no front left to hold, so drop any
+            // rear channels still waiting to be confirmed (5.1 on two
+            // adapters). Done here, under `control` and only when this ticket
+            // is still current, so a stale stop racing a fresh start cannot
+            // clear the new broadcast's gate (a quick Stop then Start).
+            crate::surround_rear::arm_gate(Vec::new());
         }
     }
 
