@@ -1273,18 +1273,44 @@ impl Auracast {
         let locked = st.on || self.classic_asking;
         let none = Choice::new(String::new(), t("ui.dev.classic_none"));
         let named = |a: &str, n: &str| if n.trim().is_empty() { a.to_string() } else { n.to_string() };
-        let front: Vec<(String, String)> = snap
-            .devices
-            .iter()
-            .filter(|d| d.saved && d.audio)
-            .map(|d| (d.address.clone(), named(&d.address, &d.name)))
-            .collect();
+        // Classic surround plays A2DP, so the classic (not LE Audio) side, one
+        // entry per address. The full list: saved classic speakers plus any a
+        // scan found (rssi), so one not paired yet can still be picked and
+        // pairs on its first connection.
+        let front: Vec<(String, String)> = {
+            let mut seen = std::collections::HashSet::new();
+            let mut v: Vec<(String, String)> = snap
+                .devices
+                .iter()
+                .filter(|d| !d.le_audio && d.audio && (d.saved || d.rssi.is_some()))
+                .filter(|d| seen.insert(d.address.to_ascii_lowercase()))
+                .map(|d| (d.address.clone(), named(&d.address, &d.name)))
+                .collect();
+            v.sort_by_key(|(_, n)| n.to_lowercase());
+            v
+        };
         // The rear's stereo device on this adapter: from this adapter's
         let here = st.config.rear_here();
+        // The full list to choose a rear speaker from: the same speakers the
+        // fronts offer, plus any the second adapter saved or found itself. One
+        // not paired on that adapter yet pairs on its first connection.
         let rear: Vec<(String, String)> = if here {
             front.clone()
         } else {
-            st.rear_devices.iter().map(|d| (d.address.clone(), named(&d.address, &d.name))).collect()
+            let mut seen = std::collections::HashSet::new();
+            let mut v: Vec<(String, String)> = front
+                .iter()
+                .cloned()
+                .chain(
+                    st.rear_devices
+                        .iter()
+                        .chain(st.rear_found.iter())
+                        .map(|d| (d.address.clone(), named(&d.address, &d.name))),
+                )
+                .filter(|(a, _)| seen.insert(a.to_ascii_lowercase()))
+                .collect();
+            v.sort_by_key(|(_, n)| n.to_lowercase());
+            v
         };
         let pick = |id: &'static str,
                     label: &'static str,

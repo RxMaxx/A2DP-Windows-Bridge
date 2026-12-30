@@ -164,6 +164,7 @@ pub fn names(st: &ClassicStatus, snap: Option<&Snapshot>) -> [String; 4] {
     let there = |a: &str| {
         st.rear_devices
             .iter()
+            .chain(st.rear_found.iter())
             .find(|d| d.address.eq_ignore_ascii_case(a))
             .map(|d| d.name.clone())
             .filter(|n| !n.trim().is_empty())
@@ -174,7 +175,9 @@ pub fn names(st: &ClassicStatus, snap: Option<&Snapshot>) -> [String; 4] {
     };
     let rear = |i: usize| {
         let a = st.config.rear.get(i).cloned().unwrap_or_default();
-        let name = if st.config.rear_here() { here(&a) } else { there(&a) };
+        // The rear's core knows it (saved or found there), else the main
+        // adapter's list (the picker names it the same way), else the address
+        let name = if st.config.rear_here() { here(&a) } else { there(&a).or_else(|| here(&a)) };
         name.unwrap_or(a)
     };
     [front(0), front(1), rear(0), rear(1)]
