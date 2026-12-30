@@ -53,9 +53,34 @@ use crate::stream::{SourceRequest, StreamState};
 
 pub use bt_api::HeadsetMic;
 
-/// The microphone render's prefill (HFP and LE Audio alike: the renderer's
-/// drift control absorbs the headset's clock around it)
-const RENDER_PREFILL_MS: u32 = 40;
+/// How much of a call waits before it is played (the prefills), so that
+/// packets may come late
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CallBuffer {
+    /// The microphone's (HFP and LE Audio alike: the renderer's drift control
+    /// absorbs the headset's clock around it)
+    microphone_ms: u32,
+    /// What the headphones play over a voice link
+    uplink_ms: u32,
+}
+
+impl CallBuffer {
+    /// Both hold when packets are up to 15 ms late, the short one only once a
+    /// call has run for a second. With some 30 ms late, only the usual one does.
+    fn new(short: bool) -> CallBuffer {
+        if short {
+            CallBuffer { microphone_ms: 30, uplink_ms: 25 }
+        } else {
+            CallBuffer { microphone_ms: 40, uplink_ms: voice_link::UPLINK_PREFILL_MS }
+        }
+    }
+
+    /// As developer mode has it now
+    fn now() -> CallBuffer {
+        CallBuffer::new(codec::dev::overrides().short_call_buffer)
+    }
+}
+
 /// The uplink queue (capture to encoder)
 const UPLINK_CAPACITY_MS: u32 = 200;
 /// How long headset mode waits for the HFP service level connection, which
@@ -685,7 +710,7 @@ fn open_own_cable(device_id: &str, rate: u32) -> Option<VoiceOutput> {
     if !OWN_CABLE.load(Ordering::Relaxed) {
         return None;
     }
-    match voice_link::Renderer::open_cable(device_id, rate, RENDER_PREFILL_MS)? {
+    match voice_link::Renderer::open_cable(device_id, rate, CallBuffer::now().microphone_ms)? {
         Ok(renderer) => Some(renderer.into()),
         Err(e) => {
             tracing::info!("voice: the microphone is played to BlueCaster's cable, not written into it: {e}");
@@ -697,7 +722,7 @@ fn open_own_cable(device_id: &str, rate: u32) -> Option<VoiceOutput> {
 /// The open microphone output: mono 16-bit PCM at the voice rate pushed
 /// through its [`PcmProducer`]
 pub enum MicOutput {
-    /// Rendered (40 ms prefill, drift control)
+    /// Rendered (the prefill of [`CallBuffer`], drift control)
     Device(VoiceOutput),
     Wav(VoiceOutput),
     /// Nowhere ([`MicTarget::Test`]): the queue is never read
@@ -712,7 +737,8 @@ impl MicOutput {
                 if let Some(output) = open_own_cable(id, rate) {
                     return Ok(MicOutput::Device(output));
                 }
-                let target = RenderTarget::Endpoint { device_id: id.clone(), prefill_ms: RENDER_PREFILL_MS };
+                let target =
+                    RenderTarget::Endpoint { device_id: id.clone(), prefill_ms: CallBuffer::now().microphone_ms };
                 session_host::render::open_voice(&target, rate).map(MicOutput::Device)
             }
             MicTarget::Wav(path) => {
@@ -882,7 +908,7 @@ impl VoiceLink {
         self.counted = UplinkStats::default();
         self.uplink_pid = None;
         self.app_checked = Instant::now();
-        let (sink, mut consumer) = UplinkSink::new(rate, UPLINK_CAPACITY_MS);
+        let (sink, mut consumer) = UplinkSink::with_prefill(rate, UPLINK_CAPACITY_MS, CallBuffer::now().uplink_ms);
         consumer.set_tap(self.tap.clone());
         // The playback EQ on what the headphones play during the call, as
         // A2DP's and LE Audio's encode threads have it (the device's, or the
@@ -2046,5 +2072,12 @@ mod tests {
         assert_eq!(stats.voice_rx_packets.load(Ordering::Relaxed), 2);
         assert_eq!(stats.voice_rx_bad.load(Ordering::Relaxed), 1);
         link.disarm();
+    }
+
+    /// The defaults stay what they were: less only in developer mode
+    #[test]
+    fn a_call_waits_less_only_on_request() {
+        assert_eq!(CallBuffer::new(false), CallBuffer { microphone_ms: 40, uplink_ms: 30 });
+        assert_eq!(CallBuffer::new(true), CallBuffer { microphone_ms: 30, uplink_ms: 25 });
     }
 }

@@ -837,6 +837,64 @@ mod tests {
         assert!(!hear(&mut feed));
     }
 
+    /// Of 0 to 1, the same ones each time
+    struct Random(u32);
+
+    impl Random {
+        fn next(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 17;
+            self.0 ^= self.0 << 5;
+            f64::from(self.0) / 4_294_967_296.0
+        }
+    }
+
+    /// Packets of 7.5 ms, each up to `late` ms late at random, a few of them
+    /// by `more` ms on top (their share and the ms), and a device that asks
+    /// for 10 ms each time, up to 5 ms late. The gaps in five minutes.
+    fn gaps_when_late(ppm: f64, prefill_ms: usize, late: f64, more: (f64, f64)) -> u64 {
+        const RATE: u32 = 16_000;
+        let (mut producer, consumer) = pcm_channel(RATE as usize / 4);
+        let mut feed = VoiceFeed::for_device(consumer, RATE, 16 * prefill_ms, RATE);
+        let mut random = Random(0x0123_4567);
+        let mut comes = |n: usize, after: f64| {
+            let more = if random.next() < more.0 { more.1 } else { 0.0 };
+            // None overtakes another
+            after.max(n as f64 * 7.5 + random.next() * late + more)
+        };
+        let mut asks = Random(0x89ab_cdef);
+        let (mut sent, mut next) = (0, comes(0, 0.0));
+        let mut samples = [0.0f32; 160];
+        for request in 0..5 * 60 * 100 {
+            let now = f64::from(request) * 10.0 * (1.0 - ppm * 1e-6) + asks.next() * 5.0;
+            while next <= now {
+                producer.push(&[1000; 120]);
+                sent += 1;
+                next = comes(sent, next);
+            }
+            feed.fill(&mut samples);
+        }
+        assert_eq!(stats(&feed).overflow, 0);
+        stats(&feed).underruns
+    }
+
+    /// The prefill of a call, and the one of the shorter call buffer
+    #[test]
+    fn packets_that_come_late_leave_no_gap() {
+        for ppm in [300.0, -300.0, -2000.0] {
+            for prefill_ms in [30, 40] {
+                for late in [0.0, 7.5, 15.0] {
+                    let gaps = gaps_when_late(ppm, prefill_ms, late, (0.0, 0.0));
+                    assert_eq!(gaps, 0, "{ppm:+} ppm, {prefill_ms} ms, {late} ms late");
+                }
+            }
+            // What the shorter one costs: some packets 30 ms late
+            let [short, usual] = [30, 40].map(|prefill_ms| gaps_when_late(ppm, prefill_ms, 5.0, (0.005, 30.0)));
+            println!("{ppm:+} ppm, 30 ms late: {short} gaps with 30 ms, {usual} with 40 ms");
+            assert!(usual <= 5 && short > 10 * usual, "{ppm:+} ppm: {short}, {usual}");
+        }
+    }
+
     /// `cargo test --release -p audio-render -- --ignored --nocapture`
     #[test]
     #[ignore = "a measurement"]

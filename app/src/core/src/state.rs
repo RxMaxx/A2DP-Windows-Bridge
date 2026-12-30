@@ -989,6 +989,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             media_flush_off: s.dev_overrides.media_flush_off,
             low_latency_capture: s.dev_overrides.low_latency_capture,
             leave_bad_channels: s.dev_overrides.leave_bad_channels,
+            short_call_buffer: s.dev_overrides.short_call_buffer,
         },
         dev_vendors: s
             .dev_vendors
@@ -1315,6 +1316,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         media_flush_off: s.dev_overrides.media_flush_off,
         low_latency_capture: s.dev_overrides.low_latency_capture,
         leave_bad_channels: s.dev_overrides.leave_bad_channels,
+        short_call_buffer: s.dev_overrides.short_call_buffer,
     };
     // Known vendors and options only, defaults left out
     c.dev_vendors = s

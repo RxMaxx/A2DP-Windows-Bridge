@@ -1476,13 +1476,22 @@ fn override_sections(snap: &Snapshot) -> Vec<Section> {
         "mic",
         place,
         "ui.diag.mic_title",
-        vec![switch(
-            "dev-auto-mic-tick-poll",
-            "ui.dev.auto_mic_tick_poll",
-            None,
-            |s| s.dev_overrides.auto_mic_tick_poll,
-            |s, v| s.dev_overrides.auto_mic_tick_poll = v,
-        )],
+        vec![
+            switch(
+                "dev-auto-mic-tick-poll",
+                "ui.dev.auto_mic_tick_poll",
+                None,
+                |s| s.dev_overrides.auto_mic_tick_poll,
+                |s, v| s.dev_overrides.auto_mic_tick_poll = v,
+            ),
+            switch(
+                "dev-short-call-buffer",
+                "ui.dev.short_call_buffer",
+                Some("ui.dev.short_call_buffer_hint"),
+                |s| s.dev_overrides.short_call_buffer,
+                |s, v| s.dev_overrides.short_call_buffer = v,
+            ),
+        ],
     ));
     out
 }

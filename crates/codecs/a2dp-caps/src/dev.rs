@@ -84,6 +84,10 @@ pub struct DevOverrides {
     /// that lose packets, on an RTL8761BU: the media rests for up to 150 ms
     /// each time. Not tried on an adapter yet. BTstack always does it
     pub leave_bad_channels: bool,
+    /// Less of a call waits before it is played, in both directions: 10 ms
+    /// less of the microphone and 5 ms less of what the headphones play.
+    /// Takes effect when the next voice link opens
+    pub short_call_buffer: bool,
 }
 
 /// Range of [`DevOverrides::aac_bitrate_kbps`]
@@ -137,6 +141,7 @@ static CURRENT: RwLock<DevOverrides> = RwLock::new(DevOverrides {
     media_flush_off: false,
     low_latency_capture: false,
     leave_bad_channels: false,
+    short_call_buffer: false,
 });
 
 /// The bit rate test's rate (issue #897): one codec's encoder bit rate in

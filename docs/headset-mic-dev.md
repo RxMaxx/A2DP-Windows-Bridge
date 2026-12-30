@@ -877,7 +877,16 @@ both speeds.
   - Until 2026-12-31, both directions dropped and repeated samples instead
     (`drift.rs`, which only the tests still use for comparison). Each of those
     steps was a click.
-- **`UplinkConsumer`** sends zeros until 30 ms are queued (at the start and
+- **The prefills** are 40 ms for the microphone and 30 ms for the uplink.
+  Developer > Stream > Codec settings > Microphone "Use a shorter buffer for
+  calls" (`DevOverrides::short_call_buffer`) makes them 30 ms and 25 ms from the
+  next voice link on. In simulations of five minutes (`packets_that_come_late_leave_no_gap`):
+  - Packets up to 15 ms late: no gaps with the defaults. With the shorter
+    buffer, the uplink can have up to two gaps in the first second, and the
+    microphone has none.
+  - 0.5 % of the microphone's packets 30 ms late: 0 to 1 gaps a minute with the
+    default, 18 to 37 with the shorter buffer.
+- **`UplinkConsumer`** sends zeros until the prefill is queued (at the start and
   after an underrun). `queued()`, `stats() -> UplinkStats`, `rate()`.
 - **`voice_link::h2`**: `H2Framer`, `H2Sync` (a port of BTstack's
   `hfp_h2_sync`: bad or unsynchronised bytes come out as one `Bad` per 60).
