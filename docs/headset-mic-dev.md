@@ -497,7 +497,7 @@ pub fn own_microphone() -> Option<MicTarget>;
 pub fn mic_conflict(target: &MicTarget, source: &SourceRequest) -> Option<&'static str>;
 pub enum MicOutput { Device(Renderer), Wav(WavSink) }
 impl MicOutput {
-    /// Renderer at `rate`, prefill 40 ms, or the WavSink
+    /// Renderer at `rate`, prefill 40 ms (30 ms with the shorter buffer), or the WavSink
     pub fn open(target: &MicTarget, rate: u32) -> Result<MicOutput, String>;
     pub fn producer(&mut self) -> Option<PcmProducer>;
     pub fn ended(&self) -> Option<String>;
@@ -864,28 +864,50 @@ both speeds.
   on every system). The PC, the headphones and the output device have separate
   clocks, so `VoiceFeed` adjusts the playback speed in both directions:
   - The voice plays up to 0.5 % faster or slower, through a band-limited
-    resampler. Clock differences never drop or repeat a sample.
+    resampler. Within that range, clock differences never drop or repeat a sample.
   - The speed control keeps the lowest queue level of each 200 ms at the
-    prefill. It corrects small errors in a few seconds.
+    prefill. It corrects small errors in a few seconds. Packets and device
+    requests differ in length, so the queue level fluctuates and the speed never
+    settles completely. With 7.5 ms packets and 10 ms requests, the speed varies
+    by about 1400 ppm either side of the clock difference.
+  - If the clocks differ by more than 0.5 %, the speed control cannot keep up.
+    In a simulation at 16 kHz, a device whose clock is 1 % fast gets 11 gaps a
+    minute (18 before 2026-12-31). If the device's clock is 1 % slow, the queue
+    grows until `VoiceFeed` skips the backlog.
+  - The delay now hardly depends on which clock is faster. In a simulation at 16
+    kHz, the microphone's audio waits 36 ms if the device's clock is 300 ppm
+    fast (22 ms before 2026-12-31) and 39 ms if it is 300 ppm slow (43 ms
+    before). With clocks 300 ppm apart, the uplink takes 45 to 47 ms from
+    capture to encoder (29 to 49 ms before). Depending on which clock is faster,
+    that is up to 16 ms longer or 2 ms shorter than before.
+  - The resampler adds 4.4 ms per direction at 8 kHz, and less at higher rates.
+  - If the voice stops suddenly, `VoiceFeed` extends the last samples and fades
+    them out over 5 ms, so the gap starts without a click.
   - Playback starts once a whole request is queued, even if a request is longer
     than the prefill.
   - If nobody reads for a while and the queue grows more than 60 ms past the
-    prefill, `VoiceFeed` skips the backlog once, with a crossfade of 5 ms.
+    prefill, `VoiceFeed` skips the backlog in one step, with a 5 ms crossfade.
+    Noise suppression is slow, so only the last 40 ms of the skipped audio are
+    processed.
+  - During gaps, the microphone processing and the test tap receive silence if
+    the voice plays to an output device. With BlueCaster's own microphone on
+    Linux, they receive no samples.
   - BlueCaster's own cable can follow the headphones' clock as the uplink's
     source. The speed then changes only if the level is more than 10 ms off the
     prefill.
   - Until 2026-12-31, both directions dropped and repeated samples instead
     (`drift.rs`, which only the tests still use for comparison). Each of those
     steps was a click.
-- **The prefills** are 40 ms for the microphone and 30 ms for the uplink.
-  Developer > Stream > Codec settings > Microphone "Use a shorter buffer for
-  calls" (`DevOverrides::short_call_buffer`) makes them 30 ms and 25 ms from the
-  next voice link on. In simulations of five minutes (`packets_that_come_late_leave_no_gap`):
-  - Packets up to 15 ms late: no gaps with the defaults. With the shorter
+- **The prefills** are 40 ms for the microphone and 30 ms for the uplink. "Use a
+  shorter buffer for calls" under Developer > Stream > Codec settings >
+  Microphone (`DevOverrides::short_call_buffer`) shortens them to 30 ms and 25
+  ms, starting with the next voice link. Results of five-minute simulations
+  (`packets_that_come_late_leave_no_gap`):
+  - With packets up to 15 ms late: no gaps with the default buffers. With the shorter
     buffer, the uplink can have up to two gaps in the first second, and the
     microphone has none.
-  - 0.5 % of the microphone's packets 30 ms late: 0 to 1 gaps a minute with the
-    default, 18 to 37 with the shorter buffer.
+  - With 0.5 % of the microphone's packets 30 ms late: 0 to 1 gaps a minute with
+    the default buffer, 12 to 37 with the shorter one.
 - **`UplinkConsumer`** sends zeros until the prefill is queued (at the start and
   after an underrun). `queued()`, `stats() -> UplinkStats`, `rate()`.
 - **`voice_link::h2`**: `H2Framer`, `H2Sync` (a port of BTstack's
@@ -1348,10 +1370,11 @@ Still open, in this order:
 
 ### Render and capture (both paths)
 
-14. The microphone in a real virtual cable (VB-CABLE "CABLE Input"):
-    audible in an app recording "CABLE Output", no clicks. Over an hour, the
-    speed stays near the clock difference and nothing is left out ("voice link:
-    render last 10 s" debug lines).
+14. The microphone in a real virtual cable (VB-CABLE "CABLE Input"): audible in
+    an app recording "CABLE Output", no clicks. Check the "voice link: render
+    last 10 s" debug lines over an hour. On average, the speed stays near the
+    clock difference, although individual lines can be about 1400 ppm off. No
+    samples are dropped.
 15. The feedback-loop refusal with the cable captured (Virtual Device
     source), and with System Loopback while the cable is the default output.
 16. The render device removed while in use: the classic session goes back to
