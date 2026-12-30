@@ -421,6 +421,7 @@ Auf dem Mac ist Folgendes anders als unter Windows:
 - **Tastenkombinationen:** Statt Strg, Alt und Win verwenden Sie Control, Option und Command.
 - **Mitteilungen:** macOS fragt nach Ihrer Erlaubnis, sobald BlueCaster die erste Mitteilung anzeigen möchte. Wenn Sie Mitteilungen nicht erlauben, fehlen die Optionen dafür in den **Einstellungen**. Ihre Auswahl können Sie unter **Systemeinstellungen > Mitteilungen** ändern.
 - **Ausgabequelle:** Wählen Sie **Systemstandard**, ein Soundgerät, ein virtuelles Gerät oder eine App. Eine App erscheint in der Liste, sobald sie Ton wiedergegeben hat. Für Safari wählen Sie **com.apple.WebKit.GPU**, während eine Webseite Ton wiedergibt. Das Senden des Tons einer App oder eines Ausgabegeräts, das auch ein Mikrofon hat (zum Beispiel eines USB-Headsets), wurde noch nicht auf einem Mac getestet.
+- **Mikrofon:** Damit Ihre Apps das Mikrofon der Kopfhörer verwenden können, brauchen Sie ein virtuelles Audiogerät. Siehe [Das Mikrofon der Kopfhörer verwenden](setup#macos-microphone).
 - **Lautstärke:** **Windows-Lautstärke-Sync** heißt hier **Systemlautstärke-Sync**.
 - **Updates:** BlueCaster weist auf eine neue Version hin, kann sie aber nicht installieren. Laden Sie die neue Version von der Release-Seite herunter. Gibt es dort keine für macOS, [bauen Sie die App selbst](building#macos). Ersetzen Sie anschließend die vorhandene App.
 - **Einstellungsordner:** BlueCaster speichert seine Einstellungen in `~/Library/Application Support/BlueCaster`.

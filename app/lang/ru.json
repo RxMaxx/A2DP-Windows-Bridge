@@ -955,6 +955,7 @@
   "ui.dev.auracast_rx_wait_hint": "Колонка с ручной настройкой (сабвуфер без ассистента): фронт ждёт, пока вы не подтвердите, что она поймала тыл.",
   "ui.dev.auracast_rx_connected": "Подключено",
   "ui.dev.auracast_rx_connected_hint": "Подтвердите, что колонка с ручной настройкой поймала трансляцию. Фронт стартует, когда подтверждены все каналы.",
+  "ui.dev.auracast_rx_say_failed_system": "Не удалось озвучить канал. Проверьте, установлен ли системный голос.",
   "ui.dev.auracast_arrangement": "Кто что воспроизводит",
   "ui.dev.auracast_rx_one": "Один приёмник",
   "ui.dev.auracast_rx_left_right": "Левый + правый",

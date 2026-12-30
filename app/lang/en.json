@@ -957,6 +957,7 @@
   "ui.dev.auracast_rx_wait_hint": "A hand-tuned speaker here (a subwoofer with no assistant): the front waits until you confirm it caught the rear.",
   "ui.dev.auracast_rx_connected": "Connected",
   "ui.dev.auracast_rx_connected_hint": "Confirm the hand-tuned speaker has caught this broadcast. The front starts once every waited-for channel is confirmed.",
+  "ui.dev.auracast_rx_say_failed_system": "The channel could not be announced. Check that a system voice is installed.",
   "ui.dev.auracast_arrangement": "Who plays what",
   "ui.dev.auracast_rx_one": "One receiver",
   "ui.dev.auracast_rx_left_right": "Left + right",

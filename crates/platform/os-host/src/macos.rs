@@ -63,8 +63,12 @@ impl os_api::Adapters for MacOs {
         macos_usb::list().map(macos_usb::devices).map_err(usb_error)
     }
 
-    /// Not there: it would take the adapter from macOS' Bluetooth. No listed
-    /// device has the path that is asked for here.
+    /// Not there: the adapter itself can only be asked by opening it, which
+    /// takes it from macOS' Bluetooth. IOBluetooth, the public framework, tells
+    /// the address of the one controller macOS uses, but not which USB device
+    /// that is, and macOS asks the user before it answers. So an adapter tells
+    /// its address once BlueCaster's Bluetooth has run on it. No listed device
+    /// has the path that is asked for here.
     fn read_bd_addr(&self, _device_path: &str, _timeout: Duration) -> Result<[u8; 6], String> {
         Err(not_yet("reading an adapter's address").text)
     }

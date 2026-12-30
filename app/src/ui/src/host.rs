@@ -120,7 +120,11 @@ pub fn init(host: Option<Arc<ui_host::Host>>, cx: &mut App) {
     };
     let state = cx.new(|_| HostState { update });
     // The tests see one system's screens wherever they run
-    let offers = if cfg!(test) { Offers::WINDOWS } else { crate::system::OFFERS };
+    let offers = if cfg!(test) {
+        Offers::WINDOWS
+    } else {
+        Offers { voice: crate::system::has_voice(), ..crate::system::OFFERS }
+    };
     cx.set_global(Globals { state, host, offers });
 }
 

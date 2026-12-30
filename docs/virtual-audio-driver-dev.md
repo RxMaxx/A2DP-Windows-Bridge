@@ -30,10 +30,11 @@ Status:
 - **Windows 10, ARM64 and real PCs are untested.** Statements below about
   run-time behaviour come from Microsoft's documentation and samples, unless
   they say that we measured them.
-- **The private interface is at version 2.3.** Version 2.0 added the speaker's volume
+- **The private interface is at version 2.4.** Version 2.0 added the speaker's volume
   and mute, 2.1 the [speed correction](#clock), 2.2 the
-  [status for every signed-in user](#status-without-administrator-rights), and 2.3 the
-  [microphone that BlueCaster writes to](#writing-to-the-microphone). All of these have
+  [status for every signed-in user](#status-without-administrator-rights), 2.3 the
+  [microphone that BlueCaster writes to](#writing-to-the-microphone), and 2.4 the
+  [frames that the cable catches up with](#writing-to-the-microphone). All of these have
   now run in the VM.
 - **BlueCaster can read a cable, and can write the headset's microphone into one.** Both
   have run with the driver in the VM, but not with real headphones. A switch in developer
@@ -245,8 +246,9 @@ microphone to the cable's speaker, as it does with every other device.
   some.
 - **After a stall:** when the cable has [waited](#cable-time) for a late recording program,
   the writes pile up. Cable time then runs 1/16 faster until the cable has caught up. Without
-  this, every stall increased the delay permanently. The cable catches up at
-  most the length of its buffer. After the PC has slept, the rest of the wait stays.
+  this, every stall increased the delay permanently. The cable catches up at most the length
+  of its buffer. After the PC has slept, the rest of the wait stays. Since protocol 2.4, the
+  answer to each `WRITE` also contains how many of the waiting frames will go away this way.
 - **When BlueCaster stops writing:** the cable waits for the playing program again. If that
   program hung in the meantime, cable time stops where it is for up to 100 ms, then continues.
 
@@ -254,7 +256,13 @@ microphone to the cable's speaker, as it does with every other device.
 
 - **Clock:** the headset sets the pace. `rate::Control` calculates a correction from the number of
   waiting frames, and BlueCaster sends it with `SET_RATE`. The microphone then runs at the
-  headset's pace, as a USB microphone does. No sample is dropped or repeated.
+  headset's pace, as a USB microphone does. No sample is dropped or repeated. BlueCaster
+  ignores the frames that the cable catches up with after a stall. When BlueCaster still counted
+  them, a stall of 50 ms was enough to push the correction to its limit of 1000 ppm. With an
+  older driver, BlueCaster still counts them, because that driver does not report them.
+- **When a stall loses audio:** the correction stays steady only if the delayed audio still
+  arrives. If the audio is lost, the correction slows the microphone down, by up to 1000 ppm,
+  because the cable's buffer would otherwise run empty.
 - **Delay:** 40 ms, the same as with other output devices. Shorter values are untested.
 - **When it is used:** the microphone's output device is one of our cables, the cable is
   turned on in developer mode, and BlueCaster runs as a service or as administrator.

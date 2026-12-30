@@ -940,6 +940,7 @@
   "ui.dev.auracast_broadcast_stop": "Yayını durdur",
   "ui.dev.auracast_rx_say_hint": "Bu hoparlörde müziği kısa süre durdurup kanalı seslendirir.",
   "ui.dev.auracast_rx_say_failed": "Yüklü bir Windows sesi olmadığından kanal seslendirilemiyor.",
+  "ui.dev.auracast_rx_say_failed_system": "Kanal seslendirilemedi. Sistemde bir metin okuma sesinin yüklü olduğunu denetleyin.",
   "ui.dev.auracast_arrangement": "Hangi cihaz neyi çalar",
   "ui.dev.auracast_rx_one": "Tek alıcı",
   "ui.dev.auracast_rx_left_right": "Sol + sağ",

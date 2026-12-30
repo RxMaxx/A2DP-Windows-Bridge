@@ -940,6 +940,7 @@
   "ui.dev.auracast_broadcast_stop": "Arrêter la diffusion",
   "ui.dev.auracast_rx_say_hint": "Interrompt brièvement la musique sur ce haut-parleur pour annoncer le canal.",
   "ui.dev.auracast_rx_say_failed": "Impossible d'annoncer le canal : aucune voix Windows n'est installée.",
+  "ui.dev.auracast_rx_say_failed_system": "Impossible d'annoncer le canal. Vérifiez qu'une voix système est installée.",
   "ui.dev.auracast_arrangement": "Qui joue quoi",
   "ui.dev.auracast_rx_one": "Un récepteur",
   "ui.dev.auracast_rx_left_right": "Gauche + droite",

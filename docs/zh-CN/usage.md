@@ -421,6 +421,7 @@ macOS 版 BlueCaster 尚未用真实的蓝牙适配器或耳机测试过。如�
 - **快捷键**：用 Control、Option 和 Command 代替 Ctrl、Alt 和 Win。
 - **通知**：BlueCaster 首次需要显示通知时，macOS 会询问你是否允许。如果不允许，**设置**中不会显示通知选项。你可以随时在**系统设置 > 通知**中更改。
 - **输出源**：可选择**系统默认**、声音设备、虚拟设备或应用。应用播放过声音后才会出现在列表中。如需发送 Safari 的声音，请在网页播放声音时选择 **com.apple.WebKit.GPU**。发送单个应用的声音，或发送同时带有麦克风的输出设备（例如 USB 头戴式耳机）的声音，尚未在 Mac 上测试过。
+- **麦克风**：要在应用中使用耳机的麦克风，需要一个虚拟音频设备。请参阅[使用耳机的麦克风](setup#macos-microphone)。
 - **音量**：**Windows 音量同步**显示为**系统音量同步**。
 - **更新**：BlueCaster 会提示有新版本，但无法在应用内安装。请从发布页面下载新版本。如果没有 macOS 版本，请[自行构建](building#macos)。最后，用新版本替换原有应用。
 - **设置文件夹**：BlueCaster 的设置保存在 `~/Library/Application Support/BlueCaster` 中。

@@ -887,7 +887,7 @@ queue would have run empty.
 |------|-------|
 | Streams | `stereo`, `two-ase`, `earbuds`, `mono-16k`, `link-loss`, `release-cis`, `contexts-later`, `afh`, `no-iso-buffers`, `cis-refused`, `cis-refused-late`, `two-cis-refused`, `enable-rejected`, `slow-completions`, `cis-stalled`, `stereo-agent` |
 | Privacy and keys | `privacy-rpa`, `reencrypt-drop`, `reencrypt-key-missing` |
-| Coordinated sets | `csip-set`, `csip-encrypted-sirk`, `csip-missing-member`, `csip-both-named`, `csip-link-loss`, `csip-lock-denied`, `csip-no-lock`, `csip-bonded-no-rsi` |
+| Coordinated sets | `csip-set`, `csip-encrypted-sirk`, `csip-missing-member`, `csip-both-named`, `csip-link-loss`, `csip-lock-denied`, `csip-no-lock`, `csip-sirk-change`, `csip-sirk-late`, `csip-rank-change`, `csip-wrong-change`, `csip-size-change`, `csip-bonded-no-rsi` |
 | Volume | `vcp-set`, `vcp-remote`, `vcp-change-counter`, `vcp-earbuds`, `vcp-press-during-write`, `vcp-press-before-write` |
 | Media control | `mcp-read`, `mcp-control`, `mcp-unsupported`, `mcp-ccid`, `mcp-long-read`, `mcp-resume`, `mcp-read-agent`, `mcp-control-agent` |
 | Calls | `ccp-read`, `ccp-incoming-accept`, `ccp-terminate`, `ccp-invalid` |
@@ -954,6 +954,13 @@ A case runs `bluecaster-core.exe --cli --hci-tcp 127.0.0.1:<port> --le-audio
   Denied: back-off, 5 attempts, then without the lock. The locks are released
   in reverse order once the stream is running or has stopped (after 50 s at
   the latest).
+- **Changes while connected**: when a member notifies another SIRK, size or
+  rank, BlueCaster reads all three again and saves them. The next stream uses
+  the new values. If the SIRK can't be read, or differs from the one just
+  notified, BlueCaster reads it up to three more times within 3 s. If that
+  doesn't help, or if the notified value is malformed, nothing changes, so a
+  saved pair stays together. A member joins another set only once it has given
+  that set's SIRK itself.
 - Sets of bonded devices persist in `le_audio_csip.txt`.
 - The crypto self-check (CSIS appendix A) runs at stack init.
 
@@ -1850,13 +1857,20 @@ Collected from the v1 profile branches (2026-10-16) and the v2 port
   values checked against the spec; CCP calls with the microphone (the
   conversational stream does not follow CCP's call state yet).
 - [ ] Broadcast: TMAP BMS / GMAP BGS roles.
-- [ ] CSIP: SIRK / size / rank change notifications, OOB-only SIRK. After a
-  link loss, the CLI reconnects only the address it was given. The 10 s member
+- [ ] CSIP: OOB-only SIRK. When a set gets a new SIRK while one earbud is
+  away, that earbud is only recognized by its RSI or once it is connected.
+  After a link loss, the CLI reconnects only the address it was given. The 10 s member
   search time is fixed.
 - [ ] VCP: "remember volume" per device, Mute and relative opcodes, mute
   mirrored to Windows. Volume Flags are read and logged, but not used.
-- [ ] MCP: fast forward / rewind and seeking state, artist in the track
-  title.
+- [ ] MCP: fast forward / rewind and the seeking state. `mcp.rs` in both
+  stacks always answers Seeking Speed with 0, which MCS 3.9 reserves for a
+  player that is not seeking. It has to serve and notify the real speed first.
+  Windows' media session has fast forward and rewind commands but never
+  reports that a player is seeking. MPRIS has neither.
+- [ ] MCP: the artist. MCS has no characteristic for it: Track Title (3.5) is
+  the title only. The one place is the ID3v2 tag of the Current Track Object,
+  which needs an Object Transfer Service.
 - [ ] CCP: a real call source (softphone integration via
   `ccp_model::Backend`), Join, TBS instances besides GTBS, signal strength
   reports.

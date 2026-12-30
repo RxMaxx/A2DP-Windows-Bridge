@@ -225,7 +225,8 @@ uses `--le-app`, which streams as the app does. The other LE Audio cases use the
 command line's own flow.
 
 With `--set`, the headphones belong to a coordinated set, like a pair of
-earbuds. With `--volume`, they have a volume that BlueCaster and simulated buttons
+earbuds. With `--set-change`, they change the set's key, its size or their rank
+while they are connected. With `--volume`, they have a volume that BlueCaster and simulated buttons
 can change.
 
 With `--client`, the headphones use one of BlueCaster's own services, for

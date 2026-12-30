@@ -989,6 +989,26 @@ fn a_late_program_starts_anew() {
     assert_all(&h.sim.heard(7, DEFAULT), 21_000);
 }
 
+/// The cable has still to catch up when the program's audio runs out: there is
+/// nothing left to catch up with
+#[test]
+fn a_program_that_is_late_after_a_stall_starts_anew() {
+    let mut h = Headset::new(DEFAULT, 0.0);
+    h.write(0);
+    let mut recorder = Recorder::new(clock(DEFAULT, 480), DEFAULT, 2).unwrap();
+    recorder.start(h.sim.cable.hold.time(0), &mut h.sim.cable);
+    // Nothing runs for 150 ms, and the program not for another 70
+    let mut now = 0;
+    for ms in 150..220 {
+        now = h.sim.cable.hold.time(ms * MS);
+        recorder.complete(now, &mut h.sim.cable);
+    }
+    assert!(h.sim.cable.hold.behind() > 50 * MS);
+    h.write(now);
+    assert!(h.answer.fill < 0, "{}", h.answer.fill);
+    assert_eq!((h.answer.restarts, h.answer.catching_up), (1, 0));
+}
+
 #[test]
 fn too_much_audio_is_left_out() {
     let mut h = Headset::new(DEFAULT, 0.0);
@@ -997,8 +1017,17 @@ fn too_much_audio_is_left_out() {
     // A lump, as after a stall of the program that did not hold up the cable
     let now = h.due(50);
     h.sim.run(now);
-    (0..9).for_each(|_| h.write(now));
+    let answers: Vec<Written> = (0..9)
+        .map(|_| {
+            h.write(now);
+            h.answer
+        })
+        .collect();
     assert_eq!(h.answer.restarts, 0);
+    // The answer tells how much had waited, and that only the target stays
+    let left_out = answers.iter().find(|a| a.skipped > 0).unwrap();
+    assert!(left_out.fill > 4_800, "{}", left_out.fill);
+    assert_eq!(left_out.lasting(), 1_920);
     // Back from more than 100 ms to 40
     assert!((2_880..4_000).contains(&h.answer.skipped), "{}", h.answer.skipped);
     assert!(h.answer.fill <= 4_800);
@@ -1183,6 +1212,56 @@ fn the_time_never_goes_back() {
                 }
             }
         }
+    }
+}
+
+/// The headset's clock is 80 ppm fast, and nothing runs for `stall` ms after
+/// 40 s. `net`: what the driver tells since protocol 2.4. Returns the largest
+/// correction afterwards, in ppm, and how much waited at least, in ms.
+fn control_after_a_stall(stall: u64, net: bool) -> (i32, i32) {
+    use audio_driver_proto::rate::Control;
+    let mut h = Headset::new(pcm(48_000, 16, 16), 80.0);
+    let mut recorder = Recorder::new(clock(DEFAULT, 480), DEFAULT, 2).unwrap();
+    recorder.start(h.sim.cable.hold.time(0), &mut h.sim.cable);
+    let mut control = Control::new(TARGET_US);
+    let (mut n, mut least, mut largest) = (0, i32::MAX, 0);
+    for ms in (1..80_000).filter(|ms| !(40_000..40_000 + stall).contains(ms)) {
+        let counter = ms * MS;
+        let mut wrote = false;
+        while h.due(n) <= counter {
+            let now = h.sim.cable.hold.time(counter);
+            h.write(now);
+            (n, wrote) = (n + 1, true);
+        }
+        if wrote {
+            // Once for all that came together, as BlueCaster does
+            let frames = if net { h.answer.lasting() } else { h.answer.fill };
+            if let Some(ppb) = control.observe(counter / 10, frames.max(0).cast_unsigned() * 125 / 6) {
+                h.sim.cable.hold.set_rate(counter, -ppb);
+                if ms > 40_000 {
+                    largest = largest.max(ppb.abs() / 1000);
+                }
+            }
+            if ms > 41_000 {
+                least = least.min(h.answer.fill / 48);
+            }
+        }
+        let now = h.sim.cable.hold.time(counter);
+        recorder.complete(now, &mut h.sim.cable);
+    }
+    assert_eq!((h.answer.restarts, h.answer.skipped), (0, 0), "{stall}");
+    (largest, least)
+}
+
+/// What the cable catches up with by itself is nothing for the rate
+#[test]
+fn a_stall_does_not_disturb_the_rate() {
+    for stall in [50, 200, 335] {
+        let (largest, least) = control_after_a_stall(stall, true);
+        assert!(largest < 200 && least >= 35, "{stall} ms: {largest} ppm, {least} ms");
+        // An older BlueCaster looks at all of it
+        let (largest, _) = control_after_a_stall(stall, false);
+        assert!(largest > 500, "{stall} ms: {largest} ppm");
     }
 }
 

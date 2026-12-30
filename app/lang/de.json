@@ -940,6 +940,7 @@
   "ui.dev.auracast_broadcast_stop": "Übertragung beenden",
   "ui.dev.auracast_rx_say_hint": "Unterbricht die Musik auf diesem Lautsprecher kurz und sagt den Kanal an.",
   "ui.dev.auracast_rx_say_failed": "Der Kanal kann nicht angesagt werden, da keine Windows-Stimme installiert ist.",
+  "ui.dev.auracast_rx_say_failed_system": "Der Kanal konnte nicht angesagt werden. Prüfen Sie, ob eine Systemstimme installiert ist.",
   "ui.dev.auracast_arrangement": "Wer spielt was",
   "ui.dev.auracast_rx_one": "Ein Empfänger",
   "ui.dev.auracast_rx_left_right": "Links + rechts",

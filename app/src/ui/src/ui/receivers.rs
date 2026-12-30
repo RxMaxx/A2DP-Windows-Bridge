@@ -768,11 +768,11 @@ impl gpui_kit::RenderOnce for RxVolumeView {
     }
 }
 
-/// The receiver of `channel` says `text`: spoken by Windows' voice of the
+/// The receiver of `channel` says `text`: spoken by a voice of the
 /// app's language, played once on that output in place of its audio
 fn say(channel: String, text: String, cx: &mut App) {
     let lang = ui_model::i18n::lang().to_string();
-    let spoken = cx.background_spawn(async move { crate::system::speak(&text, &lang) });
+    let spoken = cx.background_spawn(async move { crate::speech::speak(&text, &lang) });
     cx.spawn(async move |cx: &mut AsyncApp| match spoken.await {
         Ok(s) => {
             let bytes: Vec<u8> = s.samples.iter().flat_map(|v| v.to_le_bytes()).collect();

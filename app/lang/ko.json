@@ -940,6 +940,7 @@
   "ui.dev.auracast_broadcast_stop": "방송 중지",
   "ui.dev.auracast_rx_say_hint": "이 스피커의 음악을 잠시 멈추고 채널을 음성으로 알려 줍니다.",
   "ui.dev.auracast_rx_say_failed": "Windows 음성이 설치되어 있지 않아 채널을 음성으로 알려 줄 수 없습니다.",
+  "ui.dev.auracast_rx_say_failed_system": "채널을 음성으로 알려 주지 못했습니다. 시스템 음성이 설치되어 있는지 확인하세요.",
   "ui.dev.auracast_arrangement": "재생 배분",
   "ui.dev.auracast_rx_one": "수신기 1대",
   "ui.dev.auracast_rx_left_right": "왼쪽 + 오른쪽",

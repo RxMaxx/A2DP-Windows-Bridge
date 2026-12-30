@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use bluecaster_emu_headset::description::{Button, Buttons, Description};
 
+use crate::pipewire::Session;
 use crate::process::{Command, Running};
 use crate::stage::{DEVICE_START, LE_AUDIO_ADAPTER, Outcome, Stage};
 use crate::{BLUECASTER_ADDRESS, SINK_ADDRESS, read_text, text_of};
@@ -18,7 +19,7 @@ use crate::{BLUECASTER_ADDRESS, SINK_ADDRESS, read_text, text_of};
 pub const LEFT: &str = "00:A2:D0:00:00:22";
 pub const RIGHT: &str = "00:A2:D0:00:00:23";
 /// The executable of BlueCaster's core, for [`Change::App`]
-const BLUECASTER: &str = "bluecaster-core.exe";
+const BLUECASTER: &str = if cfg!(windows) { "bluecaster-core.exe" } else { "bluecaster-core" };
 /// How long a case streams, and how long one with headphones does: the hearing
 /// aid joins them later
 const SECONDS: u32 = 6;
@@ -31,6 +32,7 @@ const STAYS_AWAY: &str = "3";
 /// How long the second run of a case streams, and with a pair
 const AGAIN_SECONDS: u32 = 2;
 const PAIR_AGAIN_SECONDS: u32 = 5;
+const BESIDE_AGAIN_SECONDS: u32 = 8;
 /// The volume of `--asha-volume`
 pub const VOLUME: i8 = -30;
 /// The volume without it
@@ -117,7 +119,8 @@ pub struct HearingAidCase {
     /// BlueCaster is given [`VOLUME`]
     pub volume: bool,
     /// It runs a second time without a volume: the hearing aid starts at the
-    /// one from before
+    /// one from before. Beside headphones it gets the same one, and still
+    /// follows the headphones from where they were when it was new
     pub again: bool,
     pub change: Change,
 }
@@ -202,6 +205,17 @@ impl HearingAidCase {
             Change::App => args.extend(["--app", BLUECASTER, "--source-at", &app]),
         }
         args.into_iter().map(String::from).collect()
+    }
+
+    /// Those of the second run
+    fn args_again(&self) -> Vec<String> {
+        if !self.beside() {
+            return HearingAidCase { volume: false, ..*self }.args();
+        }
+        let mut args = HearingAidCase { change: Change::Nothing, ..*self }.args();
+        // Where the headphones were at the end of the first
+        args.extend(["--volume-at", "1:50"].map(String::from));
+        args
     }
 
     /// The options of the emulated hearing aid
@@ -291,12 +305,20 @@ pub fn run(stage: &Stage, case: &HearingAidCase) -> Result<Outcome, String> {
 
     let config = stage.out.join("config");
     let capture = stage.out.join("bluecaster.pklg");
+    // Linux has the applications' sound in PipeWire
+    let captures = case.change == Change::App && cfg!(target_os = "linux");
+    let session = captures.then(|| Session::start(&stage.out)).transpose()?;
     let start = |name: &str, seconds: u32, more: &[String]| {
         let adapter = format!("127.0.0.1:{}", ports[0]);
         let seconds_text = seconds.to_string();
         let args = ["--cli", "--hci-tcp", &adapter, "--test-tone", "--duration", &seconds_text];
         let args: Vec<String> = args.into_iter().map(String::from).chain(more.iter().cloned()).collect();
-        let mut core = stage.core(name, &config, &args, &[("BLUECASTER_LOG", "debug")])?;
+        let command = stage.core_command(&config, &args, &[("BLUECASTER_LOG", "debug")]);
+        let command = match &session {
+            Some(session) => session.command(command),
+            None => command,
+        };
+        let mut core = stage.programs.start(&command, &stage.out.join(format!("{name}.log")))?;
         Ok::<_, String>(core.finish(Duration::from_secs(seconds.into()) + MORE))
     };
     let args: Vec<String> = case.args().iter().map(|a| a.replace("{aid}", &address)).collect();
@@ -305,9 +327,12 @@ pub fn run(stage: &Stage, case: &HearingAidCase) -> Result<Outcome, String> {
     let mut bluecaster = read_text(&stage.out.join("bluecaster.log"));
     let mut second = String::new();
     if case.again && exit.ok() {
-        let without = HearingAidCase { volume: false, ..*case };
-        let args: Vec<String> = without.args().iter().map(|a| a.replace("{aid}", &address)).collect();
-        let seconds = if case.layout == Layout::Pair { PAIR_AGAIN_SECONDS } else { AGAIN_SECONDS };
+        let args: Vec<String> = case.args_again().iter().map(|a| a.replace("{aid}", &address)).collect();
+        let seconds = match case.layout {
+            Layout::Pair => PAIR_AGAIN_SECONDS,
+            Layout::Left => AGAIN_SECONDS,
+            Layout::BesideHeadphones => BESIDE_AGAIN_SECONDS,
+        };
         exit = start("bluecaster-again", seconds, &args)?;
         second = read_text(&stage.out.join("bluecaster-again.log"));
         bluecaster += &second;

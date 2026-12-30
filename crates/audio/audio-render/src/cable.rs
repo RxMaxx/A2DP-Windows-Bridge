@@ -117,17 +117,25 @@ impl CableFeeder {
     /// Hands over everything that is queued. Does not wait for audio. The
     /// buffers here keep their size; the device allocates for each write.
     pub fn step<C: Cable>(&mut self, cable: &mut C, queue: &mut PcmConsumer) -> Result<(), C::Error> {
+        let mut waiting = None;
         loop {
             let n = queue.pop(&mut self.mono);
             if n == 0 {
-                return Ok(());
+                break;
             }
-            self.write(cable, n, &queue.shared)?;
+            waiting = self.write(cable, n, &queue.shared)?.or(waiting);
         }
+        // Once for everything: after a stall, only the last block tells how
+        // much waits
+        if let Some(us) = waiting {
+            self.correct(cable, us, &queue.shared);
+        }
+        Ok(())
     }
 
-    /// Hands over the first `n` samples of `mono`
-    fn write<C: Cable>(&mut self, cable: &mut C, n: usize, shared: &Shared) -> Result<(), C::Error> {
+    /// Hands over the first `n` samples of `mono`. Returns how much audio
+    /// then waits in the cable, in µs, without what it catches up with.
+    fn write<C: Cable>(&mut self, cable: &mut C, n: usize, shared: &Shared) -> Result<Option<u32>, C::Error> {
         self.frames.clear();
         if let Some(resampler) = &mut self.resampler {
             self.input.clear();
@@ -138,32 +146,27 @@ impl CableFeeder {
         } else {
             self.frames.extend(self.mono[..n].iter().map(|&s| [s; 2]));
         }
-        let mut told = Written::default();
-        for (i, part) in self.frames.chunks(MOST).enumerate() {
-            let answer = cable.write(self.to, self.target_us, part)?;
-            // How much waited before all of this
-            told = if i == 0 { answer } else { Written { fill: told.fill, ..answer } };
-        }
         if self.frames.is_empty() {
             // The resampler kept it all back
-            return Ok(());
+            return Ok(None);
         }
+        let told = cable.write(self.to, self.target_us, &self.frames)?;
         shared.frames_written.fetch_add(n as u64, Ordering::Relaxed);
         let first = *self.first.get_or_insert(told.restarts);
         shared.underruns.store(u64::from(told.restarts.saturating_sub(first)), Ordering::Relaxed);
         shared.dropped.store(told.skipped * u64::from(self.rate) / u64::from(self.to), Ordering::Relaxed);
         // Counted just after a packet, and the control keeps the target there.
         // A start leaves one packet more
-        self.correct(cable, told.fill.saturating_add_unsigned(self.frames.len() as u32), shared);
+        let waiting = told.lasting().saturating_add_unsigned(self.frames.len() as u32);
+        let waiting_us = micros(waiting, self.to);
         self.follow(told.recording);
-        Ok(())
+        Ok(Some(waiting_us))
     }
 
-    /// `fill`: frames that wait in the cable
-    fn correct<C: Cable>(&mut self, cable: &C, fill: i32, shared: &Shared) {
-        let fill_us = u64::from(fill.max(0).cast_unsigned()) * 1_000_000 / u64::from(self.to);
+    /// `fill_us`: how much audio waits in the cable
+    fn correct<C: Cable>(&mut self, cable: &C, fill_us: u32, shared: &Shared) {
         let now = self.start.elapsed().as_micros() as u64;
-        let Some(ppb) = self.control.observe(now, u32::try_from(fill_us).unwrap_or(u32::MAX)) else { return };
+        let Some(ppb) = self.control.observe(now, fill_us) else { return };
         if !self.corrects {
             return;
         }
@@ -176,6 +179,12 @@ impl CableFeeder {
         }
         shared.ratio_ppm.store(-ppb / 1000, Ordering::Relaxed);
     }
+}
+
+/// How long `frames` last at `rate`; 0 if there are fewer than none
+fn micros(frames: i32, rate: u32) -> u32 {
+    let us = u64::from(frames.max(0).cast_unsigned()) * 1_000_000 / u64::from(rate);
+    u32::try_from(us).unwrap_or(u32::MAX)
 }
 
 /// The thread that feeds the cable whose speaker is the output device
@@ -252,6 +261,8 @@ mod tests {
     struct Fake {
         writes: RefCell<Vec<Write>>,
         answer: Cell<Written>,
+        /// What is written waits, and the next answer says so
+        fills_up: Cell<bool>,
         rates: RefCell<Vec<i32>>,
         gone: Cell<bool>,
     }
@@ -264,7 +275,11 @@ mod tests {
                 return Err("gone");
             }
             self.writes.borrow_mut().push((sample_rate, target_us, frames.to_vec()));
-            Ok(self.answer.get())
+            let answer = self.answer.get();
+            if self.fills_up.get() {
+                self.answer.set(Written { fill: answer.fill + frames.len() as i32, ..answer });
+            }
+            Ok(answer)
         }
 
         fn set_rate(&self, ppb: i32) -> Result<(), &'static str> {
@@ -344,25 +359,85 @@ mod tests {
         assert_eq!(feeder.step(&mut cable, &mut queue), Err("gone"));
     }
 
+    /// After a stall, 200 ms wait in the cable, and it catches up with 180
+    #[test]
+    fn a_stall_does_not_change_the_rate() {
+        let rate = |catching_up| {
+            let (mut producer, mut queue) = pcm_channel(48_000);
+            let mut cable = Fake::default();
+            let mut feeder = CableFeeder::new(48_000, 40_000);
+            feeder.begin(&mut cable).unwrap();
+            cable.answer.set(Written { fill: 9_600, catching_up, ..Written::default() });
+            for _ in 0..2 {
+                producer.push(&[1; 4_800]);
+                feeder.step(&mut cable, &mut queue).unwrap();
+                feeder.start -= Duration::from_millis(1100);
+            }
+            let rates = cable.rates.borrow();
+            assert_eq!(rates.len(), 1);
+            rates[0]
+        };
+        assert_eq!(rate(8_640), 0);
+        // An older driver does not say so
+        assert_eq!(rate(0), audio_driver_proto::rate::MAX_PPB);
+    }
+
+    /// Two blocks come at once, and only after both does the target wait
+    #[test]
+    fn only_the_last_block_of_several_sets_the_rate() {
+        let (mut producer, mut queue) = pcm_channel(48_000);
+        let mut cable = Fake::default();
+        let mut feeder = CableFeeder::new(48_000, 40_000);
+        feeder.begin(&mut cable).unwrap();
+        cable.fills_up.set(true);
+        for _ in 0..2 {
+            cable.answer.set(Written::default());
+            producer.push(&[1; 1_920]);
+            feeder.step(&mut cable, &mut queue).unwrap();
+            feeder.start -= Duration::from_millis(1100);
+        }
+        assert_eq!(cable.writes.borrow()[1..].iter().map(|w| w.2.len()).collect::<Vec<_>>(), [960; 4]);
+        assert_eq!(cable.rates.borrow()[..], [0]);
+    }
+
+    /// The driver refuses longer ones
+    #[test]
+    fn a_block_fits_into_one_write_at_every_rate() {
+        for from in [8_000_u32, 16_000, 24_000, 32_000, 44_100, 48_000, 96_000] {
+            for to in audio_driver_proto::cable::RATES {
+                let (mut producer, mut queue) = pcm_channel(from as usize);
+                let mut cable = Fake::default();
+                cable.answer.set(Written { recording: to, ..Written::default() });
+                let mut feeder = CableFeeder::new(from, 40_000);
+                feeder.begin(&mut cable).unwrap();
+                for _ in 0..10 {
+                    producer.push(&vec![1; from as usize / 10]);
+                    feeder.step(&mut cable, &mut queue).unwrap();
+                }
+                assert!(cable.frames(to).len() > to as usize * 9 / 10, "{from} {to}");
+                assert!(cable.writes.borrow().iter().all(|w| w.2.len() <= MOST), "{from} {to}");
+            }
+        }
+    }
+
     #[test]
     fn a_cable_that_fills_up_runs_faster() {
-        let rate = |fill| {
+        let rate = |fill_us| {
             let shared = Shared::default();
             let cable = Fake::default();
             let mut feeder = CableFeeder::new(16_000, 40_000);
-            feeder.to = 48_000;
             // As if started 1.1 s ago
-            feeder.correct(&cable, fill, &shared);
+            feeder.correct(&cable, fill_us, &shared);
             feeder.start -= Duration::from_millis(1100);
-            feeder.correct(&cable, fill, &shared);
+            feeder.correct(&cable, fill_us, &shared);
             let rate = cable.rates.borrow()[0];
             assert_eq!(shared.ratio_ppm.load(Ordering::Relaxed), rate / 1000);
             rate
         };
-        assert!(rate(2_880) > 500_000);
-        assert!(rate(960) < -500_000);
-        assert_eq!(rate(1_920), 0);
+        assert!(rate(60_000) > 500_000);
+        assert!(rate(20_000) < -500_000);
+        assert_eq!(rate(40_000), 0);
         // Too late is as good as empty
-        assert_eq!(rate(-4_800), rate(0));
+        assert_eq!((micros(1_920, 48_000), micros(-4_800, 48_000)), (40_000, 0));
     }
 }
