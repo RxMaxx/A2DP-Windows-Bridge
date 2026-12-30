@@ -26,6 +26,9 @@ const SMOOTH: f64 = 0.3;
 /// More than this above the target is too late to take up by speed: the
 /// device did not ask for a while
 const TOO_MUCH_MS: usize = 60;
+/// How much of what is left out is processed. The noise suppression is the
+/// slowest, with a delay of a little more than 20 ms.
+const PROCESSED_MS: usize = 40;
 
 /// How much faster than it comes the voice plays, so that the queue keeps its
 /// level: the device asks by one clock, the headphones send by another.
@@ -256,7 +259,16 @@ impl VoiceFeed {
         self.input.extend(self.block[..n].iter().map(|&s| f32::from(s) / 32_768.0));
     }
 
+    /// Leaves out `n` samples. Only the last of them go through the
+    /// processing: enough that nothing from before them is left in its
+    /// filters, and no more, because all of this is within one request.
     fn skip(&mut self, mut n: usize) {
+        let processed = self.block.len() * PROCESSED_MS / BLOCK_MS;
+        if n > processed {
+            let discarded = self.voice.discard(n - processed);
+            self.counters.0.dropped.fetch_add(discarded as u64, Ordering::Relaxed);
+            n = processed;
+        }
         while n > 0 {
             let most = n.min(self.block.len());
             let skipped = self.voice.pop(&mut self.block[..most]);
@@ -306,6 +318,8 @@ fn go_on(sound: &mut Vec<f32>, n: usize) {
 #[cfg(test)]
 mod tests {
     use std::f64::consts::TAU;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
 
     use super::super::{PcmProducer, RenderStats, pcm_channel};
     use super::*;
@@ -435,6 +449,44 @@ mod tests {
         let bend = heard[4800..].windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f32::max);
         assert!(bend < 0.01, "{bend}");
         assert_eq!(stats(&feed).underruns, 0);
+    }
+
+    /// Noise suppression takes time, and all of it is within one request
+    #[test]
+    fn little_of_what_is_left_out_is_processed() {
+        let (mut producer, mut feed) = feed(16_000);
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = count.clone();
+        // As the noise suppression, it gives each sample 20 ms late
+        let mut held = std::collections::VecDeque::from(vec![0i16; 320]);
+        producer.set_processing(Box::new(move |pcm| {
+            counted.fetch_add(pcm.len(), Ordering::Relaxed);
+            for s in pcm {
+                held.push_back(*s);
+                *s = held.pop_front().unwrap();
+            }
+        }));
+        let (mut heard, mut sent, mut most) = (Vec::new(), 0, 0);
+        let mut samples = [0.0f32; 480];
+        for n in 0..300 {
+            // Nobody asks for 170 ms
+            let packets = if n == 100 { 18 } else { 1 };
+            for _ in 0..packets {
+                producer.push(&tone(16_000, sent, 160));
+                sent += 160;
+            }
+            count.store(0, Ordering::Relaxed);
+            feed.fill(&mut samples);
+            most = most.max(count.load(Ordering::Relaxed));
+            heard.extend_from_slice(&samples);
+        }
+        let dropped = stats(&feed).dropped / 16;
+        assert!((155..195).contains(&dropped), "{dropped} ms");
+        // With the request's own two or three blocks and the one that is faded
+        assert!(most <= 16 * (PROCESSED_MS + 4 * BLOCK_MS), "{most}");
+        // Nothing from before the cut comes out after it
+        let bend = heard[9600..].windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f32::max);
+        assert!(bend < 0.01, "{bend}");
     }
 
     #[test]

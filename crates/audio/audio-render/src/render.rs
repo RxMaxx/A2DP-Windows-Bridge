@@ -284,6 +284,16 @@ impl PcmConsumer {
         n
     }
 
+    /// Drops up to `n` queued frames, neither processed nor tapped; returns
+    /// how many
+    fn discard(&mut self, n: usize) -> usize {
+        let n = n.min(self.queue.slots());
+        if let Ok(chunk) = self.queue.read_chunk(n) {
+            chunk.commit_all();
+        }
+        n
+    }
+
     /// The producer's processing, then its tap, on frames read from the queue
     fn finish(&mut self, pcm: &mut [i16]) {
         self.shared.handoff.take(&mut self.processor, &mut self.tap);
