@@ -16,6 +16,9 @@ const SET_IDENTIFIER: u8 = 0x2E;
 /// The key of all sets, as it is sent: the lowest byte first
 const SET_KEY: [u8; 16] = 0xA2D0_B0E0_C515_0001_A2D0_B0E0_C515_0002_u128.to_be_bytes();
 
+/// ... and the one after [`Change::Key`]
+const NEW_SET_KEY: [u8; 16] = 0xA2D0_B0E0_C515_0003_A2D0_B0E0_C515_0004_u128.to_be_bytes();
+
 const UNLOCKED: u8 = 1;
 const LOCKED: u8 = 2;
 
@@ -36,6 +39,47 @@ pub struct Member {
     /// It says in its advertisements that it is one of a set
     pub shown: bool,
     pub lock: Option<Lock>,
+    /// It tells of another rank, which the service leaves out as a rule
+    pub tells_rank: bool,
+    /// Its set has the second key now
+    pub new_key: bool,
+}
+
+impl Member {
+    /// The key of its set, the lowest byte first
+    fn key(&self) -> [u8; 16] {
+        if self.new_key { NEW_SET_KEY } else { SET_KEY }
+    }
+}
+
+/// What the member tells of its set while it is connected
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Size(u8),
+    Rank(u8),
+    /// The set has another key
+    Key,
+    /// The same, but the first who asks for it gets nothing
+    LateKey,
+    /// Not a key: it is too short
+    BrokenKey,
+    /// A key, but the one it is asked for stays the same
+    WrongKey,
+}
+
+impl Change {
+    pub fn parse(text: &str) -> Result<Change, String> {
+        let number = |n: &str| n.parse().map_err(|_| format!("{text}: not a number it takes"));
+        match text.split_once(':') {
+            Some(("size", n)) => Ok(Change::Size(number(n)?)),
+            Some(("rank", n)) => Ok(Change::Rank(number(n)?)),
+            None if text == "key" => Ok(Change::Key),
+            None if text == "late-key" => Ok(Change::LateKey),
+            None if text == "broken-key" => Ok(Change::BrokenKey),
+            None if text == "wrong-key" => Ok(Change::WrongKey),
+            _ => Err(format!("{text}: expected size:N, rank:N, key, late-key, broken-key or wrong-key")),
+        }
+    }
 }
 
 /// Only one client at a time may change the set
@@ -89,7 +133,13 @@ fn lock_line(what: &str) -> String {
 pub struct Set {
     member: Member,
     key: u16,
+    size: u16,
+    rank: u16,
     lock: Option<u16>,
+    /// The link that is encrypted
+    link: Option<u16>,
+    /// The next one who asks for the key gets nothing
+    late: bool,
 }
 
 impl Set {
@@ -103,9 +153,9 @@ impl Set {
             descriptors: Vec::new(),
         };
         let mut characteristics = vec![
-            value(KEY, TOLD, [&[1], &SET_KEY[..]].concat()),
+            value(KEY, TOLD, [&[1], &member.key()[..]].concat()),
             value(SIZE, TOLD, vec![member.size]),
-            value(RANK, property::READ, vec![member.rank]),
+            value(RANK, if member.tells_rank { TOLD } else { property::READ }, vec![member.rank]),
         ];
         if let Some(lock) = member.lock {
             characteristics.push(value(LOCK, TOLD | property::WRITE, vec![lock.value()]));
@@ -113,22 +163,75 @@ impl Set {
         let handles = host.add_service(Service { uuid: IDENTIFICATION, characteristics });
         let lock = handles.get(3).copied();
         lock.into_iter().for_each(|lock| host.ask_before_writing(lock));
-        Set { member, key: handles[0], lock }
+        Set { member, key: handles[0], size: handles[1], rank: handles[2], lock, link: None, late: false }
     }
 
     /// The link has a key: the one of the set can be hidden with it
-    pub fn encrypted(&self, host: &mut Host, link: u16) {
-        if self.member.encrypted
-            && let Some(key) = host.long_term_key(link)
-        {
-            let mut hidden = set_key_for(&key, &highest_first());
-            hidden.reverse();
-            host.store_value(self.key, &[&[0], &hidden[..]].concat());
+    pub fn encrypted(&mut self, host: &mut Host, link: u16) {
+        self.link = Some(link);
+        if self.member.encrypted {
+            let value = self.key_value(host, self.member.key());
+            host.store_value(self.key, &value);
+        }
+    }
+
+    /// The value for a key: hidden with that of the link, if it is to be
+    fn key_value(&self, host: &Host, key: [u8; 16]) -> Vec<u8> {
+        match self.link.filter(|_| self.member.encrypted).and_then(|link| host.long_term_key(link)) {
+            None => [&[1], &key[..]].concat(),
+            Some(of_link) => {
+                let mut hidden = set_key_for(&of_link, &highest_first(key));
+                hidden.reverse();
+                [&[0], &hidden[..]].concat()
+            }
+        }
+    }
+
+    /// Returns what happened
+    pub fn change(&mut self, host: &mut Host, change: Change) -> &'static str {
+        match change {
+            Change::Size(size) => {
+                self.member.size = size;
+                host.set_value(self.size, &[size]);
+                "CSIS size changed"
+            }
+            Change::Rank(rank) => {
+                self.member.rank = rank;
+                host.set_value(self.rank, &[rank]);
+                "CSIS rank changed"
+            }
+            Change::Key => {
+                self.member.new_key = true;
+                let value = self.key_value(host, NEW_SET_KEY);
+                host.set_value(self.key, &value);
+                "CSIS SIRK changed"
+            }
+            Change::LateKey => {
+                self.member.new_key = true;
+                let value = self.key_value(host, NEW_SET_KEY);
+                self.link.into_iter().for_each(|link| host.notify(link, self.key, &value));
+                host.store_value(self.key, &[]);
+                self.late = true;
+                "CSIS SIRK changed, but not to be read yet"
+            }
+            Change::BrokenKey | Change::WrongKey => {
+                let value = self.key_value(host, NEW_SET_KEY);
+                let length = if change == Change::BrokenKey { 10 } else { value.len() };
+                if let Some(link) = self.link {
+                    host.notify(link, self.key, &value[..length]);
+                }
+                "CSIS SIRK told, not changed"
+            }
         }
     }
 
     /// What there is to say if this was the key
-    pub fn read(&self, handle: u16) -> Option<String> {
+    pub fn read(&mut self, host: &mut Host, handle: u16) -> Option<String> {
+        if handle == self.key && std::mem::take(&mut self.late) {
+            let value = self.key_value(host, self.member.key());
+            host.store_value(self.key, &value);
+            return Some("CSIS SIRK read, but it was empty".into());
+        }
         let kind = if self.member.encrypted { "encrypted" } else { "plaintext" };
         (handle == self.key).then(|| format!("CSIS SIRK read ({kind})"))
     }
@@ -143,6 +246,7 @@ impl Set {
     }
 
     pub fn disconnected(&mut self, host: &mut Host, link: u16) -> Option<String> {
+        self.link.take_if(|of| *of == link);
         let lock = self.member.lock.as_mut()?;
         lock.holder.take_if(|holder| *holder == link)?;
         host.store_value(self.lock?, &[lock.value()]);
@@ -150,16 +254,15 @@ impl Set {
     }
 }
 
-fn highest_first() -> [u8; 16] {
-    let mut key = SET_KEY;
+fn highest_first(mut key: [u8; 16]) -> [u8; 16] {
     key.reverse();
     key
 }
 
 /// The field of the advertisement by which a member is found (4.8): made as
 /// private addresses are
-pub fn identifier() -> Vec<u8> {
-    data::field(SET_IDENTIFIER, &private_address(&highest_first()).to_wire())
+pub fn identifier(member: &Member) -> Vec<u8> {
+    data::field(SET_IDENTIFIER, &private_address(&highest_first(member.key())).to_wire())
 }
 
 #[cfg(test)]
@@ -185,9 +288,20 @@ mod tests {
 
     #[test]
     fn members_are_known_by_the_key() {
-        let shown = identifier();
+        let member =
+            Member { encrypted: false, size: 2, rank: 1, shown: true, lock: None, tells_rank: false, new_key: false };
+        let shown = identifier(&member);
         assert_eq!((shown.len(), shown[0], shown[1]), (8, 7, SET_IDENTIFIER));
         assert_eq!(shown[7] >> 6, 1, "as in a private address");
-        assert_ne!(shown, identifier());
+        assert_ne!(shown, identifier(&member));
+    }
+
+    #[test]
+    fn changes_are_read() {
+        let of = |text| Change::parse(text).ok();
+        assert_eq!((of("size:3"), of("rank:0")), (Some(Change::Size(3)), Some(Change::Rank(0))));
+        assert_eq!([of("key"), of("late-key")], [Some(Change::Key), Some(Change::LateKey)]);
+        assert_eq!([of("broken-key"), of("wrong-key")], [Some(Change::BrokenKey), Some(Change::WrongKey)]);
+        assert_eq!([of("size"), of("size:256"), of("key:1"), of("")], [None; 4]);
     }
 }

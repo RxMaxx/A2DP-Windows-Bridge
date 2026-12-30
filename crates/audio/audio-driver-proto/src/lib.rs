@@ -86,8 +86,9 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"BCAD");
 pub const PROTOCOL_MAJOR: u16 = 2;
 /// Grows when IOCTLs, capability bits or fields are added. 2.1 added
 /// [`ioctl::SET_RATE`] and [`Status::rate_ppb`], 2.2 [`STATUS_INTERFACE_GUID`]
-/// and [`Status::dropped`], 2.3 [`ioctl::WRITE`] and [`Status::writer`].
-pub const PROTOCOL_MINOR: u16 = 3;
+/// and [`Status::dropped`], 2.3 [`ioctl::WRITE`] and [`Status::writer`],
+/// 2.4 [`Written::catching_up`].
+pub const PROTOCOL_MINOR: u16 = 4;
 
 /// [`VersionInfo::capabilities`]: [`ioctl::READ`]
 pub const CAP_READ: u64 = 1 << 0;
@@ -392,7 +393,7 @@ mod tests {
         assert_eq!(b[24..40], [0x80, 0xBB, 0, 0, 2, 0, 32, 0, 24, 0, 0, 0, 8, 0, 0, 0]);
         assert_eq!(b[40..], [0xFE, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0x80]);
         let v = VersionInfo::current([1, 2, 3, 0]).to_bytes();
-        assert_eq!(v[..16], [b'B', b'C', b'A', b'D', 2, 0, 3, 0, 1, 0, 2, 0, 3, 0, 0, 0]);
+        assert_eq!(v[..16], [b'B', b'C', b'A', b'D', 2, 0, 4, 0, 1, 0, 2, 0, 3, 0, 0, 0]);
     }
 
     #[test]

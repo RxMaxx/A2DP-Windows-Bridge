@@ -942,6 +942,7 @@
   "ui.dev.auracast_broadcast_stop": "Parar transmissão",
   "ui.dev.auracast_rx_say_hint": "Interrompe a música neste alto-falante por um instante para anunciar o canal.",
   "ui.dev.auracast_rx_say_failed": "Não é possível anunciar o canal porque nenhuma voz do Windows está instalada.",
+  "ui.dev.auracast_rx_say_failed_system": "Não foi possível anunciar o canal. Verifique se há uma voz do sistema instalada.",
   "ui.dev.auracast_arrangement": "Distribuição da reprodução",
   "ui.dev.auracast_rx_one": "Um receptor",
   "ui.dev.auracast_rx_left_right": "Esquerdo + direito",

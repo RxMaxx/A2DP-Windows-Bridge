@@ -28,7 +28,7 @@ use client::Script;
 use headset::{Description, Headset, Later};
 use microphone::{HZ_16000, HZ_32000};
 use roles::Gaming;
-use set::{Lock, Member};
+use set::{Change, Lock, Member};
 use volume::{Press, Volume};
 
 const USAGE: &str = "\
@@ -62,6 +62,10 @@ bluecaster-emu-le-headset --transport tcp:HOST:PORT [options]
   --set-lock-denied N        ... refuses to be locked this many times
   --set-no-lock              ... cannot be locked
   --set-not-shown            ... does not say so in its advertisements
+  --set-change SECONDS:WHAT  ... tells of a change this long after the first connection: size:N,
+                             rank:N, key, late-key (the first read of it is empty), broken-key
+                             (too short) or wrong-key (not the one that is read then). May be
+                             given more than once
   --out-of-range             does not advertise at all
   --volume LEVEL             has a volume, 0 to 255
   --muted                    ... and is muted
@@ -122,7 +126,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
     let (mut capture, mut capture_after_links) = (None, 0);
     let mut d = Description::default();
     let mut features = None;
-    let mut member = Member { encrypted: false, size: 2, rank: 1, shown: true, lock: Some(Lock::default()) };
+    let mut member = Member {
+        encrypted: false,
+        size: 2,
+        rank: 1,
+        shown: true,
+        lock: Some(Lock::default()),
+        tells_rank: false,
+        new_key: false,
+    };
     let (mut in_set, mut volume) = (false, None::<Volume>);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg}: a value is missing"));
@@ -195,6 +207,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             "--set-lock-denied" => member.lock = Some(Lock::denying(number(&value()?)?)),
             "--set-no-lock" => member.lock = None,
             "--set-not-shown" => member.shown = false,
+            "--set-change" => {
+                let given = value()?;
+                let (after, what) = given.split_once(':').ok_or("--set-change: expected SECONDS:WHAT")?;
+                let change = Change::parse(what)?;
+                member.tells_rank |= matches!(change, Change::Rank(_));
+                d.set_changes.push((seconds(after)?, change));
+            }
             "--out-of-range" => d.out_of_range = true,
             "--volume" => volume = Some(Volume::new(number(&value()?)?)),
             "--muted" | "--press" | "--press-before-write" | "--press-after-write" | "--volume-counter-jumps" => {
@@ -316,10 +335,20 @@ mod tests {
         let Args { description: d, .. } = of(games).unwrap().unwrap();
         assert_eq!((d.gaming, d.contexts), (Some(Gaming { role: 2, features: 0x3C }), 6));
         assert_eq!(d.microphone, [HZ_16000, HZ_32000]);
-        let earbud = "--transport tcp:x --set encrypted --set-rank 2 --set-lock-denied 3 --volume 100 --press 6:200 \
-                      --press-after-write 40 --client 1849/read --att-mtu 64";
+        let earbud = "--transport tcp:x --set encrypted --set-rank 2 --set-lock-denied 3 --set-change 3:rank:1 \
+                      --set-change 4:key --volume 100 --press 6:200 --press-after-write 40 --client 1849/read --att-mtu 64";
         let Args { description: d, .. } = of(earbud).unwrap().unwrap();
-        let member = Member { encrypted: true, size: 2, rank: 2, shown: true, lock: Some(Lock::denying(3)) };
+        let member = Member {
+            encrypted: true,
+            size: 2,
+            rank: 2,
+            shown: true,
+            lock: Some(Lock::denying(3)),
+            tells_rank: true,
+            new_key: false,
+        };
+        let changes = [(3, Change::Rank(1)), (4, Change::Key)].map(|(at, what)| (Duration::from_secs(at), what));
+        assert_eq!(d.set_changes, changes);
         let volume = Volume {
             presses: vec![(Duration::from_secs(6), 200)],
             press_at_write: Some((Press::After, 40)),
@@ -340,6 +369,7 @@ mod tests {
             "--transport tcp:x --game-features 0x3C",
             "--transport tcp:x --reencryption never",
             "--transport tcp:x --set open",
+            "--transport tcp:x --set plaintext --set-change key",
             "--transport tcp:x --muted",
             "--transport tcp:x --sony-quality 1",
             "--transport tcp:x --client 1849",

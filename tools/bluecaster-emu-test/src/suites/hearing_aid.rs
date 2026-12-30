@@ -3,6 +3,7 @@
 use super::{Needs, Suite};
 use crate::case::{Case, Steps};
 use crate::hearing_aid::{Behavior, Change, HearingAidCase, LEFT_ALONE as LEFT, Layout};
+use crate::pipewire;
 
 pub const CASES: &[(&str, HearingAidCase)] = &[
     ("asha-pair", HearingAidCase { layout: Layout::Pair, ..LEFT }),
@@ -33,6 +34,11 @@ pub const CASES: &[(&str, HearingAidCase)] = &[
         "asha-bimodal-slider",
         HearingAidCase { layout: Layout::BesideHeadphones, volume: true, change: Change::Volume, ..LEFT },
     ),
+    // The setting still belongs to where the headphones were at first
+    (
+        "asha-bimodal-restart",
+        HearingAidCase { layout: Layout::BesideHeadphones, volume: true, change: Change::Volume, again: true, ..LEFT },
+    ),
     ("asha-retry", HearingAidCase { behavior: Behavior::DropsFirst, ..LEFT }),
     ("asha-retry-new-address", HearingAidCase { behavior: Behavior::DropsFirstPrivately, ..LEFT }),
     ("asha-new-address", HearingAidCase { behavior: Behavior::NewAddress, ..LEFT }),
@@ -41,11 +47,17 @@ pub const CASES: &[(&str, HearingAidCase)] = &[
 ];
 
 pub fn suite() -> Suite {
+    // An application is captured from the sound system
+    let no_app = match std::env::consts::OS {
+        "windows" => None,
+        "macos" => Some("the capture of one application has not run on a Mac yet"),
+        _ => pipewire::missing(),
+    };
     let case = |&(name, case): &(&'static str, HearingAidCase)| Case {
         name,
         folder: name.to_string(),
         // Its programs choose their own
-        skip: (case.change == Change::App && !cfg!(windows)).then_some("one application is captured on Windows only"),
+        skip: no_app.filter(|_| case.change == Change::App),
         steps: Steps::HearingAid(case),
     };
     Suite {

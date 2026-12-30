@@ -324,6 +324,23 @@ pub fn load_known(path: &std::path::Path) {
         .map(|t| t.lines().filter_map(parse_volume).collect())
         .unwrap_or_default();
     *VOLUMES.lock().unwrap_or_else(|e| e.into_inner()) = volumes;
+    let references: Vec<Reference> = std::fs::read_to_string(path.with_file_name(REFERENCES_FILE))
+        .map(|t| t.lines().filter_map(Reference::parse).collect())
+        .unwrap_or_default();
+    *REFERENCES.lock().unwrap_or_else(|e| e.into_inner()) = references;
+}
+
+/// Writes `text` to the file `name` beside [`KNOWN_FILE`], unless that is
+/// what it holds. `what` it is, for the log.
+fn save_beside_known(name: &str, text: &str, what: &str) {
+    let path = KNOWN_PATH.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| p.with_file_name(name));
+    let Some(path) = path else { return };
+    if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
+        return;
+    }
+    if let Err(e) = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, text)) {
+        tracing::warn!("ASHA: {what} could not be saved: {e}");
+    }
 }
 
 /// The folder of [`KNOWN_FILE`]
@@ -374,16 +391,34 @@ pub fn save_volumes() {
         .iter()
         .map(|(a, v)| format!("{} {v}\n", bt_api::addr_str(a)))
         .collect();
-    let Some(path) =
-        KNOWN_PATH.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| p.with_file_name(VOLUMES_FILE))
-    else {
-        return;
-    };
-    if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
-        return;
+    save_beside_known(VOLUMES_FILE, &text, "the hearing aid volumes");
+}
+
+/// The device saved at `address` was forgotten: so are the volume it played
+/// at (`le_audio`: it can be a hearing aid) and the ones it followed, or was
+/// followed at (an A2DP device)
+pub fn forget(address: [u8; 6], le_audio: bool) {
+    let of_it = |devices: &[[u8; 6]; 2]| devices[usize::from(le_audio)] == address;
+    if le_audio {
+        let had = {
+            let mut volumes = VOLUMES.lock().unwrap_or_else(|e| e.into_inner());
+            let before = volumes.len();
+            volumes.retain(|(a, _)| *a != address);
+            volumes.len() != before
+        };
+        if had {
+            save_volumes();
+        }
     }
-    if let Err(e) = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, text)) {
-        tracing::warn!("ASHA: the hearing aid volumes could not be saved: {e}");
+    FOLLOWING.lock().unwrap_or_else(|e| e.into_inner()).take_if(|f| of_it(&f.devices));
+    let left = {
+        let mut kept = REFERENCES.lock().unwrap_or_else(|e| e.into_inner());
+        let before = kept.len();
+        kept.retain(|r| !of_it(&r.devices));
+        (kept.len() != before).then(|| kept.clone())
+    };
+    if let Some(left) = left {
+        Reference::save(&left);
     }
 }
 
@@ -1156,17 +1191,79 @@ struct Following {
 }
 
 /// The one of the last stream: the next one goes on with it, unless there is
-/// another setting. Not kept when BlueCaster closes.
+/// another setting. When BlueCaster closes, only its [`Reference`] is kept.
 static FOLLOWING: Mutex<Option<Following>> = Mutex::new(None);
+
+/// The volume of the A2DP device (0 to 127) a hearing aid's setting was made
+/// at
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reference {
+    /// As in [`Following`]
+    devices: [[u8; 6]; 2],
+    setting: i8,
+    at: u8,
+}
+
+/// The references kept across restarts, in [`REFERENCES_FILE`] beside
+/// [`KNOWN_FILE`]: one for each pair of an A2DP device and a hearing aid
+static REFERENCES: Mutex<Vec<Reference>> = Mutex::new(Vec::new());
+/// The file in the pairing folder: "<A2DP device> <hearing aid> <setting,
+/// -128 to 0> <the A2DP device's volume, 0 to 127>"
+const REFERENCES_FILE: &str = "hearing_aid_references.txt";
+
+impl Reference {
+    fn parse(line: &str) -> Option<Reference> {
+        let mut f = line.split_whitespace();
+        let devices = [bt_api::parse_addr(f.next()?)?, bt_api::parse_addr(f.next()?)?];
+        let setting: i8 = f.next()?.parse().ok()?;
+        let at: u8 = f.next()?.parse().ok()?;
+        (setting <= 0 && at <= 127).then_some(Reference { devices, setting, at })
+    }
+
+    fn line(&self) -> String {
+        let [device, aid] = self.devices.map(|a| bt_api::addr_str(&a));
+        format!("{device} {aid} {} {}\n", self.setting, self.at)
+    }
+
+    fn of(devices: [[u8; 6]; 2]) -> Option<Reference> {
+        REFERENCES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|r| r.devices == devices).copied()
+    }
+
+    /// Written to the file if it is another one than before
+    fn keep(self) {
+        let kept = {
+            let mut kept = REFERENCES.lock().unwrap_or_else(|e| e.into_inner());
+            if kept.contains(&self) {
+                return;
+            }
+            kept.retain(|r| r.devices != self.devices);
+            kept.push(self);
+            if kept.len() > KNOWN_MAX {
+                kept.remove(0);
+            }
+            kept.clone()
+        };
+        Reference::save(&kept);
+    }
+
+    /// Writes [`REFERENCES_FILE`]
+    fn save(kept: &[Reference]) {
+        let text: String = kept.iter().map(Reference::line).collect();
+        save_beside_known(REFERENCES_FILE, &text, "the volume a hearing aid follows");
+    }
+}
 
 impl Following {
     fn of(devices: [[u8; 6]; 2]) -> Following {
         let last = *FOLLOWING.lock().unwrap_or_else(|e| e.into_inner());
-        last.filter(|f| f.devices == devices).unwrap_or(Following {
-            devices,
-            setting: beside_settings().0,
-            at: None,
-            level: None,
+        last.filter(|f| f.devices == devices).unwrap_or_else(|| {
+            let kept = Reference::of(devices);
+            Following {
+                devices,
+                setting: kept.map_or(beside_settings().0, |r| r.setting),
+                at: kept.map(|r| r.at),
+                level: None,
+            }
         })
     }
 
@@ -1179,6 +1276,9 @@ impl Following {
         self.level = level.or(self.level);
         self.at = self.at.or(self.level);
         *FOLLOWING.lock().unwrap_or_else(|e| e.into_inner()) = Some(*self);
+        if let Some(at) = self.at {
+            Reference { devices: self.devices, setting, at }.keep();
+        }
         match (self.at, self.level) {
             (Some(at), Some(level)) => follow(setting, at, level),
             _ => setting,
@@ -1405,8 +1505,12 @@ pub(crate) fn tap_silence(frames: usize, format: Format) {
 mod tests {
     use super::*;
 
+    /// For the tests that use what is kept in files: one at a time
+    static KEPT: Mutex<()> = Mutex::new(());
+
     #[test]
     fn hearing_aids_connected_to_are_known_after_a_restart() {
+        let _one = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("bc-asha-known-{}", std::process::id()));
         let path = dir.join("pairing").join(KNOWN_FILE);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1535,7 +1639,105 @@ mod tests {
     }
 
     #[test]
+    fn the_hearing_aid_beside_a_stream_follows_its_volume_after_a_restart() {
+        let _one = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("bc-asha-reference-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("pairing").join(KNOWN_FILE);
+        let kept = path.with_file_name(REFERENCES_FILE);
+        let restart = || {
+            *FOLLOWING.lock().unwrap() = None;
+            REFERENCES.lock().unwrap().clear();
+            load_known(&path);
+        };
+        restart();
+        let (first, second) = ([[1; 6], [7; 6]], [[2; 6], [7; 6]]);
+        let mut f = Following { devices: first, setting: -20, at: None, level: None };
+        // Nothing to keep until the A2DP device says its volume
+        f.volume(-20, None);
+        assert!(!kept.exists());
+        f.volume(-20, Some(80));
+        f.volume(-20, Some(40));
+        Following { devices: second, setting: -60, at: None, level: None }.volume(-60, Some(30));
+        let text = "01:01:01:01:01:01 07:07:07:07:07:07 -20 80\n02:02:02:02:02:02 07:07:07:07:07:07 -60 30\n";
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), text);
+
+        restart();
+        let mut f = Following::of(first);
+        assert_eq!((f.setting, f.at, f.level), (-20, Some(80), None));
+        assert_eq!(f.volume(-20, Some(40)), follow(-20, 80, 40));
+        assert_eq!(Following::of(second).at, Some(30));
+        // Chosen while no stream ran: it is for the volume of now
+        restart();
+        let mut f = Following::of(first);
+        assert_eq!((f.volume(-50, Some(40)), f.at), (-50, Some(40)));
+        restart();
+        assert_eq!((Following::of(first).setting, Following::of(first).at), (-50, Some(40)));
+
+        // Lines that make no sense are left out
+        for line in
+            ["", "01:01:01:01:01:01 -20 80", &text[..38], &text.replace("80", "128"), &text.replace("-20", "20")]
+        {
+            let line = line.lines().next().unwrap_or_default();
+            assert_eq!(Reference::parse(line), None, "{line}");
+        }
+        *FOLLOWING.lock().unwrap() = None;
+        REFERENCES.lock().unwrap().clear();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_forgotten_device_leaves_no_volume_behind() {
+        let _one = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("bc-asha-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("pairing").join(KNOWN_FILE);
+        load_known(&path);
+        let (phones, aid, other) = ([1; 6], [7; 6], [8; 6]);
+        for (address, volume) in [(aid, -40), (other, -50)] {
+            remember_volume(address, volume);
+        }
+        save_volumes();
+        for devices in [[phones, other], [phones, aid], [[2; 6], aid]] {
+            Following { devices, setting: -20, at: None, level: None }.volume(-20, Some(80));
+        }
+        // What each file says of the devices, by the first octet of each
+        let kept = || {
+            let of = |name| std::fs::read_to_string(path.with_file_name(name)).unwrap();
+            let first = |a: &str| a.starts_with(|c: char| c.is_ascii_digit()).then(|| a[1..2].to_string());
+            let short = |text: String| -> Vec<String> {
+                text.lines().map(|l| l.split(' ').filter(|f| f.contains(':')).filter_map(first).collect()).collect()
+            };
+            (short(of(VOLUMES_FILE)), short(of(REFERENCES_FILE)))
+        };
+        let expect = |volumes: &[&str], references: &[&str]| {
+            assert_eq!(
+                kept(),
+                (volumes.iter().map(|s| s.to_string()).collect(), references.iter().map(|s| s.to_string()).collect())
+            );
+        };
+        expect(&["7", "8"], &["18", "17", "27"]);
+        // The other entry of the same address, and one never seen
+        forget(aid, false);
+        forget(phones, true);
+        forget([9; 6], true);
+        expect(&["7", "8"], &["18", "17", "27"]);
+        forget(aid, true);
+        expect(&["8"], &["18"]);
+        assert_eq!((saved_volume(aid), Following::of([[2; 6], aid]).at), (None, None));
+        forget(phones, false);
+        expect(&["8"], &[]);
+        forget(other, true);
+        expect(&[], &[]);
+        // Also after a restart
+        load_known(&path);
+        assert!(VOLUMES.lock().unwrap().is_empty() && REFERENCES.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_hearing_aid_beside_a_stream_follows_its_volume() {
+        let _one = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         // Where the setting was made, off, and at the loudest
         assert_eq!([follow(-20, 64, 64), follow(-20, 64, 0), follow(-20, 64, 127)], [-20, -128, 0]);
         // Never the other way round, and quiet is not off

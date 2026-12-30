@@ -190,7 +190,7 @@ impl Device for FakeDevice {
             return Err(code);
         }
         driver.writes.push(input.to_vec());
-        Ok(Written { fill: 7, recording: 44_100, restarts: 1, skipped: 2 }.to_bytes().to_vec())
+        Ok(Written { fill: 7, recording: 44_100, restarts: 1, skipped: 2, catching_up: 3 }.to_bytes().to_vec())
     }
 
     fn begin(&mut self) -> Result<(), Code> {
@@ -648,7 +648,7 @@ fn a_microphone_is_taken_and_given_back() {
     let port = FakePort::new();
     let mut microphone = Microphone::open(port.clone(), 2).unwrap();
     let written = microphone.write(48_000, 40_000, &[[1, -1], [256, 0]]).unwrap();
-    assert_eq!(written, Written { fill: 7, recording: 44_100, restarts: 1, skipped: 2 });
+    assert_eq!(written, Written { fill: 7, recording: 44_100, restarts: 1, skipped: 2, catching_up: 3 });
     let input = port.driver().writes.pop().unwrap();
     let (header, audio) = audio_driver_proto::check::write(&input).unwrap();
     assert_eq!(header, WriteHeader { format: S16, target_us: 40_000 });

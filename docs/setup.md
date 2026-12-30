@@ -524,6 +524,21 @@ macOS may ask you to allow the following:
 - **If you hear nothing in the headphones**, check in **System Settings > Privacy & Security** that BlueCaster is allowed to record system audio.
 - **After an update**, macOS asks for access to the Keychain again. Click **Always Allow**. macOS may also ask again about system audio and the microphone.
 
+### Using the headphones' microphone {#macos-microphone}
+
+BlueCaster cannot add its own microphone to macOS. To use the headphones' microphone in your apps, you need a virtual audio device that has both an output and an input, such as VB-CABLE.
+
+1. Install the virtual audio device.
+2. In BlueCaster, open **Audio Devices** and select your headphones.
+3. Under **Input Source**, choose **Auto**, then choose the virtual audio device from the list.
+4. In your app, choose the same virtual audio device as the microphone.
+
+- The headphones' microphone turns on when an app starts recording and turns off afterwards.
+- While your headphones are connected, the virtual audio device is your Mac's default input. When they disconnect, BlueCaster restores the previous default input.
+- Do not choose the same virtual audio device as your Mac's sound output or as the **Output Source** in BlueCaster. Otherwise, apps may record the sound you are playing.
+- You do not need a virtual audio device just to listen to your Mac's sound on the headphones.
+- Using the headphones' microphone has not been tested on a Mac yet.
+
 ### If the adapter is in use {#macos-adapter}
 
 macOS can take over a USB Bluetooth adapter for its own Bluetooth when you plug in the adapter. BlueCaster then reports that the adapter is in use. Turn off Bluetooth in **System Settings > Bluetooth** and try again.

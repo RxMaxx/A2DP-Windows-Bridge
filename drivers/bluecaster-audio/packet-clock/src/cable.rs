@@ -267,7 +267,7 @@ impl Cable {
     }
 
     /// How far the program that writes is ahead at `now`, and what happened to
-    /// it so far
+    /// it so far. Only [`Self::write`] tells what the cable catches up with.
     pub fn written(&self, now: u64) -> Written {
         let recording = self.recording.map_or(0, |f| f.sample_rate);
         self.writer.as_ref().map_or(Written { recording, ..Written::default() }, |w| Written {
@@ -275,6 +275,7 @@ impl Cable {
             recording,
             restarts: w.restarts,
             skipped: w.skipped,
+            catching_up: 0,
         })
     }
 
@@ -321,14 +322,16 @@ impl Cable {
         }
         let fill = end - writer.playing(now);
         // This much goes away by itself
-        let catching_up = writer.clock.frames_in(self.hold.behind()).cast_signed();
+        let mut catching_up = writer.clock.frames_in(self.hold.behind()).cast_signed();
         if fill < 0 {
+            catching_up = 0;
             self.hold.writer_starts(ring);
             writer.restarts = writer.restarts.saturating_add(1);
             writer.plays(end - target, now);
             self.ring.begin_anew(self.ring.written);
         } else if fill - catching_up > target * 5 / 2 || fill > 3 * quarter.cast_signed() {
             self.hold.writer_starts(ring);
+            catching_up = fill - target;
             // Not to audio from before this program, which has written nothing
             // for the time before its first frame
             let first = |frame: i64| frame.max(0).cast_unsigned().max(self.ring.valid);
@@ -341,7 +344,7 @@ impl Cable {
             out.copy_from_slice(&audio[before as usize..][..out.len()]);
         });
         self.writer = Some(writer);
-        Written { fill: saturating(fill), ..self.written(now) }
+        Written { fill: saturating(fill), catching_up: saturating(catching_up).cast_unsigned(), ..self.written(now) }
     }
 
     /// The program that writes is gone; the recorders get what plays again.

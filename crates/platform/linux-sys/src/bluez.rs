@@ -1,5 +1,5 @@
-//! The devices paired with BlueZ, the system's own Bluetooth, as it tells of
-//! them on the system's D-Bus.
+//! The adapters of BlueZ, the system's own Bluetooth, and the devices paired
+//! with it, as it tells of them on the system's D-Bus.
 //!
 //! Only read: nothing is searched for, connected or changed, and no key is
 //! asked for. BlueZ is not started for it either, as it would take the
@@ -19,6 +19,7 @@ use crate::thread_priority::Refusal;
 
 const NAME: &str = "org.bluez";
 const DEVICE: &str = "org.bluez.Device1";
+const ADAPTER: &str = "org.bluez.Adapter1";
 const OBJECTS: &str = "org.freedesktop.DBus.ObjectManager";
 const DBUS: &str = "org.freedesktop.DBus";
 /// For one question
@@ -44,6 +45,15 @@ pub struct PairedDevice {
     pub audio_sink: bool,
 }
 
+/// An adapter BlueZ runs. Without Debug: its address is not for the log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Adapter {
+    /// The kernel's name for its controller, "hci0"
+    pub controller: String,
+    /// The one its maker gave it, in the order it is written
+    pub address: [u8; 6],
+}
+
 type Properties = HashMap<String, OwnedVariant>;
 /// Each object with its interfaces
 type Objects = HashMap<OwnedObjectPath, HashMap<String, Properties>>;
@@ -55,14 +65,38 @@ pub fn paired_devices() -> Result<Vec<PairedDevice>, Refusal> {
 }
 
 fn paired_on(bus: Builder<'static>) -> Result<Vec<PairedDevice>, Refusal> {
+    objects_on(bus).map(|objects| paired(&objects))
+}
+
+/// The adapters BlueZ has now, also those it has switched off, in no order.
+/// An adapter that a program has taken from it is not among them.
+/// Err([`Refusal::NotInstalled`]): BlueZ does not run.
+pub fn adapters() -> Result<Vec<Adapter>, Refusal> {
+    adapters_on(Builder::system())
+}
+
+fn adapters_on(bus: Builder<'static>) -> Result<Vec<Adapter>, Refusal> {
+    let objects = objects_on(bus)?;
+    Ok(objects.iter().filter_map(|(path, interfaces)| adapter(path.as_str(), interfaces.get(ADAPTER)?)).collect())
+}
+
+/// None for one without an address of its own: a random one is made anew
+fn adapter(path: &str, properties: &Properties) -> Option<Adapter> {
+    if text(properties, "AddressType").is_some_and(|kind| kind != "public") {
+        return None;
+    }
+    let address = address(text(properties, "Address")?).filter(|a| *a != [0; 6])?;
+    Some(Adapter { controller: path.rsplit('/').next()?.to_owned(), address })
+}
+
+fn objects_on(bus: Builder<'static>) -> Result<Objects, Refusal> {
     zbus::block_on(async {
         let bus = bus.method_timeout(ANSWER).build().await.map_err(|_| Refusal::NoBus)?;
         // A call to the name would start BlueZ; one to its owner does not
         let owner = bus.call_method(Some(DBUS), "/org/freedesktop/DBus", Some(DBUS), "GetNameOwner", &NAME).await;
         let owner: String = owner.and_then(|o| o.body().deserialize()).map_err(|e| refusal(&e))?;
         let objects = bus.call_method(Some(owner.as_str()), "/", Some(OBJECTS), "GetManagedObjects", &()).await;
-        let objects: Objects = objects.and_then(|o| o.body().deserialize()).map_err(|e| refusal(&e))?;
-        Ok(paired(&objects))
+        objects.and_then(|o| o.body().deserialize()).map_err(|e| refusal(&e))
     })
 }
 
@@ -78,14 +112,18 @@ fn paired(objects: &Objects) -> Vec<PairedDevice> {
     found
 }
 
+fn text<'a>(properties: &'a Properties, name: &str) -> Option<&'a str> {
+    match properties.get(name).map(|v| &**v) {
+        Some(Variant::Str(s)) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
 /// None for one that is not paired
 fn device(properties: &Properties) -> Option<PairedDevice> {
     let get = |name: &str| properties.get(name).map(|v| &**v);
     let flag = |name: &str| matches!(get(name), Some(Variant::Bool(true)));
-    let text = |name: &str| match get(name) {
-        Some(Variant::Str(s)) => Some(s.as_str()),
-        _ => None,
-    };
+    let text = |name: &str| text(properties, name);
     if !flag("Paired") {
         return None;
     }
@@ -211,10 +249,38 @@ mod tests {
         assert_eq!(paired_on(nowhere).err(), Some(Refusal::NoBus));
     }
 
+    fn addresses_of(found: Vec<Adapter>) -> Vec<(String, [u8; 6])> {
+        let mut found: Vec<_> = found.into_iter().map(|a| (a.controller, a.address)).collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn adapters_tell_their_own_address() {
+        let Some(bus) = Bus::start() else { return };
+        assert_eq!(adapters_on(bus.builder()).err(), Some(Refusal::NotInstalled));
+        let _bluez = service(&bus, NAME, |call| {
+            assert_eq!(member(call), "GetManagedObjects");
+            let mut all = objects();
+            let mut adapter = |path: &str, address: &str, kind: &str| {
+                all.extend(object(path, ADAPTER, [("Address", address.into()), ("AddressType", kind.into())]));
+            };
+            adapter("/org/bluez/hci1", "00:A2:D0:00:00:01", "public");
+            adapter("/org/bluez/hci2", "C0:A2:D0:00:00:02", "random");
+            adapter("/org/bluez/hci3", "00:00:00:00:00:00", "public");
+            Some(answer(call, &all))
+        });
+        let found = addresses_of(adapters_on(bus.builder()).unwrap_or_default());
+        // hci0: an older BlueZ, which names no kind of address
+        let expected = [("hci0", [0, 0, 0, 0, 0, 1]), ("hci1", [0x00, 0xA2, 0xD0, 0, 0, 1])];
+        assert_eq!(found, expected.map(|(name, address)| (name.to_owned(), address)));
+    }
+
     #[test]
     fn a_refusal_is_no_empty_list() {
         let Some(bus) = Bus::start() else { return };
         let _bluez = service(&bus, NAME, |call| Some(unknown(call)));
         assert_eq!(paired_on(bus.builder()).err(), Some(Refusal::Refused));
+        assert_eq!(adapters_on(bus.builder()).err(), Some(Refusal::Refused));
     }
 }

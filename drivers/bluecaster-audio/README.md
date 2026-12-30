@@ -214,7 +214,7 @@ driver caused no blue screen. The guest froze several times, even without the
 driver. See [Freezes of the guest](#freezes-of-the-guest).
 
 Unless a section says otherwise, the results are from commit `5c0b35143`, tested on
-2026-12-25. [Protocol 2.3](#protocol-23) has the results of the newest version. Results marked with ‡ are from the version just before `5c0b35143`. Results marked
+2026-12-25. [Protocol 2.4](#protocol-24) has the results of the newest version. Results marked with ‡ are from the version just before `5c0b35143`. Results marked
 with † are even older, from before the cable waited for late programs.
 
 Nobody was signed in to the guest. This limits what we know about shared mode;
@@ -349,6 +349,26 @@ microphone, and BlueCaster's own code.
 | `write-hang` with 5, 20 and 60 s | The recording continues after 0.11 s. **Before the fix, the recording stopped** for 4.9 s after a 5 s hang and for 20.0 s after a 20 s hang |
 | Close a handle 3,000 times while 4 threads write and set the rate (`misuse`) | No writer left behind in 11 runs. **Before the fix, 3 were left behind** in one run |
 | The same while 4 threads send reads | No read left behind in 4 runs. The version before this fix also passed its only run |
+
+### Protocol 2.4
+
+Tested on 2026-12-31 with Driver Verifier on and the host idle. "Before" is the
+driver with protocol 2.3. The only change to the driver is that it reports how much of the
+waiting audio the cable catches up with after a stall.
+
+| Test | Before | Protocol 2.4 |
+|---|---|---|
+| `write` for 5 minutes, 48 kHz, 16-bit, from a clock 80 ppm faster: lowest and highest correction in the second half | −183 to +1000 ppm and −300 to +1000 ppm (2 runs) | +30 to +87 ppm (5 runs) |
+| The same: average correction | +36 and +73 ppm | +79 ppm in every run |
+| The same: least audio waiting | 27.5 and 29.4 ms | 31.1 to 36.9 ms |
+| The same: runs without lost audio | 1 of 2 | 3 of 5. The other two lost 10 and 20 ms |
+| `loop`, event-driven for 60 s and timer-driven for 30 s | All frames identical | All frames identical |
+| `rate`, 60 s: 500 ppm event-driven and −500 ppm timer-driven | The first passed, the second failed | Both within 8 ppm of the wanted value |
+| `write` for 30 s, 96 kHz, 24-bit, while another program plays | Left out 91 ms | Left out 91 ms. The buffer is short for this format |
+| `write` for 60 s, 88.2 kHz, 32-bit | Not run | All frames identical |
+| `misuse`, `access`, `write-hang 20`, `write-ends 15` | See above | Passed |
+| `audio-check` for protocol 2.3 with this driver: `write` for 60 s, `loop`, `misuse`, `status` | | Passed. The correction averages +206 ppm, because the old program still counts all waiting audio |
+| This `audio-check` with the driver for protocol 2.3 | Works. This is the "Before" column | |
 
 ### Lost audio in the VM
 

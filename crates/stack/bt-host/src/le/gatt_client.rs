@@ -121,8 +121,11 @@ impl Completion {
     pub(crate) fn run(self, ctx: &mut LeCtx<'_>) {
         match self {
             Completion::Value { done, status, value, handle } => {
-                tracing::trace!("LE Audio: GATT read of 0x{handle:04x} done (0x{status:02x})");
-                tracing::trace!("LE Audio: GATT value 0x{handle:04X}: {value:02X?}");
+                // Not the value: it may be a key
+                tracing::trace!(
+                    "LE Audio: GATT read of 0x{handle:04x} done (0x{status:02x}), {} octet(s)",
+                    value.len()
+                );
                 if let Some(f) = done {
                     f(ctx, status, &value)
                 }
@@ -146,7 +149,7 @@ impl Completion {
                 }
             }
             Completion::Notify { con, handle, value } => {
-                tracing::trace!("LE Audio: GATT notification 0x{handle:04X} on 0x{con:04X}: {value:02X?}");
+                tracing::trace!("LE Audio: GATT notification 0x{handle:04X} on 0x{con:04X}, {} octet(s)", value.len());
                 ctx.core.gatt.send_to_watchers(con, handle, &value);
                 let Some(mut listeners) = ctx.core.gatt.take_listeners(con, handle) else { return };
                 for cb in listeners.iter_mut() {

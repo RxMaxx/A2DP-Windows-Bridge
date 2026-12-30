@@ -99,13 +99,13 @@ const LINE_LABEL: f32 = 40.;
 /// Each speaker's channel in full (its button on the tab, its spoken name)
 pub const FULL: [&str; 4] = ["ui.dev.classic_fl", "ui.dev.classic_fr", "ui.dev.classic_rl", "ui.dev.classic_rr"];
 
-/// Speaker `i` says its channel: spoken by Windows' voice of the app's
+/// Speaker `i` says its channel: spoken by a voice of the app's
 /// language, played once in place of its audio
 pub fn say(i: usize, cx: &mut App) {
     use base64::Engine as _;
     let lang = ui_model::i18n::lang().to_string();
     let text = t(FULL[i]);
-    let spoken = cx.background_spawn(async move { crate::system::speak(&text, &lang) });
+    let spoken = cx.background_spawn(async move { crate::speech::speak(&text, &lang) });
     cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| match spoken.await {
         Ok(s) => {
             let bytes: Vec<u8> = s.samples.iter().flat_map(|v| v.to_le_bytes()).collect();

@@ -34,7 +34,7 @@ use crate::{BLUECASTER_ADDRESS, read_text};
 pub use cache::Cache;
 pub use microphone::Microphone;
 pub use services::{Calls, Media};
-pub use set::Set;
+pub use set::{Change as SetChange, Set};
 pub use special::{Pace, Special};
 pub use volume::Volume;
 

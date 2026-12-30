@@ -8,6 +8,7 @@ Priority: optional
 Homepage: https://seiyafunaokajp.github.io/BlueCaster/
 Depends: bluecaster-core (= @VERSION@), @DEPENDS@, fonts-dejavu-core, libegl1, libvulkan1, libwayland-client0, libwayland-egl1
 Recommends: mesa-vulkan-drivers | vulkan-icd, xdg-desktop-portal, xdg-utils
+Suggests: espeak-ng
 Description: Hi-Fi Bluetooth audio
  BlueCaster turns your Bluetooth adapter into a Hi-Fi audio transmitter. It
  streams Hi-Fi codecs like LDAC, LHDC V5 and aptX Adaptive to your headphones

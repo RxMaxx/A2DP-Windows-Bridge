@@ -19,7 +19,7 @@ use crate::client::{Script, hex};
 use crate::microphone::Microphone;
 use crate::quality::Quality;
 use crate::roles::{self, Gaming};
-use crate::set::{self, Member, Set};
+use crate::set::{self, Change, Member, Set};
 use crate::volume::{Control, Volume};
 
 /// From a change of Sony's setting to the end of the link
@@ -98,6 +98,8 @@ pub struct Description {
     pub battery_change: Option<(Duration, u8)>,
     /// It belongs to a coordinated set
     pub member: Option<Member>,
+    /// ... and tells of these changes, each this long after it was connected
+    pub set_changes: Vec<(Duration, Change)>,
     /// It does not advertise at all
     pub out_of_range: bool,
     pub volume: Option<Volume>,
@@ -163,8 +165,8 @@ impl Description {
         // ... and no metadata
         let streams = service(uuid::STREAM_CONTROL, &[&self.both_contexts(self.contexts)[..], &[0]].concat());
         let mut data = [data::field(FLAGS, &[DISCOVERABLE]), streams, service(uuid::COMMON_AUDIO, &[])].concat();
-        if self.member.is_some_and(|member| member.shown) {
-            data.extend(set::identifier());
+        if let Some(member) = self.member.filter(|member| member.shown) {
+            data.extend(set::identifier(&member));
         }
         let name = self.name.as_bytes();
         let space = ADVERTISING_SPACE - data.len() - 2;
@@ -200,6 +202,7 @@ pub enum Later {
     RunScript(u16, u32),
     PressVolume(u8),
     VolumeCounterJumps,
+    ChangeSet(Change),
 }
 
 #[derive(Default)]
@@ -360,6 +363,16 @@ impl Headset {
                 let line = self.volume.as_mut().map(|volume| volume.jump(host));
                 line.iter().for_each(|line| self.say(line));
             }
+            Later::ChangeSet(change) => {
+                let line = self.set.as_mut().map(|set| set.change(host, change));
+                line.iter().for_each(|line| self.say(line));
+                // Its advertisements have the new key, too
+                if let Some(member) =
+                    self.description.member.as_mut().filter(|_| matches!(change, Change::Key | Change::LateKey))
+                {
+                    member.new_key = true;
+                }
+            }
             Later::DropLink(link) => {
                 self.say("dropping the LE link");
                 let ticket = host.disconnect(link, USER_ENDED);
@@ -384,7 +397,8 @@ impl Headset {
             let battery = d.battery_change.map(|(after, level)| (after, Later::ChangeBattery(level)));
             let presses = d.volume.iter().flat_map(|volume| &volume.presses);
             let presses = presses.map(|(after, level)| (*after, Later::PressVolume(*level)));
-            for later in [contexts, drop, battery].into_iter().flatten().chain(presses) {
+            let set = d.set_changes.iter().map(|(after, change)| (*after, Later::ChangeSet(*change)));
+            for later in [contexts, drop, battery].into_iter().flatten().chain(presses).chain(set) {
                 // Only gone when the program ends
                 let _ = self.later.send(later);
             }
@@ -469,7 +483,7 @@ impl Application for Headset {
                 self.disconnected(host);
             }
             Event::EncryptionChanged(link) if link.encrypted => {
-                if let Some(set) = &self.set {
+                if let Some(set) = &mut self.set {
                     set.encrypted(host, link.handle);
                 }
                 let roles = self.description.reads_roles.then_some(Later::ReadRoles(link.handle));
@@ -479,7 +493,7 @@ impl Application for Headset {
                 }
             }
             Event::Read { handle, .. } => {
-                let key = self.set.as_ref().and_then(|set| set.read(handle));
+                let key = self.set.as_mut().and_then(|set| set.read(host, handle));
                 let volume = self.volume.as_mut().and_then(|volume| volume.read(handle));
                 if let Some((_, Some(after))) = volume {
                     let _ = self.later.send((after, Later::VolumeCounterJumps));
@@ -589,6 +603,7 @@ impl Default for Description {
             battery: None,
             battery_change: None,
             member: None,
+            set_changes: Vec::new(),
             out_of_range: false,
             volume: None,
             scripts: [None, None],
@@ -635,7 +650,8 @@ mod tests {
         assert_eq!(shown.data[13..18], [4, 0x16, 0x53, 0x18, 1]);
         assert_eq!(shown.data[18..20], [12, SHORTENED_NAME]);
         assert!(shown.data.len() <= ADVERTISING_SPACE && shown.scan_response.len() <= ADVERTISING_SPACE);
-        let member = Member { encrypted: false, size: 2, rank: 1, shown: true, lock: None };
+        let member =
+            Member { encrypted: false, size: 2, rank: 1, shown: true, lock: None, tells_rank: false, new_key: false };
         let shown = Description { member: Some(member), ..description() }.advertising();
         assert_eq!((shown.data.len(), &shown.data[18..20]), (ADVERTISING_SPACE, &[7, 0x2E][..]));
     }

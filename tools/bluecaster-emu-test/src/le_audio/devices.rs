@@ -109,6 +109,15 @@ pub fn setup(layout: Layout, args: &[&str]) -> Result<Setup, String> {
                 give(to, &["--set-lock-denied", times])?;
                 continue;
             }
+            "--csip-change" => {
+                // All of them, unless one is named
+                let given = value()?;
+                let (change, to) = at(given, usize::MAX)?;
+                for i in (0..count).filter(|i| to == usize::MAX || to == *i) {
+                    give(i, &["--set-change", change])?;
+                }
+                continue;
+            }
             "--vcp-press" | "--vcp-press-on-write" | "--vcp-press-before-write" => {
                 let option = match arg {
                     "--vcp-press" => "--press",
@@ -263,6 +272,11 @@ mod tests {
                 "--set encrypted --set-rank 1 --set-rank 2",
                 "--set encrypted --set-rank 2 --set-rank 1 --set-lock-denied 2"
             ]
+        );
+        let changes = ["--csip-change", "3:key", "--csip-change", "3:rank:1@1"];
+        assert_eq!(
+            args(&changes).map(|a| a.join(" ")).collect::<Vec<_>>(),
+            ["--set-change 3:key", "--set-change 3:key --set-change 3:rank:1"]
         );
         let volume = ["--vcp", "--vcp-volume", "100,140", "--vcp-press", "8:60@1"];
         assert_eq!(
