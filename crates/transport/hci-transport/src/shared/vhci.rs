@@ -179,8 +179,15 @@ impl VirtualController {
             OP_INQUIRY => return vec![status_event(op, 0), vec![4, 0x01, 1, 0]],
             OP_HOST_COMPLETED_PACKETS => return Vec::new(),
             OP_RESET => {
-                self.inquiry_scan_type = 0;
-                self.class_of_device = [0; 3];
+                // Its scan stops, too. What it is and has logged stays
+                *self = Self {
+                    linux: self.linux,
+                    voice: self.voice,
+                    bd_addr: self.bd_addr,
+                    rand: self.rand,
+                    unknown: std::mem::take(&mut self.unknown),
+                    ..Self::default()
+                };
                 vec![0]
             }
             _ if SETTERS.contains(&op) => vec![0],
@@ -849,6 +856,32 @@ mod tests {
         assert_eq!(c.command(&cmd(0x0C43, "02")), vec![complete_with(0x0C43, &[0x12])]);
         c.command(&cmd(OP_RESET, ""));
         assert_eq!(c.command(&cmd(0x0C42, "")), vec![complete_with(0x0C42, &[0, 0])]);
+    }
+
+    /// All that a host set is gone; what the controller is stays
+    #[test]
+    fn a_reset_forgets_what_the_host_set() {
+        let mut c = VirtualController { linux: true, voice: true, bd_addr: Some([1; 6]), ..Default::default() };
+        let mut asked = |op| c.command(&cmd(op, ""));
+        let reads = [0x0C14, 0x0C23, 0x0C2E, 0x0C42, 0x0C6C, 0x1004, 0x2023];
+        let before = reads.map(&mut asked);
+        for (op, params) in [
+            (0x0C13, "416200"),
+            (0x0C24, "010203"),
+            (0x0C2F, "01"),
+            (0x0C43, "01"),
+            (0x0C6D, "0100"),
+            (0x2024, "fb004808"),
+            (0x2042, "010000000000"),
+        ] {
+            assert_eq!(c.command(&cmd(op, params)), vec![complete_with(op, &[0])], "{op:04x}");
+        }
+        assert!(c.scanning && c.extended_scan);
+        assert_ne!(reads.map(|op| c.command(&cmd(op, ""))), before);
+        c.command(&cmd(OP_RESET, ""));
+        assert_eq!(reads.map(|op| c.command(&cmd(op, ""))), before);
+        assert!(!c.scanning && !c.extended_scan);
+        assert!(c.linux && c.voice && c.bd_addr == Some([1; 6]));
     }
 
     #[test]

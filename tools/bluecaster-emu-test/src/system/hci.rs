@@ -310,6 +310,7 @@ impl Bench<'_> {
     // --- The core that keeps running
 
     fn resident(&mut self, options: &[&str]) -> Result<Resident, String> {
+        self.ground.no_update_check()?;
         let args = [&["--background"], options].concat();
         let command = self.ground.command(&words(&args)).env("BLUECASTER_INSTANCE", INSTANCE);
         let mut core = self.ground.start("background", &command)?;

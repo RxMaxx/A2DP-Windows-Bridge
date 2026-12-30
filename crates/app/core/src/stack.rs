@@ -37,6 +37,9 @@ use media_queue::LinkStats;
 #[cfg(windows)]
 const STACK_VARIABLE: &str = "BLUECASTER_STACK";
 
+/// In the chip table (`bt_chips::chips`)
+const RTL8761BU: u16 = 0x8771;
+
 /// A stack to start and the transport it runs on
 pub struct StackConfig {
     pub host: HostConfig,
@@ -262,6 +265,7 @@ fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>
         capture: host.capture,
         a2dp: host.a2dp,
         channels,
+        rtl8761bu: host.realtek_pid == RTL8761BU,
         thread_priority: Some(|| raise_priority("Bluetooth stack thread")),
         firmware,
         le,

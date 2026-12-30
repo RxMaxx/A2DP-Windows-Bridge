@@ -168,6 +168,9 @@ LE Audio (experimental, LC3 over LE isochronous channels):
   --le-mic-game-any-chip  without low latency and with the microphone: the
                         Game context for one stereo headset of any controller,
                         not only Qualcomm's
+  --no-le-relink-classic  do not reset a stuck LE Audio device over classic
+                        Bluetooth when it stops answering over LE (developer
+                        mode does, unless the setting is off)
   --le-scan [seconds]   list the LE Audio devices nearby and exit
   --le-probe [address]  list every LE advertiser nearby with its advertising
                         data; with an address, connect to it, list its GATT
@@ -263,6 +266,12 @@ Keyboards and mice (experimental):
                         to sync them with the A2DP device
   --asha-volume <n>     with --asha: the hearing aids' volume, -128 (muted)
                         to 0 (default -20)
+  --volume-at <seconds>:<level>
+                        set the device's volume (0 to 127) this long after
+                        the stream started, as the volume slider does
+  --source-at <seconds>:<tone|loopback|app|bluetooth>
+                        play another source from this time of the stream on
+                        (app: the one of --app)
   --hid-test <seconds>  start Bluetooth with keyboards and mice on and nothing
                         streamed, print their counts once a second for this
                         time and exit
@@ -517,6 +526,8 @@ struct Args {
     wait_off: bool,
     le: LeArgs,
     hid: HidArgs,
+    /// --volume-at and --source-at: seconds into the stream, and what then
+    later: Vec<(u64, Later)>,
     asha: AshaArgs,
     /// --a2dp-sink: the A2DP sink tool, and --sink-output's WAV file
     sink: bool,
@@ -568,6 +579,36 @@ struct AlsoArgs {
     codecs: Vec<Option<CodecKind>>,
     /// --also-codec-at: seconds after they joined the codecs are set
     codec_at: Option<u64>,
+}
+
+/// What the user of the window would do while the stream plays
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Later {
+    /// --volume-at
+    Volume(u8),
+    /// --source-at
+    Source(String),
+}
+
+impl Later {
+    fn take_place(&self, a: &Args, service: &Service) {
+        match self {
+            Later::Volume(level) => {
+                service.request_volume(*level);
+                outln!("Volume {level} asked for");
+            }
+            Later::Source(name) => {
+                let source = match name.as_str() {
+                    "tone" => SourceRequest::TestTone,
+                    "app" => SourceRequest::Application { exe: a.app.clone() },
+                    "bluetooth" => SourceRequest::Received,
+                    _ => SourceRequest::SystemLoopback,
+                };
+                let taken = service.change_source(source);
+                outln!("Source {name} chosen{}", if taken { "" } else { " (not taken)" });
+            }
+        }
+    }
 }
 
 /// Hearing aids (ASHA, a proof of concept) options
@@ -662,6 +703,9 @@ struct LeArgs {
     assist_bis: Vec<u8>,
     /// --assist-leave
     assist_leave: bool,
+    /// --no-le-relink-classic: do not reset a stuck LE Audio device over
+    /// classic for this session (developer mode does by default)
+    relink_classic_off: bool,
 }
 
 /// --le-scan without a time (v1 scan_seconds)
@@ -757,6 +801,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         wait_off: false,
         le: LeArgs::default(),
         hid: HidArgs::default(),
+        later: Vec::new(),
         asha: AshaArgs::default(),
         sink: false,
         le_sink: false,
@@ -1039,6 +1084,22 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 let v = value(&mut it, "--asha")?;
                 a.asha.aids.extend(v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
             }
+            "--volume-at" => {
+                let bad = "--volume-at takes <seconds>:<level, 0 to 127>";
+                let v = value(&mut it, "--volume-at")?;
+                let (at, level) = v.split_once(':').ok_or(bad)?;
+                let level = level.parse().ok().filter(|&l: &u8| l <= 127).ok_or(bad)?;
+                a.later.push((at.parse().map_err(|_| bad)?, Later::Volume(level)));
+            }
+            "--source-at" => {
+                let bad = "--source-at takes <seconds>:<tone, loopback, app or bluetooth>";
+                let v = value(&mut it, "--source-at")?;
+                let (at, source) = v.split_once(':').ok_or(bad)?;
+                if !["tone", "loopback", "app", "bluetooth"].contains(&source) {
+                    return Err(bad.into());
+                }
+                a.later.push((at.parse().map_err(|_| bad)?, Later::Source(source.into())));
+            }
             "--asha-delay" => {
                 let v = value(&mut it, "--asha-delay")?;
                 a.asha.delay_ms = v
@@ -1075,6 +1136,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--le-sim-volume" => a.le.sim_volume = Some(value(&mut it, "--le-sim-volume")?),
             "--le-low-latency" => a.le.low_latency = true,
             "--le-app" => (a.le.on, a.le.app) = (true, true),
+            "--no-le-relink-classic" => a.le.relink_classic_off = true,
             "--le-scan" => {
                 a.le.on = true;
                 let secs = match it.peek() {
@@ -1384,6 +1446,13 @@ fn run_command(args: &[String]) -> i32 {
         },
         tx,
     ));
+    // --no-le-relink-classic: turn off resetting a stuck LE Audio device
+    // over classic for this session (set_settings does not write the file)
+    if a.le.relink_classic_off {
+        let mut s = service.settings();
+        s.le_relink_via_classic = false;
+        service.set_settings(s);
+    }
     // --sink-hci-tcp: the tool's own process on the emulator's second
     // virtual controller (also for sink.start over --ipc)
     service.set_sink_tcp(a.sink_hci_tcp.clone());
@@ -1707,6 +1776,9 @@ fn run_command(args: &[String]) -> i32 {
         headset_mic: if a.headset_mic_toggle.is_empty() { a.headset_mic } else { HeadsetMic::Off },
         mic_output: a.mic_output.clone(),
         voice_codec: a.voice_codec,
+        // The virtual active call is the codec tester's doing; the command line
+        // uses the real headset-mic path (no simulated call).
+        voice_as_call: false,
         mic_processing: a.mic_processing,
     };
     request.set_sbc_frame(a.sbc);
@@ -2022,6 +2094,7 @@ fn stream_session(
     let mut last_summary = Instant::now();
     let mut noise_asked = false;
     let mut rate_test = RateTestRun::default();
+    let mut later = a.later.clone();
     // --headset-mic-toggle: the steps still to take
     let mut toggles: Vec<(u64, HeadsetMic)> = a
         .headset_mic_toggle
@@ -2049,6 +2122,13 @@ fn stream_session(
             outln!("Headset mode {} at {at} s{}", mode.as_str(), if taken { "" } else { " (not taken)" });
         }
         if let Some(since) = streaming_since {
+            later.retain(|(at, what)| {
+                let due = since.elapsed() >= Duration::from_secs(*at);
+                if due {
+                    what.take_place(a, service);
+                }
+                !due
+            });
             also.tick(a, service, since);
             if let Some(r) = &a.rate_test
                 && !rate_test.started
@@ -2133,7 +2213,7 @@ fn stream_session(
             Ok(ServiceEvent::Buds(None)) => outln!("Buds: control channel closed"),
             Ok(ServiceEvent::VoiceCodecs(c)) => outln!("Headphone voice codecs: {}", c.join(", ")),
             // LE Audio runs in le_run, not here
-            Ok(ServiceEvent::MicRates(_)) => {}
+            Ok(ServiceEvent::MicRates(_) | ServiceEvent::AdapterMoved { .. }) => {}
             Ok(ServiceEvent::OtherDeviceBack(a)) => outln!("Another device connected: {}", bt_api::addr_str(&a)),
             Ok(ServiceEvent::DeviceBack(a)) => outln!("Saved device connected: {}", bt_api::addr_str(&a)),
             // The loader's own log lines say it
@@ -3132,14 +3212,19 @@ fn le_setup(
     if host.le_short_frames_failed() {
         return le_setup_ten_ms(host, devices, request, e);
     }
-    if !host.le_duplex_failed() {
+    let vendor = host.le_vendor_duplex_failed();
+    if !vendor && !host.le_duplex_failed() {
         return r;
     }
     tracing::warn!("LE Audio: {}", bluecaster_core::duplex_failed_line(e));
     host.le_stop_stream();
     host.le_disconnect_all();
     let ids = le_connect_group(&OnStack(host), devices, &mut std::io::stdout()).ok_or_else(String::new)?;
-    let usual = bt_api::LeStreamRequest { duplex_refused: true, ..request.clone() };
+    let usual = bt_api::LeStreamRequest {
+        duplex_refused: request.duplex_refused || !vendor,
+        vendor_duplex_refused: request.vendor_duplex_refused || vendor,
+        ..request.clone()
+    };
     host.le_start_stream(ids, usual, &bluecaster_core::le_silence_set)
 }
 
@@ -3774,6 +3859,15 @@ mod tests {
         assert!(parse(&args(&format!("--cli --pc-link-key {key} --test-tone"))).is_err(), "a key alone");
         assert!(parse(&args("--cli --pc-link-send 127.0.0.1 --pc-link-key 0011")).is_err(), "too short");
         assert_eq!(parse_key(&"g".repeat(64)), None);
+    }
+
+    #[test]
+    fn a_volume_and_a_source_for_later() {
+        let a = parse(&args("--cli --test-tone --volume-at 2:127 --source-at 3:app")).unwrap();
+        assert_eq!(a.later, [(2, Later::Volume(127)), (3, Later::Source("app".into()))]);
+        for bad in ["--volume-at 2:128", "--volume-at 127", "--source-at x:tone", "--source-at 3:tv"] {
+            assert!(parse(&args(&format!("--cli {bad}"))).is_err(), "{bad}");
+        }
     }
 
     #[test]

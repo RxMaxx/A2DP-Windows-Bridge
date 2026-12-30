@@ -501,7 +501,7 @@ impl MicDecoder {
                 *o = (a / count).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             }
             // Tools > Measurements: the pre-gain, the spectrum, the
-            // monitor and the recording
+            // monitor, the recording and the level meter
             crate::mic_monitor::tap(self.rate, &mut self.out);
             out.push(&self.out);
             self.stats.frames_out.fetch_add(1, Ordering::Relaxed);

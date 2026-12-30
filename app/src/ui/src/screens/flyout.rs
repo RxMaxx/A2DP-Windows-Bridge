@@ -517,7 +517,7 @@ impl Render for Flyout {
             core.snap().filter(|_| core.ready()).map(|snap| {
                 (
                     flyout_parts(snap),
-                    app::mixer_shown(Some(&snap.settings)),
+                    app::mixer_shown(Some(&snap.settings), &crate::host::offers(cx)),
                     flyout_error(self.req_error.as_ref(), snap),
                 )
             })

@@ -259,10 +259,16 @@ fn company(id: Option<u16>) -> Option<String> {
 /// What Windows tells of a USB adapter, for its block of the diagnostics
 /// (crate::diag::adapter_block): whether BlueCaster uses it, else whether
 /// it is enabled and whether Windows' Bluetooth runs it, with the chip
-/// maker that radio reports
-pub fn radio_state(a: &RadioIn) -> String {
+/// maker that radio reports. `windows`: BlueCaster's adapters are on
+/// WinUSB; elsewhere none is, whatever the list calls it
+pub fn radio_state(a: &RadioIn, windows: bool) -> String {
     if a.winusb {
-        return if a.in_use { "used by BlueCaster" } else { "on WinUSB, not used by BlueCaster" }.to_owned();
+        return match (a.in_use, windows) {
+            (true, _) => "used by BlueCaster",
+            (false, true) => "on WinUSB, not used by BlueCaster",
+            (false, false) => "not used by BlueCaster",
+        }
+        .to_owned();
     }
     let mut s = match a.problem {
         None => "enabled".to_owned(),
@@ -976,7 +982,7 @@ mod tests {
              \x20   not on USB, Windows' Bluetooth runs it (chip: Qualcomm)\n"
         );
         // Each USB adapter's own state goes in its block
-        let states: Vec<String> = r.usb.iter().map(radio_state).collect();
+        let states: Vec<String> = r.usb.iter().map(|a| radio_state(a, true)).collect();
         assert_eq!(
             states,
             [

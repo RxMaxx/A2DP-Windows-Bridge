@@ -16,7 +16,7 @@ use crate::{Outcome, at};
 
 /// Frame `n` of the pattern as signed samples of `bits` bits: a counter and
 /// a scrambled counter, so that a lost, repeated or changed frame shows
-fn pattern(n: u32, bits: u32) -> [i32; 2] {
+pub fn pattern(n: u32, bits: u32) -> [i32; 2] {
     let scrambled = (n ^ 0x5A5A_5A5A).wrapping_mul(0x9E37_79B1);
     [(n + 1) << (32 - bits), scrambled].map(|v| v.cast_signed() >> (32 - bits))
 }
@@ -69,7 +69,7 @@ impl std::fmt::Display for Differences {
 }
 
 /// Writes a sample of `valid` bits in the client's format
-fn put(out: &mut [u8], sample: i32, valid: u16, format: &Format) {
+pub fn put(out: &mut [u8], sample: i32, valid: u16, format: &Format) {
     if format.float {
         let scale = f64::from(1u32 << (valid - 1));
         out.copy_from_slice(&((f64::from(sample) / scale) as f32).to_le_bytes());
@@ -81,7 +81,7 @@ fn put(out: &mut [u8], sample: i32, valid: u16, format: &Format) {
 }
 
 /// The samples of a frame the driver handed out, `valid` bits each
-fn get(frame: &[u8], container: u16, valid: u16) -> [i32; 2] {
+pub fn get(frame: &[u8], container: u16, valid: u16) -> [i32; 2] {
     let width = usize::from(container / 8);
     std::array::from_fn(|channel| {
         let mut bytes = [0; 4];
@@ -98,14 +98,14 @@ fn spread(mut times: Vec<u64>) -> String {
 }
 
 /// What was played
-struct Played {
+pub struct Played {
     /// Frame number at the start of each write, and when it was handed over
-    writes: Vec<(u32, u64)>,
+    pub writes: Vec<(u32, u64)>,
     /// Frames of the pattern
-    total: u32,
+    pub total: u32,
     /// Bits of a sample the format carries, and those the pattern uses
-    valid: u16,
-    bits: u32,
+    pub valid: u16,
+    pub bits: u32,
 }
 
 /// The driver's own way out: the private device.
@@ -559,8 +559,8 @@ pub fn record_only(options: &Options, seconds: u64) -> Outcome {
 
 /// What the microphone delivered
 #[derive(Default)]
-struct Recorded {
-    audio: Vec<u8>,
+pub struct Recorded {
+    pub audio: Vec<u8>,
     /// Where each piece begins in `audio`, and when it arrived
     arrivals: Vec<(usize, u64)>,
     /// How often Windows said that audio is missing
@@ -573,7 +573,7 @@ struct Recorded {
 
 impl Recorded {
     /// How late the program was when packets were missing
-    fn explain_skips(&self, begin: u64) {
+    pub fn explain_skips(&self, begin: u64) {
         let missing: i64 = self.skips.iter().map(|s| s.2).sum();
         println!("missing according to Windows: {missing} frames in {} places", self.skips.len());
         for &(at, gap, frames) in self.skips.iter().take(40) {
@@ -589,7 +589,7 @@ impl Recorded {
 }
 
 /// `seconds`: how long the pattern is
-fn record(options: &Options, seconds: u32, stop: &AtomicBool, started: &Sender<()>) -> Result<Recorded, String> {
+pub fn record(options: &Options, seconds: u32, stop: &AtomicBool, started: &Sender<()>) -> Result<Recorded, String> {
     at("priority", wasapi::init())?;
     let stream = at("opening the recording", Capture::open(&wasapi::microphone()?, options))?;
     // Moving a growing buffer takes longer than a few packets, and those
@@ -622,7 +622,7 @@ fn record(options: &Options, seconds: u32, stop: &AtomicBool, started: &Sender<(
 }
 
 /// `losses`: gets the times at which something wrong arrived
-fn examine_recording(recorded: &Recorded, played: &Played, format: &Format, losses: &mut Vec<u64>) -> Outcome {
+pub fn examine_recording(recorded: &Recorded, played: &Played, format: &Format, losses: &mut Vec<u64>) -> Outcome {
     let block = format.block();
     let want = |n| pattern(n, played.bits);
     let frames: Vec<[i32; 2]> = recorded.audio.chunks_exact(block).map(|f| read(f, format, played.valid)).collect();

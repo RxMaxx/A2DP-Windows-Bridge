@@ -88,6 +88,7 @@ impl Emulator {
                 company: c.company.unwrap_or(usual.company),
                 link_quality: c.link_quality.unwrap_or(usual.link_quality),
                 sco: c.sco,
+                first_answer_after: c.first_answer_after,
                 ..usual
             };
             let id = link.add(config)?;

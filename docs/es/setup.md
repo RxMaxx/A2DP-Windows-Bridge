@@ -270,7 +270,7 @@ Los archivos de linux-firmware, o los que indica el registro, van en la carpeta 
 
 ### Elegir entre varios adaptadores {#choosing-between-several-adapters}
 
-BlueCaster usa el primer adaptador con WinUSB que encuentra. Para usar otro, pulse **Usar este adaptador** en su tarjeta, en la pantalla **Adaptador**.
+Si eligió uno de varios adaptadores en el **Asistente de configuración**, BlueCaster usa ese. De lo contrario, BlueCaster usa el primer adaptador con WinUSB que encuentra. Para usar otro, pulse **Usar este adaptador** en su tarjeta, en la pantalla **Adaptador**.
 
 ### Detalles de Broadcom {#broadcom-details}
 
@@ -452,13 +452,15 @@ Para capturar el sonido, BlueCaster necesita [PipeWire](https://pipewire.org) co
 
 ### Usar el micrófono de los auriculares {#linux-microphone}
 
-Para usar el micrófono de los auriculares, BlueCaster necesita [acceso directo al adaptador](#linux-direct). Añada `--headset-mic`:
+Para usar el micrófono de los auriculares, BlueCaster necesita [acceso directo al adaptador](#linux-direct).
+
+Mientras los auriculares están conectados, el sistema tiene un dispositivo de entrada llamado **BlueCaster Microphone**. Elija este dispositivo como micrófono en su aplicación o en la configuración de sonido del sistema. El micrófono de los auriculares se activa cuando una aplicación empieza a grabar y se desactiva al terminar. No necesita un cable virtual.
+
+En la ventana de BlueCaster, esta ya es la opción predeterminada para los auriculares nuevos. En la línea de comandos, añada `--headset-mic auto`:
 
 ```bash
-target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic
+target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic auto
 ```
-
-Mientras el micrófono está activado, el sistema tiene un dispositivo de entrada llamado **BlueCaster Microphone**. Elija este dispositivo como micrófono en su aplicación o en la configuración de sonido del sistema. No necesita un cable virtual.
 
 | Opción | Adónde va el sonido del micrófono |
 |:-------|:------|
@@ -466,7 +468,7 @@ Mientras el micrófono está activado, el sistema tiene un dispositivo de entrad
 | `--mic-output <name>` | Al dispositivo de salida con ese nombre |
 | `--mic-output <file>.wav` | A un archivo WAV |
 
-- `--headset-mic auto` todavía no funciona en Linux. Esta opción activa el micrófono solo mientras una aplicación está grabando.
+- Para mantener el micrófono activado mientras los auriculares estén conectados, use `--headset-mic` sin `auto`.
 - El uso del micrófono con BlueCaster en Linux todavía no se ha probado con auriculares reales.
 
 ### Desbloquear el depósito de claves {#linux-keyring}
@@ -534,5 +536,5 @@ Al desactivar el Bluetooth, se desconectan del Mac todos los dispositivos Blueto
 
 - **Barra de menús:** BlueCaster tiene un icono en la barra de menús en lugar del icono de la bandeja. El menú muestra el estado de la conexión y el nivel de batería. Desde el menú también puede conectar o desconectar un dispositivo, cambiar el control de ruido, abrir BlueCaster o salir de la aplicación.
 - **Al cerrar la ventana:** El audio continúa y BlueCaster permanece en el Dock. Para detener BlueCaster, elija **Salir de BlueCaster** o pulse Cmd+Q.
-- **Actualizaciones:** En macOS, BlueCaster no busca actualizaciones. Para actualizarlo, sustituya la aplicación por la nueva versión.
-- **Aún no disponible:** El envío del sonido de una sola aplicación y los botones de reproducción/pausa y de cambio de pista de los auriculares.
+- **Actualizaciones:** BlueCaster avisa cuando hay una versión nueva, pero no puede instalarla. Descargue la nueva versión desde la página de versiones o, si no la hay para macOS, [compílela](building#macos). Después, sustituya la aplicación anterior.
+- **Botones de los auriculares:** Para controlar la reproducción con los botones de reproducción/pausa y de cambio de pista de los auriculares, active **Desarrollador > Funciones > Controlar la reproducción con los botones del dispositivo de audio** en el modo de desarrollador. Esta función aún no se ha probado en un Mac.

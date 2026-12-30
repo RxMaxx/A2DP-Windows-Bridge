@@ -410,6 +410,11 @@ pub fn device_codecs_file(config: &Path) -> PathBuf {
     devices_dir(config).join("device_codecs.json")
 }
 
+/// The codec tester's results, by device identity (codec_test.json)
+pub fn codec_test_file(config: &Path) -> PathBuf {
+    devices_dir(config).join("codec_test.json")
+}
+
 /// The services each classic device listed last (issue #86)
 pub fn device_services_file(config: &Path) -> PathBuf {
     devices_dir(config).join("device_services.json")

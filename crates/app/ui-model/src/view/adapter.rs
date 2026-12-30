@@ -42,10 +42,6 @@ pub fn usable_first(list: &[AdapterInfo]) -> Vec<AdapterInfo> {
     sorted
 }
 
-fn hex4(n: u16) -> String {
-    format!("{n:04X}")
-}
-
 /// The adapter BlueCaster has open (AdapterState::active, which the core
 /// takes from this list): the listed one with its VID:PID on WinUSB, and of
 /// two such the one at `instance` (AdapterState::active_instance)
@@ -141,7 +137,9 @@ pub fn adapter_name(a: &AdapterInfo) -> String {
     let name = a.windows_name.as_deref().map(str::trim).unwrap_or_default();
     if name.is_empty() {
         let chip = without_unsupported(&without_usb_ids(&a.display_name)).trim().to_owned();
-        if a.vendor.is_empty() || chip.to_lowercase().starts_with(&a.vendor.to_lowercase()) {
+        // One that is no USB device has a name, whoever made it
+        let unknown = a.vendor == "Unknown" && a.usb_id().is_none();
+        if a.vendor.is_empty() || unknown || chip.to_lowercase().starts_with(&a.vendor.to_lowercase()) {
             return chip;
         }
         return format!("{} {chip}", a.vendor);
@@ -178,6 +176,16 @@ pub fn adapter_title(a: &AdapterInfo, s: &Settings) -> String {
     adapter_title_in(a, &s.adapter_labels)
 }
 
+/// [`adapter_title_in`] with the address, or the USB ID while the address is
+/// not known: two adapters can share a name
+pub fn adapter_choice_label(a: &AdapterInfo, labels: &BTreeMap<String, String>) -> String {
+    let title = adapter_title_in(a, labels);
+    match a.address.clone().or_else(|| a.usb_id()) {
+        Some(at) => format!("{title} · {at}"),
+        None => title,
+    }
+}
+
 /// [`adapter_title`] from Settings.adapter_labels alone
 pub fn adapter_title_in(a: &AdapterInfo, labels: &BTreeMap<String, String>) -> String {
     label_in(a, labels).map(str::to_owned).unwrap_or_else(|| adapter_name(a))
@@ -196,13 +204,14 @@ pub fn set_adapter_label(s: &mut Settings, a: &AdapterInfo, label: &str) {
     }
 }
 
-/// "8C:88:4B:46:DD:AE | 0BDA:A729 | v5.1": what is known of it
+/// "8C:88:4B:46:DD:AE | 0BDA:A729 | v5.1": what is known of it, and nothing
+/// for an adapter that is no USB device until its address is
 pub fn adapter_ids(a: &AdapterInfo) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(address) = a.address.as_deref().filter(|s| !s.is_empty()) {
         parts.push(address.to_owned());
     }
-    parts.push(format!("{}:{}", hex4(a.vid), hex4(a.pid)));
+    parts.extend(a.usb_id());
     if let Some(v) = a.bt_version.as_deref().filter(|s| !s.is_empty()) {
         parts.push(format!("v{v}"));
     }
@@ -780,6 +789,15 @@ mod tests {
         let known = AdapterInfo { bt_version: Some("5.1".into()), ..addressed };
         assert_eq!(adapter_ids_hint(&known), None);
         assert_eq!(adapter_ids(&known), "00:E0:4C:23:99:87 | 0BDA:A729 | v5.1");
+        // Linux's own adapter that is no USB device: its name in the
+        // system, and no made-up USB ID
+        let system = AdapterInfo { vid: 0, pid: 0, ..adapter("Bluetooth adapter (hci0)", "Unknown") };
+        assert_eq!(adapter_name(&system), "Bluetooth adapter (hci0)");
+        assert_eq!(adapter_ids(&system), "");
+        assert_eq!(adapter_choice_label(&system, &BTreeMap::new()), "Bluetooth adapter (hci0)");
+        let used = AdapterInfo { address: known.address.clone(), bt_version: known.bt_version.clone(), ..system };
+        assert_eq!(adapter_ids(&used), "00:E0:4C:23:99:87 | v5.1");
+        assert_eq!(adapter_choice_label(&used, &BTreeMap::new()), "Bluetooth adapter (hci0) · 00:E0:4C:23:99:87");
         // The driver in two names only, whatever the manufacturer
         assert_eq!(driver_text(DriverKind::Bluetooth).text, "Original driver");
         assert_eq!(driver_text(DriverKind::Other).text, "Original driver");

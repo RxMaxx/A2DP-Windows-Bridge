@@ -55,6 +55,8 @@ Eine ausgeschaltete Funktion ist ausgeblendet und wird nicht verwendet.
 
 Außerdem finden Sie hier **Crossfeed** (siehe [Crossfeed](#crossfeed)) und **Akkustand im Infobereichssymbol anzeigen** (siehe [Infobereich und Flyout](usage#tray)).
 
+Auf einem Mac gibt es hier außerdem **Wiedergabe über die Tasten des Audiogeräts steuern**. Beim Einschalten fragt macOS nach der Berechtigung für Bedienungshilfen. Unter **Systemeinstellungen > Datenschutz & Sicherheit > Bedienungshilfen** können Sie Ihre Auswahl ändern. Die Tasten funktionieren dann wie die Medientasten einer Tastatur. Wenn keine App etwas wiedergibt, öffnet macOS daher möglicherweise die App „Musik“. Eine Stopptaste hat keine Wirkung. Diese Funktion wurde noch nicht auf einem Mac getestet.
+
 ### Codec-Einstellungen {#developer-codec-settings}
 
 Auf der Registerkarte **Stream** unter **Codec-Einstellungen**:
@@ -435,8 +437,8 @@ Das Werkzeug verfolgt die AVDTP-Signalisierung (SET_CONFIGURATION / RECONFIGURE 
 | Codec | Was geprüft wird | Ausgabe |
 |:------|:-----------------|:--------|
 | SBC, SBC XQ, FastStream, AAC, aptX, aptX HD, aptX LL, Opus, Opus 05, SSC | Vollständige Dekodierung mit den Referenzdecodern; Frame-Parameter gegen Konfiguration; Frame-Anzahl im Header der Mediennutzdaten | `<prefix>.<n>.<codec>.wav` zum Anhören |
-| LDAC | Nur Frame-Header (Sync-Wort, Abtastrate, Kanalmodus, Frame-Länge), Frame-Anzahl, Bitrate. Es gibt keinen Open-Source-LDAC-Decoder | Nur Bericht |
-| LHDC V5 | Nur Frame-Header (Frame-Anzahl im Header der Mediennutzdaten, Sequenznummern), Bitrate. Es gibt keinen Open-Source-Decoder | Nur Bericht |
+| LDAC | Nur Frame-Header (Sync-Wort, Abtastrate, Kanalmodus, Frame-Länge), Frame-Anzahl, Bitrate. `bluecaster_decode` enthält keinen LDAC-Decoder | Nur Bericht |
+| LHDC V5 | Nur Frame-Header (Frame-Anzahl im Header der Mediennutzdaten, Sequenznummern), Bitrate. `bluecaster_decode` enthält keinen LHDC-V5-Decoder | Nur Bericht |
 | aptX Adaptive | Nur sein eigener RTP-Header (Zeitstempel als Sample-Zähler, Latenzmodus) und der Header der Codec-Pakete. Es gibt keinen Open-Source-Decoder | Nur Bericht |
 
 - `bluecaster_decode --le-audio` macht dasselbe für eine LE-Audio-Aufzeichnung (LC3 über CIS).
@@ -452,9 +454,9 @@ Dies zeigt, was BlueCaster gesendet hat und dass es für den ausgehandelten Code
 
 **Diagnose > Funk** zeichnet die Kanalkarte, die der Adapter für die Verbindung meldet (Read AFH Channel Map). So sehen Sie, wo die Verbindung auf Störungen trifft, auch auf einem PC ohne WLAN.
 
-- Rote Kanäle hat das eigene AFH des Adapters ausgelassen.
+- Rote Kanäle hat das eigene AFH des Adapters ausgelassen. Bei LHDC V5 mit fest eingestellten 900 oder 1000 kbps auf einem RTL8761BU-Adapter lässt BlueCaster zusätzlich Kanäle aus, auf denen immer wieder Pakete fehlschlagen.
 - Ist der Großteil eines WLAN-Kanals rot, nennt die Registerkarte diesen Kanal.
-- Kanäle, die der Adapter auf Anweisung von BlueCaster meidet (Automatisch oder Manuell, siehe [WLAN-Kanäle meiden](usage#avoid-wifi)), sind umrandet.
+- Graue, umrandete Kanäle meidet der Adapter auf Anweisung von BlueCaster (Automatisch oder Manuell, siehe [WLAN-Kanäle meiden](usage#avoid-wifi)). Die zugehörigen WLAN-Kanäle sind hervorgehoben. Ein WLAN-Kanal ist etwa 22 MHz breit, die Nummern liegen aber nur 5 MHz auseinander. Wer 4 bis 9 meidet, sieht deshalb etwa 2 bis 11 in Grau.
 
 Im Entwicklermodus fordert **Suchen** bei Windows eine neue WLAN-Suche an und zeichnet jedes 2,4-GHz-Netz über das Band, je stärker, desto höher.
 
@@ -546,7 +548,7 @@ Hinweise:
 
 ## A2DP-Sink {#a2dp-sink}
 
-Ein Smartphone oder ein anderer PC streamt an BlueCaster, und der Ton kommt aus einer Windows-Ausgabe.
+Ein Smartphone oder ein anderer PC streamt an BlueCaster, und der Ton kommt aus dem Ausgabegerät Ihrer Wahl.
 
 - Öffnen Sie **Tools > Tools auswählen** und schalten Sie **A2DP-Sink** ein. Schalten Sie dann unter **Tools > A2DP-Sink** die Option **Audio empfangen** ein.
 - 3 Minuten lang finden andere Geräte den PC als Audioempfänger. Koppeln und verbinden Sie ihn vom Smartphone aus. Ein bereits gekoppeltes Gerät kann sich auch später verbinden, solange das Tool an ist.
@@ -608,9 +610,9 @@ Auf der Befehlszeile: Ergänzen Sie `--sink-adapter <Instanz-ID>` bei `--a2dp-si
 
 ## LE-Audio-Sink {#le-audio-sink}
 
-Ein Smartphone oder ein anderer PC streamt über LE Audio an BlueCaster, und der Ton kommt aus einer Windows-Ausgabe.
+Ein Smartphone oder ein anderer PC streamt über LE Audio an BlueCaster, und der Ton kommt aus dem Ausgabegerät Ihrer Wahl.
 
-- Der Adapter muss LE Audio unterstützen (siehe [LE Audio](usage#le-audio)), und **LE Audio** muss eingeschaltet sein.
+- Der Adapter muss LE Audio unterstützen (siehe [LE Audio](usage#le-audio)). Solange unter **Tools > Peripheriegeräte** die Freigabe an Windows eingerichtet ist, funktioniert das Tool nicht.
 - Öffnen Sie **Tools > Tools auswählen** und schalten Sie **LE-Audio-Sink** ein. Schalten Sie dann unter **Tools > LE-Audio-Sink** die Option **Audio empfangen** ein.
 - Koppeln Sie das Smartphone mit **BlueCaster**. Der PC ist sichtbar, solange das Tool an ist.
 - Der Codec ist LC3 mit bis zu 48 kHz in Stereo. Das Mikrofon des PCs kann das Smartphone nicht nutzen.
@@ -837,7 +839,7 @@ Die wichtigsten Optionen von `bluecaster-core.exe --cli` (Grundlagen: [CLI-Modus
 | `--fallback` | Bieten die Kopfhörer den mit `-c` gewählten Codec nicht an, wie die App auf den besten angebotenen ausweichen, statt mit einem Fehler abzubrechen |
 | `-m <mode>` | Aufnahmemodus: `loopback` (Standard), `virtual`, `app`, `bluetooth` (mit `--a2dp-sink`), `pc_link` (siehe [PC-Audioverbindung](#pc-audio-link)) |
 | `--audio-device <id>` | Wiedergabegerät für `-m virtual` |
-| `--app <exe>` | Programmdatei der App für `-m app`, z. B. `spotify.exe` unter Windows oder `firefox` unter Linux. Unter macOS noch nicht verfügbar |
+| `--app <exe>` | Programmdatei der App für `-m app`, z. B. `spotify.exe` unter Windows, `firefox` unter Linux oder `Music` unter macOS |
 | `--headset-mic` | Headset-Mikrofon (siehe [Eingangsquelle](usage#input-source)): spielt das Mikrofon der Kopfhörer in `--mic-output`; ein klassisches Gerät spielt währenddessen in Anrufqualität. Mit `--le-audio` wird die LE-Audio-Konfiguration verwendet, die auch das Mikrofon überträgt |
 | `--mic-output <name>` | Das Ausgabegerät, in das das Mikrofon spielt, angegeben über einen Teil seines Namens (z. B. `"CABLE Input"`; Standard: die Windows-Standardausgabe), oder eine `.wav`-Datei, die geschrieben wird. Unter Linux ist ein Eingabegerät namens [BlueCaster Microphone](setup#linux-microphone) der Standard |
 | `--voice-codec <cvsd\|msbc\|lc3_swb>` | Mit `--headset-mic` bei einem klassischen Gerät: der beste zu verwendende Anrufcodec (der nächstniedrigere, wenn die Kopfhörer ihn nicht unterstützen; Standard: der beste, den beide Seiten unterstützen) |

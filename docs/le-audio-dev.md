@@ -70,7 +70,7 @@ The emulator's checks parse the log lines, so do not reword them.
 | `app/src/core/src/cli.rs` | `--le-audio`, `--le-device`, `--le-preset`, `--le-low-latency`, `--le-app` (the app's session instead of this flow), `--le-scan`, `--le-sim-volume`, `--mcp-dry-run`, `--ccp-sim`, `--ccp-console` (v1 `le_audio_cli.cpp`'s flow and lines); `--headset-mic`, `--mic-output` (the microphone) |
 | `app/src/core/src/state.rs`, `resident.rs` | The UI's state: LE settings, LE devices, `le_scanning`, `StreamInfo.le`, `LinkSample.iso`, `settings.set`'s `le_audio_deferred`. Diagnostics section `[LE Audio]` (`crates/app/core/src/diag.rs`) |
 | `app/src/ui/src/`, `crates/app/ui-model/src/` | The LE parts of the window: see [below](#ui) |
-| `tools/a2dp_decode/le_audio_decode.cpp` | `bluecaster_decode --le-audio` |
+| `tools/a2dp_decode/le_audio_decode.cpp`, `broadcast_decode.cpp` | `bluecaster_decode --le-audio` and `--broadcast` |
 | `tools/bluecaster-emu-le-headset/` | The emulated headphones: one module per profile, and the headset microphone (`microphone.rs`) |
 | `tools/bluecaster-emu-broadcast-sink/` | The emulated Auracast receivers |
 | `tools/bluecaster-emu-test/src/suites/le_audio.rs`, `auracast.rs` | The emulator's cases. The checks are in `src/le_audio/` and `src/auracast.rs` |
@@ -396,10 +396,9 @@ database is fixed once att_server runs.
   `BTC` tags). They are replayed when the link is encrypted again (emulator
   case `mcp-resume`).
   - Headphones can subscribe during playback, and every subscription change is
-    saved. On BlueCaster's own stack, a separate thread (`saver.rs` in
-    bt-store) writes the file, so audio never waits for the disk. The same
-    thread also writes the link keys, because other headphones can be paired
-    during playback.
+    saved. A separate thread (`saver.rs` in bt-store) writes the file, so
+    audio never waits for the disk. The same thread also writes the link
+    keys, because other headphones can be paired during playback.
 - **Database Hash**: the GATT service has Service Changed and a Database Hash
   (0x2B2A, AES-CMAC over the DB, `le_audio::db_hash`; `mcp-read` checks it).
   - When the stored hash (`BTDB`) differs, the stored CCC values are dropped.
@@ -1462,8 +1461,8 @@ About the cases:
   second virtual controller (`--assist-hci-tcp`) and give two receivers one
   BIS each. The case also checks which controller told each receiver, and
   that the source is taken off again at the end.
-- Not done yet: `bluecaster_decode` support for BIS (the decoder change in
-  `tools/a2dp_decode` is unfinished), so the cases do not decode the audio.
+- `bluecaster_decode --broadcast` decodes each sink's capture, and every BIS must
+  contain its part of the test tone.
 
 With `--auracast-split`, one receiver follows "<name> L" and the other "<name> R".
 Checked by hand on 2026-11-21:
@@ -1850,7 +1849,7 @@ Collected from the v1 profile branches (2026-10-16) and the v2 port
   cable over hours (the drift control against a headset's clock); GMAP `_gs`
   values checked against the spec; CCP calls with the microphone (the
   conversational stream does not follow CCP's call state yet).
-- [ ] Broadcast: BIS in `bluecaster_decode`; TMAP BMS / GMAP BGS roles.
+- [ ] Broadcast: TMAP BMS / GMAP BGS roles.
 - [ ] CSIP: SIRK / size / rank change notifications, OOB-only SIRK. After a
   link loss, the CLI reconnects only the address it was given. The 10 s member
   search time is fixed.

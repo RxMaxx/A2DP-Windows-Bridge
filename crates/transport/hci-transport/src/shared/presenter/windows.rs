@@ -7,6 +7,7 @@ use std::net::TcpStream;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +16,7 @@ use win_sys::tcp_owner::{self, SYSTEM_PID};
 
 use super::super::SharedRadioState;
 use super::super::usbip::{self, BUSID};
+use super::keep::{PAUSES, keep_attached};
 use super::{Presenter, Session, Start};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -37,11 +39,14 @@ impl Presenter for UsbIpWin2 {
         let (listener, port) = usbip::listen(0)?;
         Ok(Box::new(move |s| {
             let Session { radio, addressed, stop, status } = s;
-            let serving = stop.clone();
+            let attached = Arc::new(AtomicBool::new(false));
+            let (serving, imported) = (stop.clone(), attached.clone());
             vec![
-                thread::spawn(move || usbip::serve(listener, radio, serving, windows_imports)),
+                thread::spawn(move || usbip::serve(listener, radio, serving, imported, windows_imports)),
                 thread::spawn(move || {
-                    if let Err(e) = attach(exe, port, || addressed.load(Ordering::Acquire), &stop) {
+                    let ready = || addressed.load(Ordering::Acquire);
+                    let attach = || attach_bus(exe.clone(), port, BUSID, ready, &stop);
+                    if let Err(e) = keep_attached(attach, &attached, &stop, PAUSES) {
                         tracing::warn!(target: "shared_radio", "{e}");
                         status.update(|s| {
                             s.state = SharedRadioState::Stopped;
@@ -87,13 +92,9 @@ pub(crate) fn usbip_exe() -> Result<PathBuf, String> {
     }
 }
 
-/// Once `ready` (the adapter's address is known: Windows reads it at once),
-/// has usbip.exe attach the device for Windows
-fn attach(exe: PathBuf, port: u16, ready: impl Fn() -> bool, stop: &AtomicBool) -> Result<(), String> {
-    attach_bus(exe, port, BUSID, ready, stop)
-}
-
-/// Same as [`attach`], for another exported bus id
+/// Once `ready` (the shared radio: the adapter's address is known, which
+/// Windows reads at once), has usbip.exe attach the device with this bus id
+/// for Windows
 pub(crate) fn attach_bus(
     exe: PathBuf,
     port: u16,

@@ -1106,6 +1106,10 @@ pub fn display_name(vid: u16, pid: u16, realtek_pid: Option<u16>, vendor: ChipVe
     if let Some(chip) = realtek_pid.and_then(realtek_chip_name) {
         return chip_display_name(chip, vid, pid);
     }
+    // No USB device: there is no ID to name it by
+    if (vid, pid) == (0, 0) {
+        return "Bluetooth adapter".to_owned();
+    }
     if vendor == ChipVendor::Realtek
         && let Some((chip, _)) = crate::realtek_btnic::chip(vid, pid)
     {

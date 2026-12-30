@@ -338,7 +338,7 @@ pub fn capture_choices(
         output.insert(0, CaptureChoice::new(own.clone(), missing()));
     }
     let mut list: Vec<CaptureChoice> = Vec::new();
-    if !p.le_audio && apps_ok {
+    if crate::profile::captures_apps(p) && apps_ok {
         for a in apps {
             let value = format!("app:{}", a.exe.to_lowercase());
             if !list.iter().any(|c| c.value == value) {
@@ -548,7 +548,7 @@ pub fn first_device_profile(device: &Device, next: &DeviceFields, profiles: &[Pr
 pub fn device_profile_updates(profiles: &[&Profile], next: &DeviceFields) -> Vec<(Profile, String)> {
     profiles
         .iter()
-        .filter(|p| !(p.le_audio && next.capture_mode == "app"))
+        .filter(|p| next.capture_mode != "app" || crate::profile::captures_apps(p))
         .filter_map(|p| {
             let mut updated = (*p).clone();
             next.apply_to(&mut updated);
@@ -784,11 +784,13 @@ pub struct InputSourceView {
 }
 
 /// The Input Source of the device with `key`; None when it is not a saved
-/// device
+/// device. `own_microphone`: the one BlueCaster adds to the system, which
+/// goes before every cable.
 pub fn input_source_view(
     snap: &Snapshot,
     key: &str,
     devices: &[AudioDevice],
+    own_microphone: Option<&AudioDevice>,
     source: OutputSource<'_>,
     all: bool,
 ) -> Option<InputSourceView> {
@@ -798,7 +800,7 @@ pub fn input_source_view(
     // Not another device's Output Source made the default while it streams
     let default_output = own_default_output(devices, ProfilesView::from(snap));
     let looped = source_device(source.capture_mode, source.audio_device_id, &default_output);
-    let shown = match &entry.profile {
+    let mut shown = match &entry.profile {
         Some(p) => p.clone(),
         None => {
             let mut base = crate::profile::device_base(&entry.device, &snap.profiles);
@@ -812,6 +814,17 @@ pub fn input_source_view(
             }
             base
         }
+    };
+    let with_own: Vec<AudioDevice>;
+    let devices = match own_microphone {
+        Some(own) => {
+            if shown.mic_device_id.is_empty() {
+                (shown.mic_device_id, shown.mic_device_name) = (own.id.clone(), own.name.clone());
+            }
+            with_own = std::iter::once(own).chain(devices).cloned().collect();
+            &with_own
+        }
+        None => devices,
     };
     let saved = entry.profile.as_ref().map(|p| headset_mode(&p.headset_mic, developer)).unwrap_or(HeadsetMode::Off);
     let mode = if shown.mic_muted { HeadsetMode::Off } else { headset_mode(&shown.headset_mic, developer) };

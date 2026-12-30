@@ -26,7 +26,7 @@ mod module;
 pub(crate) mod modules;
 mod pacing;
 mod roles;
-mod server;
+pub(crate) mod server;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};

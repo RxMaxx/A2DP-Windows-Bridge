@@ -163,6 +163,16 @@ impl Session {
         Some(regex(r#""name": *"([^"]*)""#).captures(&said)?[1].to_string())
     }
 
+    pub fn has_node(&self, name: &str) -> bool {
+        self.output("pw-cli", &["ls", "Node"]).contains(&format!("node.name = \"{name}\""))
+    }
+
+    /// Records from an input device to a mono file until it is stopped
+    pub fn record(&self, device: &str, file: &Path) -> Result<Running, String> {
+        let command = Command::new("pw-cat").args(["--record", "--format=s16", "--channels=1", "--target", device]);
+        self.programs.start(&self.command(command.args([file])), &file.with_extension("log"))
+    }
+
     /// Plays the test tone on the default output device, from the file
     /// `played.wav` that it writes
     pub fn play_test_tone(&self, folder: &Path, seconds: u32) -> Result<Running, String> {

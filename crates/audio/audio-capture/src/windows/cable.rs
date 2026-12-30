@@ -3,18 +3,19 @@
 //! elevated. The one that tells the status ([`status_lines`]) is open to everyone
 //! who is signed in.
 //!
-//! Compiled and tested without a cable; not yet run on the driver.
+//! Tested with the driver in a VM (audio-render's example `cable_microphone`).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use audio_driver_proto::{INTERFACE_GUID, STATUS_INTERFACE_GUID, Status, VersionInfo, cable, ioctl};
+use audio_driver_proto::{INTERFACE_GUID, STATUS_INTERFACE_GUID, Status, VersionInfo, Written, cable, ioctl};
 use win_sys::driver_port::{self, DriverFile, DriverIo, Guid};
 use win_sys::handle_notify::{HandleEvent, HandleNotifier};
 use win_sys::usb_isoch::wait_any;
 
-use crate::cable::{Cable, Code, Device, Notice, PENDING_READS, Port, READ_BYTES, Removal, describe};
+use crate::CaptureError;
+use crate::cable::{Cable, Code, Device, Microphone, Notice, PENDING_READS, Port, READ_BYTES, Removal, describe};
 
 /// How long the driver may take for a request it answers at once
 const ANSWER: Duration = Duration::from_secs(1);
@@ -44,6 +45,46 @@ fn status(path: &str) -> Option<Status> {
     let version = VersionInfo::decode(&call(&file, ioctl::GET_VERSION, &[], VersionInfo::SIZE).ok()?)?;
     version.compatible().ok()?;
     Status::decode(&call(&file, ioctl::GET_STATUS, &[], Status::SIZE).ok()?)
+}
+
+/// The cable whose speaker the output device `id` (of the Windows audio API)
+/// is. The device of an endpoint is a child of the one that makes the sound.
+pub(crate) fn cable_of_output(id: &str) -> Option<u32> {
+    cable::number(&driver_port::parent(&format!(r"SWD\MMDEVAPI\{id}"))?)
+}
+
+/// The microphone of one of BlueCaster's own cables, to put audio on. Other
+/// programs record that and not what is played to the cable, as long as this
+/// lives.
+pub struct CableMicrophone(Microphone<SystemPort>);
+
+impl CableMicrophone {
+    /// The microphone of the cable whose speaker the output device `id` is.
+    /// None: another device.
+    pub fn of_output(id: &str) -> Option<Result<CableMicrophone, CaptureError>> {
+        let number = cable_of_output(id)?;
+        Some(Microphone::open(SystemPort, number).map(CableMicrophone))
+    }
+
+    /// Records these frames `target_us` from now at the earliest
+    pub fn write(
+        &mut self,
+        sample_rate: u32,
+        target_us: u32,
+        frames: &[[i16; 2]],
+    ) -> Result<audio_driver_proto::Written, CaptureError> {
+        self.0.write(sample_rate, target_us, frames)
+    }
+
+    /// Makes the cable faster than the PC's clock, in parts per billion
+    pub fn set_rate(&self, ppb: i32) -> Result<(), CaptureError> {
+        self.0.set_rate(ppb)
+    }
+
+    /// Windows wants to stop or update the device: drop this at once
+    pub fn wanted_back(&self) -> bool {
+        self.0.wanted_back()
+    }
 }
 
 /// One request that answers at once, and its answer
@@ -122,6 +163,10 @@ impl Device for SystemDevice {
         call(&self.file, ioctl::SET_RATE, &ppb.to_le_bytes(), 0).map(|_| ())
     }
 
+    fn write(&self, input: &[u8]) -> Result<Vec<u8>, Code> {
+        call(&self.file, ioctl::WRITE, input, Written::SIZE)
+    }
+
     fn begin(&mut self) -> Result<(), Code> {
         for _ in 0..PENDING_READS {
             self.send(vec![0; READ_BYTES])?;
@@ -160,5 +205,6 @@ mod tests {
         let cables = SystemPort.cables().expect("Windows lists its devices");
         assert!(cables.iter().all(|c| !c.path.is_empty()));
         status_lines().expect("Windows lists its devices");
+        assert_eq!(cable_of_output("{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}"), None);
     }
 }

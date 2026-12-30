@@ -7,10 +7,10 @@
 mod voice;
 
 use std::collections::BTreeMap;
-use std::io::{self, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::hci::{h4, length_from_controller};
 use crate::transport::{Sink, Source, Transport, connect};
@@ -60,8 +60,23 @@ fn configuration_descriptor(length: u16) -> [u8; 8] {
     [0x80, 6, 0, 2, 0, 0, low, high]
 }
 
-/// Attaches the controller, once BlueCaster serves it
+/// BlueCaster may offer the controller only this long after it was given back
+const OFFER_LIMIT: Duration = Duration::from_secs(30);
+
+/// Attaches the controller, once BlueCaster serves and offers it
 pub fn attach(address: &str) -> io::Result<Transport> {
+    let until = Instant::now() + OFFER_LIMIT;
+    loop {
+        match attach_now(address) {
+            Err(e) if e.kind() == ErrorKind::ConnectionRefused && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
+}
+
+fn attach_now(address: &str) -> io::Result<Transport> {
     let stream = connect(address, Duration::from_secs(60))?;
     let reader = stream.try_clone()?;
     let requests = Requests::new(stream);
@@ -203,7 +218,8 @@ impl UsbSource {
         let reply = self.read(8)?;
         let expected = [VERSION.to_be_bytes(), IMPORT_REPLY.to_be_bytes(), [0; 2], [0; 2]].concat();
         if reply != expected {
-            return Err(io::Error::other(
+            return Err(io::Error::new(
+                ErrorKind::ConnectionRefused,
                 "the virtual controller was refused: another client has it, or this is not BlueCaster",
             ));
         }

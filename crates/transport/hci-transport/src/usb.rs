@@ -2124,6 +2124,7 @@ fn event_loop<P: LinkPipe>(ep: &mut P, stop: &AtomicBool, upstream: &Upstream) {
                 } else {
                     tracing::debug!("USB: event pipe 0x{addr:02x} cleared, reading again");
                 }
+                upstream.event_read_failed();
                 for _ in 0..IN_TRANSFERS {
                     submit_in(ep, EVENT_TRANSFER_SIZE);
                 }
@@ -2592,6 +2593,42 @@ mod tests {
             assert!(ep.seen.iter().all(|b| first.contains(b)), "a new buffer after the first {IN_TRANSFERS}");
             assert_eq!(first[0].1, if events { 1000 } else { 5000 });
         }
+    }
+
+    /// What a failed read may have lost is the stack's to find out
+    #[test]
+    fn a_failed_event_read_is_reported_and_reading_goes_on() {
+        #[derive(Default)]
+        struct Host {
+            events: Mutex<Vec<Vec<u8>>>,
+            failed: std::sync::atomic::AtomicU32,
+        }
+        impl bt_hci::HostSink for Host {
+            fn current(&self) -> bool {
+                true
+            }
+            fn deliver(&self, _: u8, packet: &[u8]) {
+                self.events.lock().unwrap().push(packet.to_vec());
+            }
+            fn packet_sent(&self) {}
+            fn fail(&self, why: &str) {
+                panic!("{why}");
+            }
+            fn event_read_failed(&self) {
+                self.failed.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let completed = |n: u8| vec![0x13, 5, 1, 0x0B, 0, n, 0];
+        let mut answers = VecDeque::from([Ok(completed(1)), Err(TransferError::Stall)]);
+        // The reads behind it come back cancelled
+        answers.extend((1..IN_TRANSFERS).map(|_| Err(TransferError::Cancelled)));
+        answers.push_back(Ok(completed(2)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut ep = ScriptedIn { answers, submitted: VecDeque::new(), seen: Vec::new(), stop: stop.clone() };
+        let host = Arc::new(Host::default());
+        event_loop(&mut ep, &stop, &Upstream::new(host.clone()));
+        assert_eq!(*host.events.lock().unwrap(), [completed(1), completed(2)]);
+        assert_eq!(host.failed.load(Ordering::Relaxed), 1);
     }
 
     #[test]

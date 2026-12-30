@@ -13,6 +13,8 @@ use crate::headset::Headset;
 
 /// For one step
 const TIMEOUT: Duration = Duration::from_secs(10);
+const GATT_SERVICE: u16 = 0x1801;
+const SERVER_FEATURES: u16 = 0x2B3A;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Script {
@@ -23,7 +25,8 @@ pub struct Script {
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
     Sleep(Duration),
-    /// Compare the server's Database Hash with its attributes
+    /// Compare the server's Database Hash with its attributes, and read its
+    /// features
     Hash,
     /// Read all values that can be read
     ReadAll,
@@ -133,6 +136,19 @@ impl Client<'_> {
         steps.iter().try_for_each(|step| self.step(step))
     }
 
+    /// Server Supported Features, which phones read as they check what they
+    /// know of a server
+    fn server_features(&self) -> Result<(), String> {
+        let wrong = |e: GattError| e.to_string();
+        let Some(service) = self.gatt().find_service(GATT_SERVICE).map_err(wrong)? else { return Ok(()) };
+        let found = self.gatt().characteristics(service).map_err(wrong)?;
+        if let Some(features) = found.iter().find(|c| c.uuid == Some(SERVER_FEATURES)) {
+            let value = answered(self.gatt().read(features.handle))?;
+            (self.say)(&format!("read {SERVER_FEATURES:04x} -> {}", value.map_or_else(|e| e, |v| hex(&v))));
+        }
+        Ok(())
+    }
+
     fn read(&self, uuid: u16) -> Result<(), String> {
         let value = answered(self.gatt().read(self.value(uuid)?.handle))?;
         (self.say)(&format!("read {uuid:04x} -> {}", value.map_or_else(|e| e, |value| hex(&value))));
@@ -147,6 +163,7 @@ impl Client<'_> {
                 let (given, made) = self.gatt().database_hashes().map_err(|e| e.to_string())?;
                 let given = given.map_or("none".into(), |hash| hex(&hash));
                 (self.say)(&format!("database hash {given}, computed {}", hex(&made)));
+                self.server_features()?;
             }
             Step::ReadAll => with(property::READ).try_for_each(|uuid| self.read(uuid))?,
             Step::Read(uuid) => self.read(*uuid)?,

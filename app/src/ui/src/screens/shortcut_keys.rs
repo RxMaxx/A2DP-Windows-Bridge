@@ -14,31 +14,7 @@ use crate::offers::Offers;
 
 /// The row's label (translated)
 pub fn action_label(action: HotkeyAction) -> String {
-    t(action_key(action))
-}
-
-/// The language key of the row's label
-fn action_key(action: HotkeyAction) -> &'static str {
-    match action {
-        HotkeyAction::ConnectToggle => "ui.settings.key_connect_toggle",
-        HotkeyAction::Disconnect => "tray.disconnect",
-        HotkeyAction::NextDevice => "ui.settings.key_next_device",
-        HotkeyAction::MicMute => "ui.settings.key_mic_mute",
-        HotkeyAction::Resync => "ui.settings.resync_key",
-        HotkeyAction::EqToggle => "ui.settings.key_eq_toggle",
-        // As the volume mixer names its switch
-        HotkeyAction::MuteOutput => "capture.mute_output",
-        HotkeyAction::OpenWindow => "tray.open",
-        HotkeyAction::OpenFlyout => "ui.settings.key_open_flyout",
-        // As the tray menu names them
-        HotkeyAction::AdapterConnect => "tray.adapter_connect",
-        HotkeyAction::AdapterToWindows => "ui.adapter.restore_title",
-        HotkeyAction::NoiseCancellation => "ui.home.noise_cancellation",
-        HotkeyAction::NoiseTransparency => "ui.home.noise_transparency",
-        HotkeyAction::NoiseAdaptive => "ui.home.noise_adaptive",
-        HotkeyAction::NoiseCycle => "ui.settings.key_noise_cycle",
-        HotkeyAction::NoiseOff => "ui.home.noise_off",
-    }
+    t(action.label_key())
 }
 
 /// The heading the row is under in Settings; None: the first rows have none
@@ -56,7 +32,7 @@ pub fn heading_key(action: HotkeyAction) -> Option<&'static str> {
 /// ([`search_words`]) is in its label, its heading (both as shown and in
 /// English) or its shortcut, as saved ("ctrl+alt+r") or as shown
 pub fn found(action: HotkeyAction, keys: &BTreeMap<String, String>, words: &[String]) -> bool {
-    let mut texts = search_texts(action_key(action)).to_vec();
+    let mut texts = search_texts(action.label_key()).to_vec();
     if let Some(heading) = heading_key(action) {
         texts.extend(search_texts(heading));
     }
@@ -71,7 +47,7 @@ pub fn found(action: HotkeyAction, keys: &BTreeMap<String, String>, words: &[Str
 pub fn action_offered(action: HotkeyAction, offers: &Offers) -> bool {
     match action {
         HotkeyAction::MuteOutput => offers.windows_tools,
-        HotkeyAction::OpenFlyout => offers.tray,
+        HotkeyAction::OpenFlyout => offers.tray && !offers.desktop_tray,
         a if a.is_adapter() => offers.adapter_drivers,
         _ => true,
     }
@@ -104,10 +80,32 @@ pub fn key_label(spec: &str) -> String {
     words(spec)
 }
 
+/// What the row's button says: the key saved, or on Linux the one that the
+/// desktop put it on instead (`desktop`, Snapshot::desktop_keys), in the
+/// desktop's words
+pub fn key_in_force(action: HotkeyAction, saved: &str, desktop: Option<&BTreeMap<String, String>>) -> String {
+    let label = key_label(saved);
+    // "Press Ctrl+Alt+R" and "ctrl + alt + r" are the same key
+    let plain = |s: &str| s.replace(' ', "").to_lowercase();
+    let same = |other: &str| plain(other).strip_suffix(&plain(&label)).is_some_and(|before| !before.ends_with('+'));
+    match desktop.and_then(|keys| keys.get(action.as_str())) {
+        Some(other) if !same(other) => other.clone(),
+        _ => label,
+    }
+}
+
+/// Why a key does not work that no other row has. On Linux the desktop does
+/// not say, and it may have been the user.
+pub fn failed_reason() -> String {
+    t(if cfg!(target_os = "linux") { "ui.settings.key_not_active" } else { "ui.settings.key_in_use" })
+}
+
 /// What the row says while it records a key: the keys that can be held
 pub fn recording_hint() -> String {
     if cfg!(target_os = "macos") {
         t("ui.settings.key_recording_hint_mac")
+    } else if cfg!(target_os = "linux") {
+        t("ui.settings.key_recording_hint_linux")
     } else {
         t("ui.settings.key_recording_hint")
     }
@@ -120,7 +118,7 @@ fn words(spec: &str) -> String {
             "ctrl" | "control" => "Ctrl".to_owned(),
             "alt" => "Alt".to_owned(),
             "shift" => "Shift".to_owned(),
-            "win" => "Win".to_owned(),
+            "win" => if cfg!(target_os = "linux") { "Super" } else { "Win" }.to_owned(),
             "pageup" => "Page Up".to_owned(),
             "pagedown" => "Page Down".to_owned(),
             "nummultiply" => "Num *".to_owned(),
@@ -157,13 +155,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_read_as_windows_writes_them() {
+    fn a_key_the_desktop_changed_shows_as_it_is_there() {
+        let held = |key: &str| BTreeMap::from([("resync".to_owned(), key.to_owned())]);
+        let shown = |keys: Option<&BTreeMap<String, String>>| key_in_force(HotkeyAction::Resync, "ctrl+f9", keys);
+        let own = key_label("ctrl+f9");
+        assert_eq!(shown(None), own);
+        assert_eq!(shown(Some(&BTreeMap::new())), own);
+        assert_eq!(shown(Some(&held(&format!("Press {own}")))), own);
+        for other in ["Meta+R", "Ctrl+F9+F10", "Alt+Ctrl+F9", "Ctrl+F99"] {
+            assert_eq!(shown(Some(&held(other))), other);
+        }
+    }
+
+    #[test]
+    fn keys_read_as_the_system_writes_them() {
         assert_eq!(words("ctrl+alt+r"), "Ctrl+Alt+R");
-        assert_eq!(words("alt+win+pagedown"), "Alt+Win+Page Down");
+        let win = if cfg!(target_os = "linux") { "Super" } else { "Win" };
+        assert_eq!(words("alt+win+pagedown"), format!("Alt+{win}+Page Down"));
         assert_eq!(words("ctrl+shift+f12"), "Ctrl+Shift+F12");
         assert_eq!(words("ctrl+space"), "Ctrl+Space");
-        assert_eq!(words("alt+win+1"), "Alt+Win+1");
-        assert_eq!(words("alt+win+num1"), "Alt+Win+Num 1");
+        assert_eq!(words("alt+win+1"), format!("Alt+{win}+1"));
+        assert_eq!(words("alt+win+num1"), format!("Alt+{win}+Num 1"));
         assert_eq!(words("ctrl+alt+num0"), "Ctrl+Alt+Num 0");
         assert_eq!(words("ctrl+numadd"), "Ctrl+Num +");
         assert_eq!(words("ctrl+numsubtract"), "Ctrl+Num -");
@@ -173,8 +185,6 @@ mod tests {
         assert_eq!(words("ctrl+alt+end"), "Ctrl+Alt+End");
     }
 
-    // On Linux no key is in force, so none is taken
-    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn the_first_action_with_a_key_keeps_it() {
         let keys = [("noise_cancellation", "win+alt+n"), ("noise_transparency", "Alt+Win+N"), ("resync", "ctrl+alt+r")]

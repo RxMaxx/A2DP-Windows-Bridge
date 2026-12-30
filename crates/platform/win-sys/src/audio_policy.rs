@@ -13,6 +13,8 @@
 //!   the Application capture app picker (IAudioSessionControl2).
 //! - [`output_sessions`], [`set_output_sessions`]: the sessions on the default
 //!   output device, with their volume and mute (the app volume mixer).
+//! - [`endpoint_stable_id`]: the ID of an endpoint that a driver update does
+//!   not change.
 //! - [`capture_sessions_active`]: whether an app records from the capture
 //!   side of a render endpoint (headset mode's Auto: a virtual cable's
 //!   "CABLE Output" for its "CABLE Input").
@@ -392,6 +394,22 @@ pub fn endpoint_hints(device_id: &str) -> windows::core::Result<EndpointHints> {
     }
     tracing::trace!("audio_policy: hints of {device_id}: {hints:?}");
     Ok(hints)
+}
+
+/// PKEY_AudioEndpoint_StableId, which the windows crate does not have yet:
+/// one more property of PKEY_AudioEndpoint_FormFactor's set
+const PKEY_AUDIO_ENDPOINT_STABLE_ID: PROPERTYKEY = PROPERTYKEY { fmtid: PKEY_AudioEndpoint_FormFactor.fmtid, pid: 12 };
+
+/// The stable ID of the endpoint `device_id` (render or capture): Windows gives an
+/// endpoint a new ID at every driver update, but keeps this one. None before
+/// Windows 11 24H2, and for an endpoint without one. Windows makes it when
+/// asked: the registry copy of the properties does not have it. COM must be
+/// initialised on the calling thread.
+pub fn endpoint_stable_id(device_id: &str) -> windows::core::Result<Option<String>> {
+    let device = render_device(&enumerator()?, Some(device_id))?;
+    // SAFETY: plain call on a live device.
+    let store = unsafe { device.OpenPropertyStore(STGM_READ)? };
+    Ok(string_property(&store, &PKEY_AUDIO_ENDPOINT_STABLE_ID))
 }
 
 // ---------------------------------------------------------------------------
@@ -843,6 +861,16 @@ mod tests {
         // Every endpoint has a container ID (real or the null one)
         let hints = endpoint_hints(v.device_id()).unwrap();
         assert!(hints.container_id.is_some(), "{hints:?}");
+        // Windows 11 24H2 and later; it opens the same endpoint
+        if let Some(stable) = endpoint_stable_id(v.device_id()).unwrap() {
+            assert_eq!(EndpointVolume::open(Some(&stable)).unwrap().device_id(), v.device_id());
+        }
+    }
+
+    #[test]
+    fn the_stable_id_is_the_documented_property() {
+        assert_eq!(PKEY_AUDIO_ENDPOINT_STABLE_ID.fmtid, GUID::from_u128(0x1da5d803_d492_4edd_8c23_e0c0ffee7f0e));
+        assert_eq!(PKEY_AUDIO_ENDPOINT_STABLE_ID.pid, 12);
     }
 
     #[test]

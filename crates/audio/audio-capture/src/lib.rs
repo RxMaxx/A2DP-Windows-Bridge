@@ -16,9 +16,8 @@
 //!
 //! What captures from a device or an app is one module per system with the
 //! same functions: `loopback`, `apps` and `thread_priority`. Windows has all
-//! three in `src/windows/`. macOS has its own `loopback` (Core Audio: devices,
-//! no single apps) and `thread_priority` in `src/macos/`, and Linux all three
-//! in `src/linux/` (PipeWire). Everything else is in
+//! three in `src/windows/`. macOS has all three in `src/macos/` (Core Audio), and
+//! Linux in `src/linux/` (PipeWire). Everything else is in
 //! `src/portable/`, which opens nothing ([`CaptureError::Unsupported`]). The
 //! generated and received sources work on every system.
 
@@ -27,11 +26,16 @@
 // it. A system that gets one leaves this.
 #![cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
 
+// macOS: what an app is
+#[cfg(any(target_os = "macos", test))]
+#[path = "macos/app.rs"]
+mod app;
 #[cfg_attr(windows, path = "windows/apps.rs")]
+#[cfg_attr(target_os = "macos", path = "macos/apps.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/apps.rs")]
-#[cfg_attr(not(any(windows, target_os = "linux")), path = "portable/apps.rs")]
+#[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), path = "portable/apps.rs")]
 mod apps;
-// Unused where no single app can be captured
+// macOS chooses among the processes of an app in a way of its own
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod audio_app;
 // Only Windows has the driver; the tests read an in-memory cable
@@ -97,8 +101,11 @@ pub use remote::{
     AgentChannel, CAPTURE_RING_BYTES, CaptureAgent, CaptureWireError, CaptureWorker, Link, capture_agent_in_use,
     generate_in_agent, use_capture_agent, valid_channel,
 };
+#[cfg(windows)]
+pub use system_cable::CableMicrophone;
 pub use test_signal as signal;
 pub use tone::RIGHT_HZ as TEST_TONE_RIGHT_HZ;
+pub use tone::set_explore as set_test_tone_explore;
 pub use tone::{AMPLITUDE as TEST_TONE_AMPLITUDE, LEFT_HZ as TEST_TONE_LEFT_HZ};
 pub use tone::{QUAD_HZ as TEST_TONE_QUAD_HZ, set_quad as set_test_tone_quad};
 
@@ -124,7 +131,8 @@ pub enum Source {
     /// Process loopback of this process and its child processes
     /// ([`app_capture_supported`]). Float stereo at the requested
     /// rate (48 kHz by default), converted by Windows. On Linux: every
-    /// PipeWire stream of the program the process runs.
+    /// PipeWire stream of the program the process runs. On macOS: every
+    /// process of the app it belongs to that uses audio.
     Application { process_id: u32 },
     /// This capture endpoint (a microphone, line in or a cable's recording
     /// side), recorded as it is: Windows' recording level is in the audio
@@ -398,11 +406,12 @@ impl Capture {
                     Some(s) => tracing::info!("audio source: test signal {s} at {rate} Hz"),
                     None => tracing::info!("audio source: test tone at {rate} Hz"),
                 }
+                let asked = std::time::Instant::now();
                 let thread = thread::Builder::new()
                     .name("test-tone".into())
                     .spawn(move || {
                         let _guard = PanicGuard(thread_shared.clone());
-                        tone::run(rate, signal, sink, thread_shared)
+                        tone::run(rate, signal, sink, thread_shared, asked)
                     })
                     .map_err(|e| CaptureError::Thread(e.to_string()))?;
                 (thread, shared)
@@ -451,6 +460,18 @@ pub fn own_cable_lines() -> Vec<String> {
         .unwrap_or_else(|code| vec![format!("The cables could not be listed: error {code}")]);
     #[cfg(not(windows))]
     Vec::new()
+}
+
+/// The number of BlueCaster's own cable whose speaker the output device `id`
+/// is; None for every other device
+pub fn own_cable_of_output(id: &str) -> Option<u32> {
+    #[cfg(windows)]
+    return system_cable::cable_of_output(id);
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        None
+    }
 }
 
 /// Makes a source run as fast as its audio is played, where it can: only
@@ -767,7 +788,7 @@ mod tests {
         assert_eq!(c.frames as u64, running.frames());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn missing_process_is_reported() {
         let source = Source::Application { process_id: u32::MAX };
@@ -775,7 +796,7 @@ mod tests {
         assert!(matches!(err, CaptureError::ProcessNotFound(u32::MAX)), "{err}");
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     #[test]
     fn app_capture_is_not_supported_yet() {
         let err = Capture::open(&Source::Application { process_id: 1 }, &CaptureOptions::default()).unwrap_err();

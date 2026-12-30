@@ -228,15 +228,14 @@ fn the_update_notice_opens_the_updates_tab_of_a_new_settings(cx: &mut TestAppCon
     assert_eq!(tab(&view, cx), Tab::Updates);
 }
 
-/// Where no release has a file for the system, a check would find nothing:
-/// no Updates tab, not even when something asks for it
+/// Without a check for updates there is no Updates tab, not even when
+/// something asks for it
 #[gpui_kit::test]
-fn a_system_without_releases_shows_no_updates(cx: &mut TestAppContext) {
+fn a_system_without_an_update_check_shows_no_updates(cx: &mut TestAppContext) {
     let (mut h, w, view) = open(cx, json!({}));
     let rows = ["check-update", "check-updates", "include-prereleases"];
-    for (offers, there) in
-        [(Offers::WINDOWS, true), (Offers::PORTABLE, false), (Offers { updates: true, ..Offers::PORTABLE }, true)]
-    {
+    const NO_CHECK: Offers = Offers { update_check: false, ..Offers::PORTABLE };
+    for (offers, there) in [(Offers::WINDOWS, true), (Offers::PORTABLE, true), (NO_CHECK, false)] {
         cx.update(|cx| host::set_offers(offers, cx));
         select(&mut h, cx, &view, Tab::General);
         assert_eq!(Tab::Updates.offered(&offers), there);
@@ -247,8 +246,38 @@ fn a_system_without_releases_shows_no_updates(cx: &mut TestAppContext) {
             assert_eq!(shows(&mut h, cx, w, id), there, "{id}");
         }
     }
-    const { assert!(Offers::WINDOWS.updates && !Offers::PORTABLE.updates) };
     assert!(h.calls("app.check_update").is_empty());
+}
+
+/// Where the app does not install an update, the release's page is the way:
+/// to download it or, without a file for the system, to build it
+#[gpui_kit::test]
+fn an_update_the_app_does_not_install_leads_to_its_page(cx: &mut TestAppContext) {
+    let mut s = snapshot();
+    s["update"]["available"] = json!({
+        "version": "9.0.0", "url": "https://example.com", "prerelease": false, "manifest_url": ""
+    });
+    for (offers, has_build, button, from_source) in [
+        (Offers::WINDOWS, true, "ui.settings.open_download", false),
+        // A core from before `has_build`
+        (Offers::WINDOWS, false, "ui.settings.open_download", false),
+        (Offers::PORTABLE, true, "ui.settings.open_download", false),
+        (Offers::PORTABLE, false, "ui.update.open_releases", true),
+    ] {
+        s["update"]["available"]["has_build"] = has_build.into();
+        let mut h = Harness::start(cx, s.clone());
+        cx.update(|cx| host::set_offers(offers, cx));
+        // An installed copy on Windows
+        cx.update(|cx| host::state(cx).update(cx, |s, _| s.update = UpdatePhase::Idle));
+        let (w, view) = h.open_sized(cx, (1000., 1400.), |window, cx| cx.new(|cx| Settings::new(window, cx)));
+        select(&mut h, cx, &view, Tab::Updates);
+        assert_eq!(shows(&mut h, cx, w, "install-update"), offers.update_install);
+        let label = h.on(cx, w, |window, _| window.find("open-download").label().map(|l| l.to_string()));
+        assert_eq!(label, Some(t(button)));
+        let u = serde_json::from_value(s["update"]["available"].clone()).unwrap();
+        let text = cx.read(|cx| update_text(&u, &UpdatePhase::Idle, cx));
+        assert_eq!(text, if from_source { t("ui.update.from_source") } else { String::new() });
+    }
 }
 
 /// Without a tray, start with the system, notifications and shortcut keys:
@@ -295,6 +324,28 @@ fn notifications_need_no_tray(cx: &mut TestAppContext) {
     }
     const { assert!(Offers::WINDOWS.notifications) };
     assert_eq!(Offers::PORTABLE.notifications, cfg!(target_os = "linux"));
+}
+
+/// Linux: the shortcut keys come and go with the desktop's, which the core
+/// tells of. A key that the desktop put elsewhere shows as it is there.
+#[gpui_kit::test]
+fn the_shortcut_keys_follow_the_desktops(cx: &mut TestAppContext) {
+    const LINUX: Offers = Offers { desktop_tray: true, desktop_keys: true, ..Offers::PORTABLE };
+    let (mut h, w, view) = open(cx, json!({ "resync": "ctrl+f9" }));
+    cx.update(|cx| host::set_offers(LINUX, cx));
+    for keys in [json!(null), json!({}), json!({ "resync": "Meta+R" })] {
+        let there = !keys.is_null();
+        h.edit(cx, |s| {
+            s["tray"] = true.into();
+            s["desktop_keys"] = keys;
+        });
+        assert_eq!(cx.read(|cx| host::offers(cx).shortcut_keys), there);
+        select(&mut h, cx, &view, Tab::Shortcuts);
+        assert_eq!(shows(&mut h, cx, w, "key-resync"), there);
+        // It opens the tray window of Windows
+        assert!(!shows(&mut h, cx, w, "key-open_flyout"));
+    }
+    assert_eq!(Offers::PORTABLE.desktop_keys, cfg!(target_os = "linux"));
 }
 
 /// Linux: the settings about the tray come and go with the desktop's tray,

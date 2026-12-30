@@ -10,6 +10,10 @@
 #                      it makes a universal app
 #   --out <dir>        where the .dmg goes (default target/dist)
 #   --identity <name>  signing identity (default "-", an ad-hoc signature)
+#   --notary-profile <name>
+#                      sends the .dmg to Apple's notary service with the login
+#                      that notarytool saved under this name, and waits for the
+#                      result. Needs a Developer ID as --identity. Not run yet.
 #
 # Needs Xcode's command line tools and cargo-about.
 set -eu
@@ -18,6 +22,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 out=$repo/target/dist
 identity=-
+notary_profile=
 bin1=
 bin2=
 
@@ -40,11 +45,14 @@ while [ $# -gt 0 ]; do
             ;;
         --out) out=$2 ;;
         --identity) identity=$2 ;;
+        --notary-profile) notary_profile=$2 ;;
         *) die "unknown option: $1" ;;
     esac
     shift 2
 done
 bin1=${bin1:-$repo/target/release}
+# Said before the build, not after it
+[ -z "$notary_profile" ] || [ "$identity" != - ] || die "--notary-profile needs --identity: Apple takes no ad-hoc signature"
 [ "$(uname -s)" = Darwin ] || die "this script needs macOS"
 
 # --- Versions ---
@@ -252,4 +260,15 @@ until hdiutil create -volname BlueCaster -srcfolder "$root" -fs HFS+ -format UDZ
     try=$((try + 1))
     sleep 5
 done
+
+# --- Notarization ---
+if [ -n "$notary_profile" ]; then
+    codesign --force --sign "$identity" --timestamp "$dmg"
+    # A refusal need not be an error here. Then there is no ticket, and
+    # stapler fails.
+    xcrun notarytool submit "$dmg" --keychain-profile "$notary_profile" --wait
+    xcrun stapler staple "$dmg" ||
+        die "no notarization for $dmg: xcrun notarytool log <submission ID> --keychain-profile $notary_profile"
+    xcrun stapler validate "$dmg"
+fi
 du -sh "$app" "$dmg"

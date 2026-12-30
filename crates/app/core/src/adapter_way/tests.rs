@@ -144,6 +144,7 @@ fn the_two_lists_become_one() {
             controller("hci2", Some(HIDDEN), false),
         ],
         may_open: Some(false),
+        ..Default::default()
     });
     let joined = join_with(adapters.clone(), &os, WaySetting::Auto, Helper::Ready, &|_| true);
     let ways: Vec<_> = joined.iter().map(|a| (a.device.instance_id.as_str(), a.way.clone().unwrap())).collect();
@@ -174,7 +175,12 @@ fn a_chip_without_a_loader_takes_the_systems_way() {
     let a = adapter(MARVELL, 0x0E8D, 0x0001);
     assert!(a.display_name.ends_with(" [unsupported]"), "{}", a.display_name);
     let os = FakeOs::default();
-    let plugged = |controllers| FakeAdapters { usb: vec![a.device.clone()], controllers, may_open: Some(true) };
+    let plugged = |controllers| FakeAdapters {
+        usb: vec![a.device.clone()],
+        controllers,
+        may_open: Some(true),
+        ..Default::default()
+    };
     os.set_adapters(plugged(vec![controller("hci0", Some(MARVELL), false)]));
     let joined = join_with(vec![a.clone()], &os, WaySetting::Auto, Helper::Ready, &|_| true);
     assert_eq!(joined[0].way, Some(Way::System("hci0".into())));
@@ -253,6 +259,7 @@ fn a_shared_adapter_goes_through_the_systems_driver_first() {
             usb: present.iter().map(|a| a.device.clone()).collect(),
             controllers: if controllers { both } else { vec![] },
             may_open: Some(true),
+            ..Default::default()
         });
         os
     };

@@ -22,7 +22,7 @@ Steps:
   - `cargo build [--release] -p bluecaster-core-exe -p bluecaster-driver -p bluecaster-ui`
     (bluecaster-ui is the window, app/src/ui).
   - -Test: cargo fmt --check, clippy -D warnings, cargo test --workspace,
-    python tools/check_lang.py.
+    python tools/check_lang.py, check_lproj.py and check_docs.py.
   - -Decoder (also -Emu): configures and builds tools/a2dp_decode (Release)
     in build/a2dp_decode with cmake from PATH, or else the CMake bundled with
     Visual Studio (found with vswhere).
@@ -85,7 +85,7 @@ if ($emptySubmodules) {
     $missing += "submodules missing ($($emptySubmodules -join ', ')): run ""git submodule update --init --recursive"""
 }
 if ($Test -and -not (Get-Command python -ErrorAction Ignore)) {
-    $missing += 'Python is not on PATH (needed by -Test for tools/check_lang.py): install Python 3.11 or later'
+    $missing += 'Python is not on PATH (needed by -Test for tools/check_*.py): install Python 3.11 or later'
 }
 if ($missing) {
     $missing | ForEach-Object { Write-Host "error: $_" -ForegroundColor Red }
@@ -141,6 +141,10 @@ if ($Test) {
     Invoke-Checked 'cargo test' { cargo test --workspace --manifest-path $manifest }
     Write-Step 'Language files: tools/check_lang.py'
     Invoke-Checked 'check_lang.py' { python (Join-Path $repo 'tools/check_lang.py') }
+    Write-Step 'macOS permission texts: tools/check_lproj.py'
+    Invoke-Checked 'check_lproj.py' { python (Join-Path $repo 'tools/check_lproj.py') }
+    Write-Step 'Documentation: tools/check_docs.py'
+    Invoke-Checked 'check_docs.py' { python (Join-Path $repo 'tools/check_docs.py') }
 }
 
 # --- Emulator end-to-end test ---

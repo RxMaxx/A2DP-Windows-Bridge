@@ -270,7 +270,7 @@ Windows 通过此适配器配对过的耳机可以保留这些配对。
 
 ### 在多个适配器之间选择 {#choosing-between-several-adapters}
 
-BlueCaster 会使用找到的第一个使用 WinUSB 的适配器。要使用另一个适配器，请在**适配器**页面上该适配器的卡片中单击**使用此适配器**。
+如果你在**设置向导**中从多个适配器里选择了一个，BlueCaster 就会使用该适配器；否则会使用找到的第一个 WinUSB 适配器。要使用另一个适配器，请在**适配器**页面上该适配器的卡片中单击**使用此适配器**。
 
 ### Broadcom 详情 {#broadcom-details}
 
@@ -452,13 +452,15 @@ BlueCaster 需要 [PipeWire](https://pipewire.org) 和 WirePlumber 会话管理�
 
 ### 使用耳机的麦克风 {#linux-microphone}
 
-要使用耳机的麦克风，BlueCaster 需要[直接使用适配器](#linux-direct)。请加上 `--headset-mic`：
+要使用耳机的麦克风，BlueCaster 需要[直接使用适配器](#linux-direct)。
+
+耳机连接期间，系统中会有一个名为 **BlueCaster Microphone** 的输入设备。请在应用或系统的声音设置中选择该设备作为麦克风。应用开始录音时，耳机的麦克风会自动开启，录音结束后自动关闭。不需要虚拟线缆。
+
+在 BlueCaster 的窗口中，新耳机默认就使用此设置。在命令行中，请加上 `--headset-mic auto`：
 
 ```bash
-target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic
+target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic auto
 ```
-
-麦克风开启期间，系统中会有一个名为 **BlueCaster Microphone** 的输入设备。请在应用或系统的声音设置中选择该设备作为麦克风。不需要虚拟线缆。
 
 | 选项 | 麦克风声音的去向 |
 |:-------|:------|
@@ -466,7 +468,7 @@ target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic
 | `--mic-output <name>` | 使用该名称的输出设备 |
 | `--mic-output <file>.wav` | WAV 文件 |
 
-- `--headset-mic auto` 目前在 Linux 上还不可用。该选项仅在有应用录音时开启麦克风。
+- 如果希望麦克风在耳机连接期间始终开启，请使用不带 `auto` 的 `--headset-mic`。
 - BlueCaster 在 Linux 上的麦克风功能尚未用真实的耳机测试过。
 
 ### 解锁密钥环 {#linux-keyring}
@@ -534,5 +536,5 @@ macOS 可能会请求以下权限：
 
 - **菜单栏**：BlueCaster 在菜单栏中显示图标，而不是托盘图标。菜单中显示连接状态和电池电量。你还可以从菜单连接或断开设备、切换噪声控制模式，以及打开或退出 BlueCaster。
 - **关闭窗口**：声音会继续播放，BlueCaster 也会留在程序坞中。要停止 BlueCaster，请选择**退出 BlueCaster** 或按 Cmd+Q。
-- **更新**：在 macOS 上，BlueCaster 不会检查更新。要更新，请用新版本替换应用。
-- **尚不支持**：发送单个应用的声音，以及耳机的播放/暂停键和切歌键。
+- **更新**：BlueCaster 会提示有新版本，但无法在应用内安装。请从发布页面下载新版本。如果没有 macOS 版本，请[自行构建](building#macos)。最后，用新版本替换原有应用。
+- **耳机按键**：如需用耳机的播放/暂停键和切歌键控制播放，请在开发者模式下打开 **开发者 > 功能 > 用音频设备的按钮控制播放**。此功能尚未在 Mac 上测试过。

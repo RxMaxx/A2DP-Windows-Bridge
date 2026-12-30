@@ -6,12 +6,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use bt_api::store::LinkKeyStore;
 use bt_api::{LeAddr, addr_str};
 use bt_stack::BdAddr;
 use bt_store::link_keys::{self, FileLinkKeyStore};
-use bt_store::saver::Saver;
+use bt_store::saver::{Forgetting, SAVE_LIMIT, Saver};
 
 use crate::bonds::Bonds;
 use crate::state::{Addr, lock};
@@ -65,11 +66,11 @@ impl Keys {
         }
     }
 
-    /// The changes so far are on the disk after this. Not for a thread that
-    /// paces audio.
+    /// The changes so far are on the disk after this, unless that takes too
+    /// long ([`SAVE_LIMIT`]). Not for a thread that paces audio.
     pub fn wait_saved(&self) {
         if let Some(saver) = &self.saver {
-            saver.wait();
+            saver.wait_until(Instant::now() + SAVE_LIMIT);
         }
     }
 
@@ -82,12 +83,22 @@ impl Keys {
     /// Drops the key from this adapter's file and every other one's, and
     /// waits for the disk
     pub fn forget(&self, addr: Addr, local: Option<Addr>) {
-        self.with(|k| k.delete(&addr));
-        self.wait_saved();
-        if let Some(file) = self.file.as_deref() {
-            let held = local.map(|l| link_keys::adapter_file(file, &l));
-            link_keys::forget_except(file, Some(held.as_deref().unwrap_or(file)), &addr);
+        let file = self.file.as_deref();
+        let own = file.zip(local).map(|(f, l)| link_keys::adapter_file(f, &l));
+        let held = own.as_deref().or(file);
+        let forgetting = Forgetting::begin();
+        // At once: a key stored from now on stays
+        self.with(|k| {
+            k.delete(&addr);
+            if let Some(file) = file {
+                link_keys::forget_shared(file, held, &addr, self.saver.as_ref());
+            }
+        });
+        if let Some(file) = file {
+            link_keys::forget_in_others(file, held, &addr, self.saver.as_ref());
         }
+        drop(forgetting);
+        self.wait_saved();
     }
 }
 

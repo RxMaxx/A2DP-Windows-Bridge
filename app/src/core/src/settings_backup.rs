@@ -200,9 +200,12 @@ pub fn create(config: &Path, dest: &Path, pairings: bool) -> Result<BackupInfo, 
             && !data.is_empty()
             && !crate::system::dpapi::is_encrypted(&data)
         {
-            // An older plain-text file: reading it encrypts it on disk
-            let _ = crate::system::dpapi::read_secret(&p);
-            data = std::fs::read(&p).unwrap_or_default();
+            // An older plain-text file: reading it encrypts it on disk. A
+            // running stack may write a newer one, which must stay.
+            data = bt_store::saver::alone(&p, || {
+                let _ = crate::system::dpapi::read_secret(&p);
+                std::fs::read(&p).unwrap_or_default()
+            });
             if !crate::system::dpapi::is_encrypted(&data) {
                 left_out += 1;
                 continue;
@@ -352,6 +355,9 @@ fn remove(p: &Path, failures: &mut u32) {
 /// Applies `change` to the folder `config` (the core has stopped) ->
 /// files written and files that failed
 pub fn apply(config: &Path, change: &Change) -> (u32, u32) {
+    // A stack that stopped waits only so long for a busy disk. What it could
+    // not save by then must not be written over the files made here.
+    bt_store::saver::settle();
     let mut failures = 0;
     let mut written = 0;
     for name in TOP_FILES {

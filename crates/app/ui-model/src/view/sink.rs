@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use ipc::{ActiveAdapter, AdapterInfo};
 
-use super::adapter::adapter_title_in;
+use super::adapter::{adapter_choice_label, adapter_title_in};
 use crate::i18n::t;
 
 /// The adapter headphones use among those on WinUSB: the one chosen on the
@@ -53,10 +53,7 @@ pub fn sink_adapter_choices(
         return None;
     }
     let mut options = vec![(String::new(), t("ui.dev.sink_adapter_same"))];
-    options.extend(others.iter().map(|a| {
-        let at = a.address.clone().unwrap_or_else(|| format!("{:04X}:{:04X}", a.vid, a.pid));
-        (a.instance_id.clone(), format!("{} · {at}", adapter_title_in(a, labels)))
-    }));
+    options.extend(others.iter().map(|a| (a.instance_id.clone(), adapter_choice_label(a, labels))));
     Some(options)
 }
 

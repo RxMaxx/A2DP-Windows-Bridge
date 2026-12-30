@@ -34,6 +34,12 @@ pub fn own_cable(s: &Settings) -> bool {
     feature(s, |f| f.own_cable)
 }
 
+/// The headphones' buttons act as media keys where that is a feature of
+/// developer mode (macOS), as the core has it
+pub fn media_keys(s: &Settings) -> bool {
+    feature(s, |f| f.media_keys)
+}
+
 /// Developer > Tools > LE Audio sink: the PC as a Bluetooth LE Audio
 /// speaker (BAP unicast sink, LC3 over CIS)
 pub fn le_audio_sink(s: &Settings) -> bool {
@@ -113,6 +119,13 @@ pub fn feature_groups() -> Vec<FeatureGroup> {
                     Some("ui.dev.feature_own_cable_hint"),
                     |s| s.dev_features.own_cable,
                     |s, v| s.dev_features.own_cable = v,
+                ),
+                switch(
+                    "dev-feature-media-keys",
+                    "settings.media_keys",
+                    Some("ui.dev.feature_media_keys_hint"),
+                    |s| s.dev_features.media_keys,
+                    |s, v| s.dev_features.media_keys = v,
                 ),
             ],
         },
@@ -244,6 +257,13 @@ pub fn tool_switches() -> Vec<FeatureSwitch> {
             Some("ui.dev.feature_rate_test_hint"),
             |s| s.dev_features.rate_test,
             |s, v| s.dev_features.rate_test = v,
+        ),
+        switch(
+            "dev-feature-codec-test",
+            "ui.dev.codec_test",
+            Some("ui.dev.feature_codec_test_hint"),
+            |s| s.dev_features.codec_test,
+            |s, v| s.dev_features.codec_test = v,
         ),
     ]
     .into_iter()
@@ -407,6 +427,8 @@ pub enum Tool {
     Gaia,
     /// The stream steps through bit rates, the drops of each counted
     RateTest,
+    /// Codec tester: which codecs and settings really work per headphone
+    CodecTest,
 }
 
 /// The tools the Tools screen offers, in their order: those turned on in
@@ -428,6 +450,7 @@ pub fn tools(s: &Settings) -> Vec<Tool> {
         (Tool::PcLink, f.pc_link),
         (Tool::Gaia, f.gaia),
         (Tool::RateTest, f.rate_test),
+        (Tool::CodecTest, f.codec_test),
     ]
     .into_iter()
     .filter_map(|(t, on)| on.then_some(t))
@@ -828,7 +851,8 @@ mod tests {
                 Tool::MoreHeadphones,
                 Tool::PcLink,
                 Tool::Gaia,
-                Tool::RateTest
+                Tool::RateTest,
+                Tool::CodecTest
             ]
         );
         s.dev_features.developer_codecs = false;
@@ -841,10 +865,10 @@ mod tests {
         s.dev_features.gaia = false;
         s.dev_features.rate_test = false;
         assert!(!developer_codecs(&s));
-        assert_eq!(tools(&s), [Tool::Hid, Tool::Tws, Tool::Receiver, Tool::Chip]);
+        assert_eq!(tools(&s), [Tool::Hid, Tool::Tws, Tool::Receiver, Tool::Chip, Tool::CodecTest]);
         // The PC audio link's tab comes with its switch alone
         s.dev_features.pc_link = true;
-        assert_eq!(tools(&s), [Tool::Hid, Tool::Tws, Tool::Receiver, Tool::Chip, Tool::PcLink]);
+        assert_eq!(tools(&s), [Tool::Hid, Tool::Tws, Tool::Receiver, Tool::Chip, Tool::PcLink, Tool::CodecTest]);
         s.dev_features.pc_link = false;
         s.dev_features = DevFeatures::ALL_ON;
         s.developer_mode = false;

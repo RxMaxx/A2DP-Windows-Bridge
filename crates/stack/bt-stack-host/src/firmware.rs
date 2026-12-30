@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use bt_api::{FirmwareFailure, InitFailure};
 use bt_chips::bringup::{ChipLoader, LoadError, LoaderHook};
+use bt_chips::chips::company_name;
 use bt_chips::{
     atheros, broadcom, driver_facts, driver_files, firmware_pick, intel, mediatek, mtk_command, mtk_debug_steps,
     qualcomm, realtek_btnic, realtek_common,
@@ -46,6 +47,19 @@ pub struct Firmware {
     pub adapter: Option<(u16, u16)>,
     /// Told of each step
     pub progress: Option<LoaderHook>,
+}
+
+/// The warning for an adapter of a vendor whose chips need a firmware
+/// download (MediaTek, Qualcomm, Atheros) and that got none from here: a chip
+/// no loader covers
+pub(crate) fn missing_loader_warning(company: u16) -> Option<String> {
+    if !matches!(company, 0x0046 | 0x001D | 0x0045) {
+        return None;
+    }
+    let name = company_name(company).unwrap_or("unknown");
+    Some(format!(
+        "no firmware loader ran for this {name} controller; it runs the firmware it has (ROM only, unless the system loaded one)"
+    ))
 }
 
 static FAILURE: Mutex<Option<FirmwareFailure>> = Mutex::new(None);
@@ -123,6 +137,16 @@ pub fn failed(f: &LoadFailure, adapter: Option<(u16, u16)>) -> InitFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn makers_whose_chips_need_a_loader_are_warned_about() {
+        let warning = missing_loader_warning(0x0046).unwrap();
+        assert!(warning.contains("no firmware loader ran for this MediaTek controller"), "{warning}");
+        assert!(missing_loader_warning(0x001D).is_some());
+        assert!(missing_loader_warning(0x0045).is_some());
+        assert_eq!(missing_loader_warning(0x005D), None);
+        assert_eq!(missing_loader_warning(0x000A), None);
+    }
 
     #[test]
     fn what_a_realtek_loader_failure_is_told_as() {

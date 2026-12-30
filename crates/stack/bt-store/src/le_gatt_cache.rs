@@ -378,8 +378,18 @@ mod tests {
         assert_eq!(dbs, vec![changed]);
     }
 
+    /// One test of the file at a time, also when they run in one process.
+    /// The program has one such file. Here each test has its own, and one
+    /// that holds [`DISK_LOCK`] keeps another one waiting with the
+    /// [`CHANGE_LOCK`], which the first one's change needs.
+    fn turn() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        lock(&TURN)
+    }
+
     #[test]
     fn stores_replaces_lists_and_removes() {
+        let _turn = turn();
         let dir = std::env::temp_dir().join(format!("bc-gatt-cache-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(FILE_NAME);
@@ -402,6 +412,7 @@ mod tests {
     /// it told their hash
     #[test]
     fn a_change_right_after_a_write_waits_for_no_disk() {
+        let _turn = turn();
         let dir = std::env::temp_dir().join(format!("bc-gatt-cache-twice-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -409,7 +420,7 @@ mod tests {
         let saver = Arc::new(Saver::start().unwrap());
         prepare(&file);
         assert!(store(&file, CachedDb { hash: None, ..sample() }, Some(&saver)));
-        saver.wait();
+        crate::saver::settle();
         let (done, is_done) = std::sync::mpsc::channel();
         // Nobody reads or writes the file meanwhile
         let disk = lock(&DISK_LOCK);
@@ -419,13 +430,45 @@ mod tests {
             drop(disk);
             assert_eq!(stored, Ok(true));
         });
-        saver.wait();
+        crate::saver::settle();
         assert_eq!(load(&file, &sample().address), Some(sample()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The program forgets a device while the stack keeps another one's
+    /// services: the one waits for a busy disk, the other does not wait for it
+    #[test]
+    fn a_change_does_not_wait_for_a_caller_that_waits_for_the_disk() {
+        let _turn = turn();
+        let dir = std::env::temp_dir().join(format!("bc-gatt-cache-callers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(FILE_NAME);
+        let saver = Arc::new(Saver::start().unwrap());
+        assert!(store(&file, sample(), Some(&saver)));
+        crate::saver::settle();
+        prepare(&file);
+        let other = CachedDb { address: "00:A2:D0:00:00:13".into(), ..sample() };
+        let (done, is_done) = std::sync::mpsc::channel();
+        let disk = lock(&DISK_LOCK);
+        std::thread::scope(|s| {
+            let removes = s.spawn(|| remove(&file, &sample().address, None));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            s.spawn(|| done.send(store(&file, other.clone(), Some(&saver))));
+            let stored = is_done.recv_timeout(std::time::Duration::from_secs(1));
+            let waits = !removes.is_finished();
+            drop(disk);
+            assert_eq!((stored, waits), (Ok(true), true));
+            assert!(removes.join().unwrap());
+        });
+        crate::saver::settle();
+        assert_eq!((load(&file, &sample().address), load(&file, &other.address)), (None, Some(other)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_change_waits_for_no_disk_and_is_read_at_once() {
+        let _turn = turn();
         let dir = std::env::temp_dir().join(format!("bc-gatt-cache-saver-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -446,5 +489,26 @@ mod tests {
         drop(saver);
         assert_eq!(parse(&std::fs::read_to_string(&file).unwrap()), Some(vec![other]));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    mod fuzz {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+            /// Any lines; what is taken is written so that it is read the same
+            #[test]
+            fn any_services(text in prop_oneof![
+                3 => "(D ([0-9A-F]{2}:){5}[0-9A-F]{2} [01] (-|[0-9a-f]{32})\n(S [0-9a-f]{4} [0-9a-f]{32} [0-9a-f]{1,4} [0-9a-f]{4} [ps] 0\n(C [0-9a-f]{4} [0-9a-f]{32} [0-9a-f]{4} 1 2 [0-9a-f]{1,5}\n){0,3}){0,3}){0,3}",
+                1 => "([DSC] ){0,2}[ -~é\n]{0,120}",
+            ]) {
+                if let Some(dbs) = parse(&text) {
+                    prop_assert_eq!(parse(&format(&dbs)), Some(dbs));
+                }
+            }
+        }
     }
 }

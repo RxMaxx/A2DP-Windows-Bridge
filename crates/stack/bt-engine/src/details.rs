@@ -248,7 +248,7 @@ impl Details {
         }
     }
 
-    fn read_clock(&mut self, handle: u16) {
+    pub fn read_clock(&mut self, handle: u16) {
         // 1: the piconet's, not the controller's own
         self.send(opcode::READ_CLOCK, handle, &[1]);
     }

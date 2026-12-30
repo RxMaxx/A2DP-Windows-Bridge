@@ -55,6 +55,8 @@ nav_order: 2.3
 
 이 탭에는 **크로스피드**([크로스피드](#crossfeed) 참조)와 **트레이 아이콘에 배터리 잔량 표시**([트레이와 플라이아웃](usage#tray) 참조)도 있습니다.
 
+Mac에서는 이 탭에 **오디오 장치 버튼으로 재생 제어**도 있습니다. 이 옵션을 켜면 macOS가 손쉬운 사용 권한을 요청합니다. 권한은 **시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용**에서 바꿀 수 있습니다. 헤드폰 버튼은 키보드의 미디어 키처럼 작동하므로, 재생 중인 앱이 없으면 macOS가 음악 앱을 열 수 있습니다. 정지 버튼은 작동하지 않습니다. 이 기능은 아직 Mac에서 테스트하지 않았습니다.
+
 ### 코덱 설정 {#developer-codec-settings}
 
 **스트림** 탭의 **코덱 설정**에는 다음이 있습니다.
@@ -435,8 +437,8 @@ bluecaster_decode "%APPDATA%\BlueCaster\hci_20260925_120000.pklg" -o C:\temp\che
 | 코덱 | 검사 내용 | 출력 |
 |:-----|:----------|:-----|
 | SBC, SBC XQ, FastStream, AAC, aptX, aptX HD, aptX LL, Opus, Opus 05, SSC | 참조 디코더로 전체 디코딩, 프레임 파라미터와 구성 비교, 미디어 페이로드 헤더의 프레임 수 | 들어 볼 수 있는 `<prefix>.<n>.<codec>.wav` |
-| LDAC | 프레임 헤더만(동기 워드, 샘플링 속도, 채널 모드, 프레임 길이), 프레임 수, 비트레이트. 오픈 소스 LDAC 디코더는 존재하지 않음 | 보고서만 |
-| LHDC V5 | 프레임 헤더만(미디어 페이로드 헤더의 프레임 수, 시퀀스 번호), 비트레이트. 오픈 소스 디코더는 존재하지 않음 | 보고서만 |
+| LDAC | 프레임 헤더만(동기 워드, 샘플링 속도, 채널 모드, 프레임 길이), 프레임 수, 비트레이트. `bluecaster_decode`에는 LDAC 디코더가 없음 | 보고서만 |
+| LHDC V5 | 프레임 헤더만(미디어 페이로드 헤더의 프레임 수, 시퀀스 번호), 비트레이트. `bluecaster_decode`에는 LHDC V5 디코더가 없음 | 보고서만 |
 | aptX Adaptive | 자체 RTP 헤더(샘플 수 타임스탬프, 지연 모드)와 코덱 패킷 헤더만. 오픈 소스 디코더는 존재하지 않음 | 보고서만 |
 
 - `bluecaster_decode --le-audio`는 LE Audio 캡처(CIS를 통한 LC3)에 대해 같은 검사를 합니다.
@@ -452,9 +454,9 @@ bluecaster_decode "%APPDATA%\BlueCaster\hci_20260925_120000.pklg" -o C:\temp\che
 
 **진단 > 무선**은 어댑터가 링크에 대해 보고하는 채널 맵(Read AFH Channel Map)을 그립니다. 따라서 Wi-Fi가 없는 PC에서도 링크가 어디서 간섭을 받는지 볼 수 있습니다.
 
-- 빨간 채널은 어댑터 자체의 AFH가 뺀 채널입니다.
+- 빨간 채널은 어댑터 자체의 AFH가 뺀 채널입니다. RTL8761BU 어댑터에서 LHDC V5를 900 또는 1000 kbps로 고정하면, 패킷 전송이 계속 실패하는 채널도 BlueCaster가 제외합니다.
 - Wi-Fi 채널 폭의 대부분이 빨가면 탭에 그 채널 이름이 표시됩니다.
-- BlueCaster가 어댑터에 피하도록 요청한 채널(자동 또는 수동, [Wi-Fi 채널 피하기](usage#avoid-wifi) 참조)에는 테두리가 그려집니다.
+- 테두리가 있는 회색 채널은 BlueCaster가 어댑터에 피하도록 요청한 채널입니다(자동 또는 수동, [Wi-Fi 채널 피하기](usage#avoid-wifi) 참조). 해당 Wi-Fi 채널 번호도 강조 표시됩니다. Wi-Fi 채널 하나의 폭은 약 22 MHz이지만 번호 간격은 5 MHz에 불과합니다. 그래서 4~9를 피하면 대략 2~11까지 회색으로 표시됩니다.
 
 개발자 모드의 **스캔**은 Windows에 새 Wi-Fi 스캔을 요청하고, 2.4 GHz 네트워크를 대역 위에 그립니다. 신호가 강할수록 높게 그립니다.
 
@@ -546,7 +548,7 @@ bluecaster_decode "%APPDATA%\BlueCaster\hci_20260925_120000.pklg" -o C:\temp\che
 
 ## A2DP 싱크 {#a2dp-sink}
 
-휴대폰이나 다른 PC가 BlueCaster로 보낸 오디오를 Windows 출력 장치에서 재생합니다.
+휴대폰이나 다른 PC가 BlueCaster로 보낸 오디오를 선택한 출력 장치에서 재생합니다.
 
 - **도구 > 도구 선택**에서 **A2DP 싱크**를 켭니다. 그런 다음 **도구 > A2DP 싱크**에서 **오디오 받기**를 켭니다.
 - 켠 뒤 3분 동안 다른 장치에서 이 PC가 오디오 수신기로 검색됩니다. 휴대폰에서 페어링하고 연결하세요. 이미 페어링한 장치는 도구가 켜져 있는 동안 나중에도 연결할 수 있습니다.
@@ -608,9 +610,9 @@ flowchart LR
 
 ## LE Audio 싱크 {#le-audio-sink}
 
-휴대폰이나 다른 PC가 LE Audio로 BlueCaster에 보낸 오디오를 Windows 출력 장치에서 재생합니다.
+휴대폰이나 다른 PC가 LE Audio로 BlueCaster에 보낸 오디오를 선택한 출력 장치에서 재생합니다.
 
-- LE Audio를 지원하는 어댑터가 필요하며([LE Audio](usage#le-audio) 참조), **LE Audio**가 켜져 있어야 합니다.
+- LE Audio를 지원하는 어댑터가 필요합니다([LE Audio](usage#le-audio) 참조). **도구 > 주변 장치**에서 Windows와의 공유가 설정된 동안에는 이 도구를 사용할 수 없습니다.
 - **도구 > 도구 선택**에서 **LE Audio 싱크**를 켭니다. 그런 다음 **도구 > LE Audio 싱크**에서 **오디오 받기**를 켭니다.
 - 휴대폰에서 **BlueCaster**와 페어링하세요. 도구가 켜져 있는 동안 이 PC가 계속 검색됩니다.
 - 코덱은 LC3이며 최대 48 kHz 스테레오입니다. 휴대폰에서 PC의 마이크를 쓸 수는 없습니다.
@@ -837,7 +839,7 @@ LE 키를 얻는 방법:
 | `--fallback` | 헤드폰이 `-c` 코덱을 제공하지 않으면 오류로 중지하는 대신, 앱처럼 헤드폰이 제공하는 가장 좋은 코덱으로 대체 |
 | `-m <mode>` | 캡처 모드: `loopback` (기본값), `virtual`, `app`, `bluetooth` (`--a2dp-sink`와 함께), `pc_link` ([PC 오디오 연결](#pc-audio-link) 참조) |
 | `--audio-device <id>` | `-m virtual`에 사용할 렌더링 장치 |
-| `--app <exe>` | `-m app`으로 소리를 보낼 앱의 프로그램 파일 (예: Windows에서는 `spotify.exe`, Linux에서는 `firefox`). macOS에서는 아직 사용할 수 없음 |
+| `--app <exe>` | `-m app`으로 소리를 보낼 앱의 프로그램 파일 (예: Windows에서는 `spotify.exe`, Linux에서는 `firefox`, macOS에서는 `Music`) |
 | `--headset-mic` | 헤드셋 마이크([입력 소스](usage#input-source) 참조): 헤드폰의 마이크를 `--mic-output`으로 재생합니다. 그동안 클래식 장치는 통화 음질로 재생합니다. `--le-audio`와 함께 쓰면 마이크도 전달하는 LE Audio 구성을 사용합니다 |
 | `--mic-output <name>` | 마이크를 재생할 출력 장치. 이름의 일부로 지정 (예: `"CABLE Input"`. 기본값: Windows 기본 출력), 또는 기록할 `.wav` 파일. Linux에서 기본값은 [BlueCaster Microphone](setup#linux-microphone)이라는 입력 장치 |
 | `--voice-codec <cvsd\|msbc\|lc3_swb>` | `--headset-mic`와 함께, 클래식 장치: 사용할 가장 좋은 통화 코덱 (헤드폰이 지원하지 않으면 한 단계 낮은 코덱. 기본값: 양쪽이 지원하는 가장 좋은 코덱) |

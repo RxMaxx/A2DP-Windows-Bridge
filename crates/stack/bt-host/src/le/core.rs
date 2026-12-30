@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use bt_api::tuning::le_side_names;
 use bt_api::{LeSinkFeed, LeSinkShared};
+use bt_store::saver::Saver;
 use btstack_sys::consts::*;
 use btstack_sys::{AttWriteRequest, CigParams, ConnectionType, Remote, Stack, events, set_ctkd_from_le};
 use le_audio::defs::{
@@ -354,6 +355,9 @@ pub(crate) struct LeShared {
     /// The last stream start failed with the sinks apart from the
     /// microphone (LeStreamRequest::duplex_sinks)
     pub duplex_failed: AtomicBool,
+    /// The last stream start failed with the vendor Game Mode duplex
+    /// (StreamPlan::is_vendor_duplex)
+    pub vendor_duplex_failed: AtomicBool,
     /// The last stream start failed with a device's channels over two CIS
     /// while one CIS would do (LeStreamRequest::one_cis_per_device)
     pub split_failed: AtomicBool,
@@ -547,6 +551,8 @@ pub struct LeCore {
     /// `<bond_dir>\le_gatt_cache.txt` (crate::le::gatt_cache); None: no
     /// bond folder, every connection discovers
     gatt_cache_file: Option<PathBuf>,
+    /// Writes the files; None: the BTstack thread does
+    pub(crate) saver: Option<Arc<Saver>>,
     /// The shared bonds file and the LE keys taken from Windows, for
     /// [`LeCore::use_adapter_bonds`]; None: no bonds file configured
     bonds_paths: Option<(PathBuf, Option<PathBuf>)>,
@@ -2068,7 +2074,7 @@ impl<'a> LeCtx<'a> {
         let (Some(file), Some((addr, _))) = (self.core.gatt_cache_file.clone(), d_identity(self, id)) else {
             return;
         };
-        if super::gatt_cache::remove(&file, &addr, None) {
+        if super::gatt_cache::remove(&file, &addr, self.core.saver.as_ref()) {
             tracing::info!("LE Audio: {addr}: kept services dropped ({why})");
         }
     }
@@ -2145,19 +2151,22 @@ impl<'a> LeCtx<'a> {
             } else {
                 "discovered on every connection"
             };
-            if !super::gatt_cache::store(&file, db.clone(), None) && !services.iter().any(|s| s.primary) {
+            if !super::gatt_cache::store(&file, db.clone(), self.core.saver.as_ref())
+                && !services.iter().any(|s| s.primary)
+            {
                 tracing::info!("LE Audio: device {}: discovery found no service, the kept ones stay", id.0);
             }
             match super::gatt_cache::hash_handle(&services) {
                 Some(handle) => self.core.gatt.read(
                     con,
                     handle,
-                    Box::new(move |_, status, value| {
+                    Box::new(move |ctx, status, value| {
                         let hash = <[u8; 16]>::try_from(value).ok().filter(|_| status == 0);
                         match hash {
                             Some(_) => {
                                 tracing::info!("LE Audio: {}: services kept with their Database Hash", db.address);
-                                super::gatt_cache::store(&file, super::gatt_cache::CachedDb { hash, ..db }, None);
+                                let db = super::gatt_cache::CachedDb { hash, ..db };
+                                super::gatt_cache::store(&file, db, ctx.core.saver.as_ref());
                             }
                             None => tracing::info!(
                                 "LE Audio: {}: no usable Database Hash (0x{status:02x}, {} bytes): {kept_without}",
@@ -2598,6 +2607,21 @@ impl<'a> LeCtx<'a> {
         }
         *self.core.shared.supported_presets.lock().unwrap_or_else(|e| e.into_inner()) =
             le_audio::plan::supported_presets(&devs, &presets);
+        // Manual LC3 presets of the codec tester's "build any variant" panel:
+        // the full QoS by hand, under reserved names a custom force references.
+        // Added after the supported list, which is kept with the device and
+        // offered in its LC3 choices.
+        for c in bt_api::tuning::custom_presets() {
+            presets.add(le_audio::presets::custom(
+                &c.name,
+                c.rate_hz,
+                c.frame_us,
+                c.octets,
+                c.rtn,
+                c.max_transport_latency_ms,
+                c.presentation_delay_us,
+            ));
+        }
         let plan = plan_stream(&devs, request, &presets, IsoLimits { packet_length, packet_count });
         tracing::debug!(
             "LE Audio: plan for devices {:?} ({request:?}, ISO {packet_count} x {packet_length}): {plan:?}",
@@ -3185,6 +3209,7 @@ impl LeCore {
             timers_changed: false,
             gatt_retry: None,
             gatt_cache_file: None,
+            saver: None,
             bonds_paths: None,
             sink_pacs_by_char: BTreeMap::new(),
             source_pacs_by_char: BTreeMap::new(),
@@ -3306,7 +3331,7 @@ impl LeCore {
             .as_ref()
             .and_then(|c| c.bonds_file.clone())
             .unwrap_or_else(|| std::env::temp_dir().join("le_audio_bonds.tlv"));
-        stack.le_init(Box::new(crate::le_bond_file::TlvFile::open(&path)));
+        stack.le_init(Box::new(crate::le_bond_file::TlvFile::open(&path).saved_by(self.saver.clone())));
         // The adapter's own bonds once HCI init has read its address
         // (use_adapter_bonds); the keys taken from Windows go there too
         if let Some(c) = self.config.as_ref() {
@@ -3316,8 +3341,12 @@ impl LeCore {
         // The modules (once per BtHost)
         if let Some(cfg) = self.config.take() {
             self.gatt_cache_file = cfg.bond_dir.as_ref().map(|d| d.join(super::gatt_cache::FILE_NAME));
+            if let Some(file) = &self.gatt_cache_file {
+                super::gatt_cache::prepare(file);
+            }
             let mut setup = LeModuleSetup {
                 bond_dir: cfg.bond_dir,
+                saver: self.saver.clone(),
                 media: cfg.media,
                 ccp_sim: cfg.ccp_sim,
                 ccp_console: cfg.ccp_console,
@@ -3387,9 +3416,10 @@ impl LeCore {
     /// client configurations against the database again
     pub(crate) fn use_adapter_bonds(&mut self, stack: &Stack, local: &[u8; 6]) {
         let Some((shared, imported)) = self.bonds_paths.clone() else { return };
-        stack.le_replace_store(Box::new(crate::le_bond_file::TlvFile::open_for_adapter(&shared, local)));
+        let own = crate::le_bond_file::TlvFile::open_for_adapter(&shared, local);
+        stack.le_replace_store(Box::new(own.saved_by(self.saver.clone())));
         if let Some(imported) = imported.as_deref() {
-            crate::le_import::apply(stack, imported);
+            crate::le_import::apply(stack, imported, self.saver.as_ref());
         }
         self.server.check_stored_client_configs(stack);
         self.run(stack, |ctx| ctx.each_module(|m, ctx| m.on_bonds_loaded(ctx)));

@@ -45,11 +45,11 @@ target/release/bluecaster-emu-test "peer/*" --bluecaster target/debug/bluecaster
 | `hid` | `bluecaster-emu` and `bluecaster-emu-peer`. The `-helper` cases need Windows and a debug build. |
 | `le-audio` | `bluecaster-emu`, `bluecaster-emu-le-headset` and `bluecaster_decode`. The four `*-agent` cases need Windows. |
 | `le-probe` | `bluecaster-emu` and `bluecaster-lea-probe` |
-| `auracast` | `bluecaster-emu` and `bluecaster-emu-broadcast-sink` |
+| `auracast` | `bluecaster-emu`, `bluecaster-emu-broadcast-sink` and `bluecaster_decode` |
 | `le-pairing` | `bluecaster-emu` and `bluecaster-emu-headset` |
 | `asha` | `bluecaster-emu`, `bluecaster-emu-hearing-aid` and `bluecaster-emu-headset` |
 | `stack` | `bluecaster-emu`, `bluecaster-emu-headset`, `bluecaster_decode` and the `host_smoke` example of `bt-stack-host` |
-| `window` | A built window, see [The window](#the-window). Not on Windows. |
+| `window` | A built window, see [The window](#the-window) |
 | `usb`, `hci-socket`, `share-linux` | Linux and root, see [Linux's own Bluetooth](#linux-own-bluetooth) |
 
 Building `bluecaster-emu-headset` also builds `bluecaster-emu-phone`. The
@@ -69,15 +69,18 @@ The workflow `ci` runs these suites:
 
 | Job | When | Suites |
 |---|---|---|
-| Emulator short set (Windows) | Pull requests | Some cases of `codecs` and `voice`, all of `b2b`, `hid` and `peer` |
-| Emulator end to end (Windows) | Pushes to the main branches, nightly, manual runs | Every suite that runs on Windows |
+| Emulator short set (Windows) | Pull requests | Some cases of `codecs` and `voice`, all of `b2b`, `hid` and `peer`, except the cases that need a debug build |
+| Emulator links and LE (Windows) | Pull requests | All of `link`, `scan`, `multi`, `sink`, `receiver`, `le-audio`, `le-probe`, `auracast`, `le-pairing` and `asha` |
+| Emulator end to end (Windows) | Pushes to the main branches, nightly, manual runs | Every suite that runs on Windows, except `window`. Nightly and manual runs also break real cases on purpose to check that they fail, see [Adding a case](#adding-a-case). |
+| Check (Windows x64) | Pull requests, pushes to the main branches, nightly, manual runs | `window` |
+| Window (Linux) | Pull requests, pushes to the main branches, nightly, manual runs | `window`, except `window-picture` |
+| Linux's own Bluetooth | Nightly, manual runs | `usb`, `hci-socket` and `share-linux`, in a virtual machine |
 | Check (Linux) | Pull requests, pushes to the main branches, nightly, manual runs | All of `codecs`, `b2b`, `receiver`, `le-probe`, `link`, `scan`, `voice`, `le-audio`, `le-pairing`, `asha`, `stack`, `sink`, `multi`, `auracast`, `hid` and `peer`, except the cases that need Windows |
 
 On Windows, all suites except `stack` use BTstack. On Linux, all suites use
 BlueCaster's own Bluetooth stack.
 
-CI does not run the suites `usb`, `hci-socket` and `share-linux`, which need
-a virtual machine.
+The case `hci-installed` never runs in CI, because it needs an installed helper.
 
 The `macos` workflow runs `codecs/sbc` and the `window` suite on a Mac. This
 workflow only runs when you start it manually. For pull requests, `ci` checks
@@ -95,6 +98,25 @@ not slow down when the PC is busy. BlueCaster runs at normal priority.
 
 If a program is still running 5 seconds after its case ends, the case fails and
 the result names the program.
+
+### Audio that starts late {#late-start}
+
+When the test tone starts, or resumes after a voice connection, `bluecaster.log`
+shows how long each audio thread took to handle its first audio:
+
+```
+test tone: first block 0.4 ms after the start (running 0.2, priority 0.2 ms)
+encode thread: first audio 0.7 ms after the start (running 0.2, priority 0.2, set up 0.2, waiting 0.1 ms)
+```
+
+The values in parentheses are the time spent on each step:
+
+- **running:** the operating system starts the new thread. If all CPU cores are
+  busy, this can take more than 200 ms, for any program. Repeat the case on an idle PC.
+- **priority:** the thread asks for a higher priority. On Linux, the thread
+  waits up to 50 ms for RealtimeKit, then continues without an answer.
+- **set up:** the encode thread prepares its buffers.
+- **waiting:** the encode thread waits for audio from the source.
 
 ## The emulated headphones
 
@@ -142,6 +164,11 @@ BlueCaster sends:
 
 The headphones print the result every second in a line that starts with
 `HFP rx:`.
+
+Noise suppression would remove a steady tone, so the
+`cvsd-noise-suppression` case uses a different microphone sound: synthetic speech
+with pauses and constant background noise (`src/speech.rs`). The runner checks
+that BlueCaster keeps the speech and makes the noise in the pauses much quieter.
 
 ## The emulated phone
 
@@ -224,10 +251,13 @@ emulated devices still write their own files, so put the `--out` folder on an SS
 play.
 
 The receiver prints the broadcast's announcements and the amount of audio data
-it received. `bluecaster_decode` cannot decode broadcasts yet, so the runner does not
-check the test tone itself. Instead, the receiver prints a checksum of one audio
-packet from every stream. Streams that carry the same channel must have the
-same checksum, and the left and right checksums must differ.
+it received. The runner decodes each receiver's capture with
+`bluecaster_decode --broadcast` and checks that every stream contains its part of
+the test tone.
+
+The receiver also prints a checksum of one audio packet from every stream.
+Streams that carry the same channel must have the same checksum, and the left
+and right checksums must differ.
 
 A case fails if BlueCaster sends audio data too late, as described above.
 
@@ -287,12 +317,15 @@ target/release/bluecaster-emu-pipewire cargo test -p bluecaster-core --test pipe
 
 ## The window
 
-The `window` suite opens BlueCaster's window on your desktop. It runs on macOS
-and Linux, and only with the `--window` option:
+The `window` suite opens BlueCaster's window on your desktop, so it runs only with
+the `--window` option:
 
 ```
-target/release/bluecaster-emu-test "window/*" --window target/release/bluecaster
+target/release/bluecaster-emu-test "window/*" --window path/to/copy/bluecaster
 ```
+
+First, copy the window's executable to a folder that does not contain
+`bluecaster-core`. Otherwise the window may start that core instead of finding the one under test.
 
 The window must find a running core, and start one if there is none.
 `window-picture` also takes a screenshot. That case needs a window built with
@@ -322,6 +355,14 @@ top of the file:
 ```
 sudo tools/emu/hci_socket_test.sh                       # suites usb and hci-socket
 sudo ROOT=/path/to/system tools/emu/share_linux_test.sh
+```
+
+`hci_socket_test.sh` is for WSL's kernel. On a regular distribution kernel,
+such as Ubuntu's, use `share_linux_test.sh` for all three suites, as CI does:
+
+```
+sudo tools/emu/share_linux_test.sh 'usb/*' 'hci-socket/*'
+sudo tools/emu/share_linux_test.sh
 ```
 
 ## Good to know

@@ -134,7 +134,7 @@ pub fn speak(_text: &str, _lang: &str) -> Result<Speech, String> {
 
 /// Whether BlueCaster can capture one application here
 pub fn captures_apps() -> bool {
-    cfg!(target_os = "linux")
+    cfg!(any(target_os = "macos", target_os = "linux"))
 }
 
 #[cfg(test)]

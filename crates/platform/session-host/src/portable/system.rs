@@ -3,7 +3,7 @@
 //! pretends: what would change something fails, what would be read is not
 //! there.
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 use std::convert::Infallible;
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -23,9 +23,9 @@ use crate::launch_agent as autostart_entry;
 #[cfg(not(target_os = "linux"))]
 use crate::media::Key;
 #[cfg(target_os = "linux")]
-use crate::mpris;
-#[cfg(target_os = "linux")]
 use crate::xdg_autostart as autostart_entry;
+#[cfg(target_os = "linux")]
+use crate::{mpris, own_microphone};
 
 fn unsupported() -> Error {
     ErrorKind::Unsupported.into()
@@ -124,7 +124,31 @@ impl MediaBackend for NoPlayer {
 #[cfg(target_os = "linux")]
 pub(crate) use mpris::send_media_key;
 
-#[cfg(not(target_os = "linux"))]
+/// Presses the key a keyboard has for it, which needs the user's permission
+#[cfg(target_os = "macos")]
+pub(crate) fn send_media_key(key: Key) -> Result<(), String> {
+    use mac_sys::media_key::{self, MediaKey};
+    let key = match key {
+        Key::PlayPause => MediaKey::Play,
+        Key::Next => MediaKey::Next,
+        Key::Previous => MediaKey::Previous,
+        // No keyboard has one
+        Key::Stop => return Err(unsupported().to_string()),
+    };
+    if !media_key::allowed() {
+        return Err("macOS has no Accessibility permission for BlueCaster".into());
+    }
+    media_key::press(key).map_err(|e| e.to_string())
+}
+
+/// Has macOS ask the user whether BlueCaster may press media keys
+#[cfg(target_os = "macos")]
+pub(crate) fn ask_for_media_keys() {
+    let allowed = mac_sys::media_key::ask();
+    tracing::info!("media keys: Accessibility permission {}", if allowed { "granted" } else { "not granted yet" });
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) fn send_media_key(_key: Key) -> Result<(), String> {
     Err(unsupported().to_string())
 }
@@ -147,14 +171,32 @@ impl Recorders {
     }
 }
 
-/// Who records from a capture side. [`Recorders::open`] always fails for now,
-/// so no value of this type exists
-#[cfg(not(target_os = "macos"))]
+/// Whether an application records from BlueCaster's own microphone, the only
+/// output here with an input side. It is there while this is.
+#[cfg(target_os = "linux")]
+pub(crate) struct Recorders(own_microphone::Recorded);
+
+#[cfg(target_os = "linux")]
+impl Recorders {
+    /// Ok(None): the output device has no input side
+    pub(crate) fn open(device_id: &str) -> Result<Option<Recorders>, String> {
+        Ok(own_microphone::is_own(device_id).then(|| Recorders(own_microphone::Recorded::new())))
+    }
+
+    /// False without PipeWire, too, until it is there again
+    pub(crate) fn active(&self) -> bool {
+        self.0.active()
+    }
+}
+
+/// Who records from a capture side. [`Recorders::open`] always fails, so no
+/// value of this type exists
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) struct Recorders {
     never: Infallible,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 impl Recorders {
     /// An error rather than "no capture side", which is not known
     pub(crate) fn open(_device_id: &str) -> Result<Option<Recorders>, String> {
@@ -240,7 +282,12 @@ mod tests {
         assert!(matches!(LocalHost.run_setup(Path::new("x"), &[]), Err(ElevatedError::Failed(_))));
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         assert!(LocalHost.watch_endpoints(Box::new(|| {})).is_err());
-        assert!(LocalHost.watch_recording("x", std::time::Duration::from_millis(50)).is_err());
+        let recording = LocalHost.watch_recording("x", std::time::Duration::from_millis(50));
+        // On Linux every device is known, and that this one has no input side
+        #[cfg(target_os = "linux")]
+        assert!(matches!(recording, Ok(None)));
+        #[cfg(not(target_os = "linux"))]
+        assert!(recording.is_err());
     }
 
     /// Not the simulated player, which only a dry run gets. Linux has the

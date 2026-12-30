@@ -10,7 +10,7 @@ pub const USAGE: &str = "\
 bluecaster-emu --controller [HOST:]PORT|vhci ADDRESS [--capture FILE] [--secure-connections]
                [--le | --le-legacy] [--le-buffers BYTES PACKETS]
                [--le-iso-buffers BYTES PACKETS] [--le-iso-delay MS] [--company ID]
-               [--link-quality N] [--sco-buffers BYTES PACKETS]
+               [--link-quality N] [--sco-buffers BYTES PACKETS] [--first-answer-delay MS]
                [--drop PERCENT] [--stall MS/SECONDS] [--silent-links N] [--detach-after SECONDS]
                [--controller ...] [--control [HOST:]PORT] [--token TOKEN]
 
@@ -29,6 +29,8 @@ bluecaster-emu --controller [HOST:]PORT|vhci ADDRESS [--capture FILE] [--secure-
   --company ID                the maker of the preceding adapter's chip, as its Bluetooth company number (default: 0xFFFF)
   --link-quality N            the link quality the preceding adapter reports, 0 to 255 (default: 255)
   --sco-buffers BYTES PACKETS the preceding adapter carries voice (SCO and eSCO) and has these buffers for it
+  --first-answer-delay MS     the preceding adapter answers the first command of its host this late, and what the host
+                              sends meanwhile right after it (default: 0)
   --drop PERCENT              this share of the media packets does not reach the preceding adapter's host
   --stall MS/SECONDS          media packets for it wait for MS milliseconds every SECONDS seconds, then come at once
   --silent-links N            nothing reaches it on the first N connections
@@ -59,6 +61,7 @@ pub struct Controller {
     pub company: Option<u16>,
     pub link_quality: Option<u8>,
     pub sco: Option<(u8, u16)>,
+    pub first_answer_after: Duration,
     pub radio: Radio,
 }
 
@@ -91,6 +94,7 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
                     company: None,
                     link_quality: None,
                     sco: None,
+                    first_answer_after: Duration::ZERO,
                     radio: Radio::default(),
                 });
             }
@@ -106,6 +110,7 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             | "--company"
             | "--link-quality"
             | "--sco-buffers"
+            | "--first-answer-delay"
             | "--drop"
             | "--stall"
             | "--silent-links"
@@ -135,6 +140,11 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
                             return Err(format!("--sco-buffers {bytes} {packets}: 1 to 255, and a number above 0"));
                         };
                         last.sco = Some((length, count));
+                    }
+                    "--first-answer-delay" => {
+                        let ms = value()?;
+                        let after = ms.parse().map_err(|_| format!("--first-answer-delay {ms}: not a number"))?;
+                        last.first_answer_after = Duration::from_millis(after);
                     }
                     "--drop" => {
                         let percent = value()?;
@@ -267,6 +277,18 @@ mod tests {
         for wrong in ["--company x", "--link-quality 256", "--company"] {
             assert!(of(&format!("--controller 0 00:A2:D0:00:00:01 {wrong}")).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_slow_start_is_asked_for() {
+        let after = |options: &str| {
+            let args = of(&format!("--controller 0 00:A2:D0:00:00:01 {options}"))?.unwrap();
+            Ok::<_, String>(args.controllers[0].first_answer_after)
+        };
+        assert_eq!(after(""), Ok(Duration::ZERO));
+        assert_eq!(after("--first-answer-delay 250"), Ok(Duration::from_millis(250)));
+        assert!(after("--first-answer-delay -1").is_err());
+        assert!(after("--first-answer-delay").is_err());
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! device picker's order
 
 use ipc::{
-    AudioApp, AudioDevice, Device, DevicePairing, LeKeysInfo, LeKeysMissing, LinkKeyInfo, Profile, WindowsImport,
+    AudioApp, AudioDevice, Device, DevicePairing, LeKeysInfo, LeKeysMissing, LinkKeyInfo, Profile, Snapshot,
+    WindowsImport,
 };
 
 use super::*;
@@ -61,6 +62,9 @@ fn offers_virtual_devices_and_playing_apps_and_keeps_the_profiles_own() {
 fn offers_no_apps_for_le_audio_or_where_windows_cannot_capture_one() {
     let le = Profile { le_audio: true, ..sample_profile() };
     assert!(capture_choices(&le, &devices(), &apps(), true, false, "").apps.is_empty());
+    let aid = Profile { hearing_aid: true, ..le };
+    assert!(!capture_choices(&aid, &devices(), &apps(), true, false, "").apps.is_empty());
+    assert!(capture_choices(&aid, &devices(), &apps(), false, false, "").apps.is_empty());
     assert!(capture_choices(&sample_profile(), &devices(), &apps(), false, false, "").apps.is_empty());
 }
 
@@ -291,6 +295,51 @@ fn refuses_the_output_sources_cable_for_the_microphone() {
     let shown = Profile { mic_device_id: "a".into(), ..sample_profile() };
     let o = mic_options(&list, &shown, "a", false);
     assert!(o[0].disabled);
+}
+
+#[test]
+fn the_systems_own_microphone_needs_no_cable_and_no_choice() {
+    let device = saved("AC:80:0A:12:34:56", "Headphones", false);
+    let mut own = audio_device("own", "BlueCaster Microphone", false, true);
+    own.capture_name = Some(own.name.clone());
+    let source = OutputSource { capture_mode: "loopback", audio_device_id: "", switches: false };
+    let view = |profiles: Vec<Profile>, own: Option<&AudioDevice>| {
+        let snap = Snapshot { devices: vec![device.clone()], profiles, ..no_devices() };
+        let key = crate::profile::device_key(&device.address, false);
+        input_source_view(&snap, &key, &[audio_device("spk", "Speakers", true, false)], own, source, false).unwrap()
+    };
+    let names = |v: &InputSourceView| v.options.iter().map(|o| o.label.clone()).collect::<Vec<_>>();
+    let profile = Profile { device_address: device.address.clone(), headset_mic: "auto".into(), ..sample_profile() };
+    for profiles in [vec![], vec![profile.clone()]] {
+        let v = view(profiles.clone(), Some(&own));
+        assert_eq!((v.mode, v.chosen.as_str(), v.no_output), (HeadsetMode::Auto, "own", false));
+        assert_eq!(names(&v), ["BlueCaster Microphone"]);
+        assert!(!v.loops && !v.plays_default);
+        assert_eq!(view(profiles, None).chosen, "");
+    }
+    // Another output chosen before stays the choice
+    let v = view(vec![Profile { mic_device_id: "spk".into(), ..profile }], Some(&own));
+    assert_eq!((v.chosen.as_str(), v.options.len()), ("spk", 2));
+}
+
+fn no_devices() -> Snapshot {
+    serde_json::from_value(serde_json::json!({
+        "adapter": {"status": "ready", "adapters": []},
+        "devices": [],
+        "scanning": false,
+        "stream": {"state": "idle", "message": {"key": "status.idle", "args": []}},
+        "profiles": [],
+        "active_profile": "",
+        "settings": {
+            "language": "en", "theme": "system", "start_with_windows": false, "start_minimized": false,
+            "minimize_to_tray": false, "check_updates_on_startup": false, "include_prereleases": false,
+            "media_keys": false, "developer_mode": false, "bt_chip_pid": 0, "bt_chip_fw_stem": "",
+            "afh": "auto", "remote_sink": "auto"
+        },
+        "update": {"checking": false, "current_version": "3.0.4"},
+        "config_dir": ""
+    }))
+    .unwrap()
 }
 
 #[test]

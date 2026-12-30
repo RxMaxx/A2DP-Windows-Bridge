@@ -24,7 +24,7 @@ fn start_le(devices: bool) -> (Fake, StackHost) {
     (fake, host)
 }
 
-fn bond(ltk: [u8; 16]) -> ImportedLeBond {
+pub(super) fn bond(ltk: [u8; 16]) -> ImportedLeBond {
     ImportedLeBond {
         identity_addr_type: 1,
         identity_addr: EARBUD,
@@ -105,12 +105,12 @@ fn subscribing_does_not_wait_for_the_disk() {
 
     let own = bt_store::le_bond_file::adapter_files(&shared).pop().unwrap();
     // Value handle and configuration of both
-    let is_saved = || std::fs::read(&own).unwrap().ends_with(&[14, 0, 1, 0, 17, 0, 1, 0]);
+    let is_saved = || std::fs::read(&own).unwrap().ends_with(&[16, 0, 1, 0, 19, 0, 1, 0]);
     let busy = BusyDisk::new(&folder);
     // The client configurations of the player's name and of Track Changed,
     // then the name
     for (request, answer) in
-        [(&[0x12, 15, 0, 1, 0][..], &[0x13][..]), (&[0x12, 18, 0, 1, 0], &[0x13]), (&[0x0A, 15, 0], &[0x0B, 1, 0])]
+        [(&[0x12, 17, 0, 1, 0][..], &[0x13][..]), (&[0x12, 20, 0, 1, 0], &[0x13]), (&[0x0A, 17, 0], &[0x0B, 1, 0])]
     {
         fake.world().earbud.answers.clear();
         fake.world().earbud_asks(request);

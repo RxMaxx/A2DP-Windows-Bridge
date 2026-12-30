@@ -514,9 +514,6 @@ pub(crate) enum ToRadio {
     Stop,
 }
 
-/// Tells whether the program at the other end may import the device
-pub(crate) type Importers = fn(&TcpStream) -> bool;
-
 /// The server's socket on this loopback port (0: a free one), and its port
 pub(crate) fn listen(port: u16) -> Result<(TcpListener, u16), String> {
     let failed = |e: io::Error| format!("USB/IP server: {e}");
@@ -527,17 +524,25 @@ pub(crate) fn listen(port: u16) -> Result<(TcpListener, u16), String> {
 }
 
 /// Accepts usbip-win2's connections until `stop`: the device list, and
-/// one import at a time, whose requests go to the radio thread
-pub(crate) fn serve(listener: TcpListener, radio: Sender<ToRadio>, stop: Arc<AtomicBool>, importers: Importers) {
-    let attached = Arc::new(AtomicBool::new(false));
+/// one import at a time, whose requests go to the radio thread. `attached`
+/// tells whether there is one. `importers`: whether the program at the other
+/// end may import the device, asked when it wants to
+pub(crate) fn serve(
+    listener: TcpListener,
+    radio: Sender<ToRadio>,
+    stop: Arc<AtomicBool>,
+    attached: Arc<AtomicBool>,
+    importers: impl Fn(&TcpStream) -> bool + Send + Sync + 'static,
+) {
+    let importers = Arc::new(importers);
     let refused = Arc::new(AtomicU32::new(0));
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
                 let (radio, attached, refused) = (radio.clone(), attached.clone(), refused.clone());
+                let importers = importers.clone();
                 thread::spawn(move || {
-                    let may_import = importers(&stream);
-                    if let Err(e) = connection(stream, &radio, &attached, may_import, &refused) {
+                    if let Err(e) = connection(stream, &radio, &attached, &*importers, &refused) {
                         tracing::debug!(target: "shared_radio", "USB/IP connection: {e}");
                     }
                 });
@@ -557,7 +562,7 @@ fn connection(
     mut s: TcpStream,
     radio: &Sender<ToRadio>,
     attached: &AtomicBool,
-    may_import: bool,
+    may_import: impl Fn(&TcpStream) -> bool,
     refused: &AtomicU32,
 ) -> io::Result<()> {
     s.set_nonblocking(false)?;
@@ -586,7 +591,7 @@ fn connection(
             let mut r = Vec::new();
             r.extend_from_slice(&VERSION.to_be_bytes());
             r.extend_from_slice(&3u16.to_be_bytes());
-            if &bus[..end] == BUSID.as_bytes() && !may_import {
+            if &bus[..end] == BUSID.as_bytes() && !may_import(&s) {
                 let n = refused.fetch_add(1, Ordering::Relaxed) + 1;
                 tracing::warn!(target: "shared_radio", "Refused an import of the virtual controller by another program ({n} so far)");
                 r.extend_from_slice(&1u32.to_be_bytes());
@@ -795,7 +800,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let attached = AtomicBool::new(false);
         let status = thread::scope(|scope| {
-            let served = scope.spawn(|| connection(server, &tx, &attached, may_import, refused));
+            let served = scope.spawn(|| connection(server, &tx, &attached, |_| may_import, refused));
             let mut request = Vec::new();
             request.extend_from_slice(&VERSION.to_be_bytes());
             request.extend_from_slice(&OP_REQ_IMPORT.to_be_bytes());

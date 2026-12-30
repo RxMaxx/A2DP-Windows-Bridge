@@ -591,6 +591,144 @@ fn pin_dll_of<I: windows::core::Interface>(what: &'static str, object: &I) {
     }
 }
 
+/// A headphone button that waited longer than this is dropped: a player that
+/// hangs must not get old presses long after the user made them
+const KEY_MAX_AGE: Duration = Duration::from_secs(1);
+
+/// What became of a button sent to a media session
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    /// The player took it
+    Done,
+    /// The player refused it, or the call failed: nothing happened
+    Refused,
+    /// No answer in time: the player may still carry it out
+    TimedOut,
+}
+
+/// Whether the media key goes out as well. Not after [`Answer::TimedOut`]:
+/// the player could act on both, and one press would toggle twice or skip
+/// two tracks.
+fn falls_back(answer: Option<Answer>) -> bool {
+    matches!(answer, None | Some(Answer::Refused))
+}
+
+/// The session a button is for: the current one if it plays, else one that
+/// does (a Pause must not start a paused player while another one plays),
+/// else the current one (a Play resumes it)
+fn button_target<S>(current: Option<S>, others: impl IntoIterator<Item = S>, plays: impl Fn(&S) -> bool) -> Option<S> {
+    match current {
+        Some(s) if plays(&s) => Some(s),
+        current => others.into_iter().find(|s| plays(s)).or(current),
+    }
+}
+
+/// The [`Answer`] to an async WinRT call that returns a bool
+macro_rules! wait_answer {
+    ($op:expr) => {{
+        match $op {
+            Ok(op) => {
+                let until = Instant::now() + WINRT_TIMEOUT;
+                loop {
+                    match op.Status() {
+                        // Started
+                        Ok(s) if s.0 == 0 && Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+                        Ok(s) if s.0 == 0 => break Answer::TimedOut,
+                        // Completed
+                        Ok(s) if s.0 == 1 && op.GetResults().unwrap_or(false) => break Answer::Done,
+                        _ => break Answer::Refused,
+                    }
+                }
+            }
+            Err(_) => Answer::Refused,
+        }
+    }};
+}
+
+/// Sends the headphone buttons to Windows' media sessions, on a thread of
+/// its own ("avrcp-smtc")
+#[derive(Default)]
+struct ButtonWorker {
+    manager: Option<Manager>,
+    manager_tried: Option<Instant>,
+}
+
+impl ButtonWorker {
+    fn run(mut self, keys: std::sync::mpsc::Receiver<(super::Key, Instant)>) {
+        // WinRT on an MTA thread (blocking waits allowed)
+        let _com =
+            win_sys::audio_policy::ComApartment::init_mta().map_err(|e| tracing::warn!("AVRCP SMTC: COM: {e}")).ok();
+        while let Ok((key, pressed)) = keys.recv() {
+            if pressed.elapsed() > KEY_MAX_AGE {
+                tracing::info!("media key {key:?}: dropped, the player took too long with the one before");
+                continue;
+            }
+            let answer = self.send(key);
+            tracing::info!("media key {key:?} -> media session: {answer:?}");
+            if falls_back(answer)
+                && let Err(e) = win_sys::media_keys::send(key.into())
+            {
+                tracing::warn!("media key {key:?}: {e}");
+            }
+        }
+    }
+
+    /// None: Windows has no media session
+    fn send(&mut self, key: super::Key) -> Option<Answer> {
+        let s = self.target()?;
+        Some(match key {
+            super::Key::PlayPause => wait_answer!(s.TryTogglePlayPauseAsync()),
+            super::Key::Stop => wait_answer!(s.TryStopAsync()),
+            super::Key::Next => wait_answer!(s.TrySkipNextAsync()),
+            super::Key::Previous => wait_answer!(s.TrySkipPreviousAsync()),
+        })
+    }
+
+    fn target(&mut self) -> Option<Session> {
+        if self.manager.is_none() && self.manager_tried.is_none_or(|t| t.elapsed() >= RETRY_MANAGER) {
+            self.manager_tried = Some(Instant::now());
+            pin_factory_dll::<Manager>("session manager factory");
+            self.manager = wait_result!(Manager::RequestAsync());
+            tracing::debug!("AVRCP SMTC: session manager request: available {}", self.manager.is_some());
+            if let Some(m) = &self.manager {
+                pin_dll_of("session manager", m);
+            }
+        }
+        let manager = self.manager.as_ref()?;
+        let others = manager.GetSessions().ok().into_iter().flatten();
+        button_target(manager.GetCurrentSession().ok(), others, |s| {
+            s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|p| p == PlaybackStatus::Playing)
+        })
+    }
+}
+
+/// Sends a headphone button (AVRCP) to Windows. Explorer passes media keys
+/// on to the players, so with it the key goes out as from a keyboard, and
+/// every program that listens for the keys gets it. Under a replacement
+/// shell nothing may pass the key on: Windows' media session is asked
+/// first there, and the key only follows if no session took the button.
+pub(crate) fn send_media_key(key: super::Key) -> Result<(), String> {
+    use std::sync::{OnceLock, mpsc};
+
+    if !win_sys::shell::explorer_is_shell() {
+        static KEYS: OnceLock<Option<mpsc::Sender<(super::Key, Instant)>>> = OnceLock::new();
+        let keys = KEYS.get_or_init(|| {
+            tracing::info!("media keys: explorer.exe is not the shell, asking the Windows media session first");
+            let (tx, rx) = mpsc::channel();
+            std::thread::Builder::new()
+                .name("avrcp-smtc".into())
+                .spawn(move || ButtonWorker::default().run(rx))
+                .map_err(|e| tracing::warn!("AVRCP SMTC: cannot start the thread: {e}"))
+                .ok()
+                .map(|_| tx)
+        });
+        if keys.as_ref().is_some_and(|k| k.send((key, Instant::now())).is_ok()) {
+            return Ok(());
+        }
+    }
+    win_sys::media_keys::send(key.into()).map_err(|e| e.to_string())
+}
+
 /// Now as a WinRT DateTime (100 ns since 1601-01-01 UTC)
 fn filetime_now() -> i64 {
     const UNIX_TO_1601: i64 = 11_644_473_600 * 10_000_000;
@@ -618,6 +756,27 @@ mod tests {
         // Another command in between: the next Pause is judged afresh
         assert_eq!(route(&mut last, OP_NEXT_TRACK, false), Route::Session);
         assert_eq!(route(&mut last, OP_PAUSE, false), Route::Key);
+    }
+
+    #[test]
+    fn a_button_goes_to_the_player_that_plays() {
+        let plays = |s: &(&str, bool)| s.1;
+        // The current session is paused, another one plays: that one
+        assert_eq!(button_target(Some(("a", false)), [("a", false), ("b", true)], plays), Some(("b", true)));
+        // The current one plays: it, whatever else does
+        assert_eq!(button_target(Some(("a", true)), [("b", true), ("a", true)], plays), Some(("a", true)));
+        // Nothing plays: the current one is resumed
+        assert_eq!(button_target(Some(("a", false)), [("b", false), ("a", false)], plays), Some(("a", false)));
+        assert_eq!(button_target(None, [("b", false)], plays), None);
+    }
+
+    #[test]
+    fn a_button_is_not_sent_twice() {
+        assert!(falls_back(None));
+        assert!(falls_back(Some(Answer::Refused)));
+        assert!(!falls_back(Some(Answer::Done)));
+        // The player may still act on it
+        assert!(!falls_back(Some(Answer::TimedOut)));
     }
 
     #[test]

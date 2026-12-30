@@ -10,6 +10,8 @@
 //! - [`bluez`]: the devices paired with the system's own Bluetooth.
 //! - [`mpris`]: the media players of the user's session, over D-Bus.
 //! - [`notifications`]: those of the user's desktop, over D-Bus.
+//! - [`shortcuts`]: shortcut keys that work in every application, from the
+//!   desktop's portal over D-Bus.
 //! - [`tray`]: the icon in the desktop's tray and its menu, over D-Bus.
 //! - `wayland`: takes the user to a window of another toolkit's (feature
 //!   "wayland", for the window's process).
@@ -27,6 +29,7 @@ pub mod mpris;
 pub mod notifications;
 mod realtime_kit;
 mod sched;
+pub mod shortcuts;
 pub mod sleep;
 #[cfg(any(test, feature = "test-bus"))]
 pub mod test_bus;

@@ -55,6 +55,8 @@ Une fonctionnalité désactivée est masquée et n'est pas utilisée.
 
 L'onglet propose aussi **Crossfeed** (voir [Crossfeed](#crossfeed)) et **Afficher le niveau de batterie sur l'icône de la zone de notification** (voir [Zone de notification et volet](usage#tray)).
 
+Sur un Mac, l'onglet propose aussi **Contrôler la lecture avec les boutons de l'appareil audio**. Lorsque vous activez cette option, macOS demande l'autorisation Accessibilité. Vous pouvez modifier votre choix dans **Réglages Système > Confidentialité et sécurité > Accessibilité**. Les boutons fonctionnent alors comme les touches multimédias d'un clavier : macOS peut donc ouvrir Musique si aucune application n'est en cours de lecture. Un bouton d'arrêt n'a aucun effet. Cette fonctionnalité n'a pas encore été testée sur un Mac.
+
 ### Réglages des codecs {#developer-codec-settings}
 
 Dans l'onglet **Flux**, sous **Réglages des codecs** :
@@ -435,8 +437,8 @@ L'outil suit la signalisation AVDTP (SET_CONFIGURATION / RECONFIGURE, et son acc
 | Codec | Ce qui est vérifié | Sortie |
 |:------|:-------------------|:-------|
 | SBC, SBC XQ, FastStream, AAC, aptX, aptX HD, aptX LL, Opus, Opus 05, SSC | Décodage complet avec les décodeurs de référence ; paramètres des trames par rapport à la configuration ; nombre de trames dans l'en-tête de charge utile média | `<prefix>.<n>.<codec>.wav` à écouter |
-| LDAC | En-têtes de trame uniquement (mot de synchronisation, fréquence d'échantillonnage, mode de canal, longueur de trame), nombre de trames, débit. Il n'existe aucun décodeur LDAC open source | Rapport uniquement |
-| LHDC V5 | En-têtes de trame uniquement (nombre de trames dans l'en-tête de charge utile média, numéros de séquence), débit. Il n'existe aucun décodeur open source | Rapport uniquement |
+| LDAC | En-têtes de trame uniquement (mot de synchronisation, fréquence d'échantillonnage, mode de canal, longueur de trame), nombre de trames, débit. `bluecaster_decode` ne contient pas de décodeur LDAC | Rapport uniquement |
+| LHDC V5 | En-têtes de trame uniquement (nombre de trames dans l'en-tête de charge utile média, numéros de séquence), débit. `bluecaster_decode` ne contient pas de décodeur LHDC V5 | Rapport uniquement |
 | aptX Adaptive | Son propre en-tête RTP (horodatage en nombre d'échantillons, mode de latence) et l'en-tête de paquet du codec uniquement. Il n'existe aucun décodeur open source | Rapport uniquement |
 
 - `bluecaster_decode --le-audio` fait de même pour une capture LE Audio (LC3 sur CIS).
@@ -452,9 +454,9 @@ Cela montre ce que BlueCaster a envoyé, et que ces données sont valides pour l
 
 **Diagnostic > Radio** dessine la carte des canaux que l'adaptateur indique pour la liaison (Read AFH Channel Map). Vous voyez où la liaison rencontre des interférences, même sur un PC sans Wi-Fi.
 
-- Les canaux en rouge sont ceux que l'AFH de l'adaptateur a écartés.
+- Les canaux en rouge sont ceux que l'AFH de l'adaptateur a écartés. Avec LHDC V5 à un débit fixe de 900 ou 1000 kbps sur un adaptateur RTL8761BU, BlueCaster écarte aussi les canaux où des paquets échouent sans cesse.
 - Quand la plus grande partie d'un canal Wi-Fi est rouge, l'onglet indique ce canal.
-- Les canaux que BlueCaster a demandé à l'adaptateur d'éviter (Auto ou Manuel, voir [Éviter les canaux Wi-Fi](usage#avoid-wifi)) sont encadrés.
+- Les canaux gris encadrés sont ceux que BlueCaster a demandé à l'adaptateur d'éviter (Auto ou Manuel, voir [Éviter les canaux Wi-Fi](usage#avoid-wifi)). Les canaux Wi-Fi correspondants sont mis en évidence. Un canal Wi-Fi occupe environ 22 MHz, mais les numéros ne sont espacés que de 5 MHz : si vous évitez les canaux 4 à 9, la zone grise va d'environ 2 à 11.
 
 En mode développeur, **Analyser** demande à Windows une nouvelle analyse Wi-Fi et dessine chaque réseau 2,4 GHz au-dessus de la bande, d'autant plus haut que son signal est fort.
 
@@ -546,7 +548,7 @@ Remarques :
 
 ## Récepteur A2DP {#a2dp-sink}
 
-Un téléphone ou un autre PC diffuse vers BlueCaster, et le son est lu sur une sortie Windows.
+Un téléphone ou un autre PC diffuse vers BlueCaster, et le son est lu sur le périphérique de sortie de votre choix.
 
 - Ouvrez **Outils > Choisir les outils** et activez **Récepteur A2DP**. Activez ensuite **Recevoir l'audio** dans **Outils > Récepteur A2DP**.
 - Pendant 3 minutes, les autres appareils voient le PC comme un récepteur audio. Lancez l'association et la connexion depuis le téléphone. Un appareil déjà associé peut se connecter plus tard, tant que l'outil est activé.
@@ -608,9 +610,9 @@ En ligne de commande : ajoutez `--sink-adapter <ID d'instance>` à `--a2dp-sink`
 
 ## Récepteur LE Audio {#le-audio-sink}
 
-Un téléphone ou un autre PC diffuse vers BlueCaster en LE Audio, et le son est lu sur une sortie Windows.
+Un téléphone ou un autre PC diffuse vers BlueCaster en LE Audio, et le son est lu sur le périphérique de sortie de votre choix.
 
-- L'adaptateur doit prendre en charge LE Audio (voir [LE Audio](usage#le-audio)), et **LE Audio** doit être activé.
+- L'adaptateur doit prendre en charge LE Audio (voir [LE Audio](usage#le-audio)). L'outil ne fonctionne pas tant que le partage avec Windows est configuré dans **Outils > Périphériques**.
 - Ouvrez **Outils > Choisir les outils** et activez **Récepteur LE Audio**. Activez ensuite **Recevoir l'audio** dans **Outils > Récepteur LE Audio**.
 - Sur le téléphone, associez **BlueCaster**. Le PC reste visible tant que l'outil est activé.
 - Le codec est LC3, jusqu'à 48 kHz en stéréo. Le téléphone ne peut pas utiliser le micro du PC.
@@ -837,7 +839,7 @@ Les principales options de `bluecaster-core.exe --cli` (utilisation de base : [M
 | `--fallback` | Si le casque ne propose pas le codec `-c`, se replier sur le meilleur codec qu'il propose, comme l'application, au lieu de s'arrêter avec une erreur |
 | `-m <mode>` | Mode de capture : `loopback` (par défaut), `virtual`, `app`, `bluetooth` (avec `--a2dp-sink`), `pc_link` (voir [Liaison audio entre PC](#pc-audio-link)) |
 | `--audio-device <id>` | Périphérique de rendu pour `-m virtual` |
-| `--app <exe>` | Fichier du programme pour `-m app`, par exemple `spotify.exe` sous Windows ou `firefox` sous Linux. Pas encore disponible sous macOS |
+| `--app <exe>` | Fichier du programme pour `-m app`, par exemple `spotify.exe` sous Windows, `firefox` sous Linux ou `Music` sous macOS |
 | `--headset-mic` | Micro du casque (voir [Source d'entrée](usage#input-source)) : joue le micro du casque dans `--mic-output` ; pendant ce temps, un appareil classique joue en qualité d'appel. Avec `--le-audio`, utilise la configuration LE Audio qui transporte aussi le micro |
 | `--mic-output <nom>` | Le périphérique de sortie dans lequel le micro est joué, par une partie de son nom (p. ex. `"CABLE Input"` ; par défaut : la sortie par défaut de Windows), ou un fichier `.wav` à écrire. Sous Linux, la valeur par défaut est un périphérique d'entrée nommé [BlueCaster Microphone](setup#linux-microphone) |
 | `--voice-codec <cvsd\|msbc\|lc3_swb>` | Avec `--headset-mic`, un appareil classique : le meilleur codec d'appel à utiliser (le suivant de moindre qualité si le casque ne le prend pas en charge ; par défaut : le meilleur pris en charge des deux côtés) |

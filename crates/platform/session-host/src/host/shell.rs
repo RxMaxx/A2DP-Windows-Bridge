@@ -25,46 +25,7 @@ use crate::{LocalHost, system};
 
 pub const GROUP: &str = "shell";
 
-/// One entry of the tray menu
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum TrayItem {
-    Item { id: String, label: String, enabled: bool },
-    Check { id: String, label: String, enabled: bool, checked: bool },
-    /// Opens `items` beside it
-    Submenu { label: String, items: Vec<TrayItem> },
-    Separator,
-}
-
-/// What the tray shows. No items: no icon at all (service mode, after the
-/// user's Exit).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrayModel {
-    pub tooltip: String,
-    pub items: Vec<TrayItem>,
-    /// The streaming device's battery level, drawn as the icon (#807);
-    /// None: the app icon
-    #[serde(default)]
-    pub battery: Option<u8>,
-}
-
-impl TrayModel {
-    /// The menu's selectable items, by id, a submenu's in its place
-    pub fn item_ids(&self) -> impl Iterator<Item = &str> {
-        fn add<'a>(items: &'a [TrayItem], ids: &mut Vec<&'a str>) {
-            for i in items {
-                match i {
-                    TrayItem::Item { id, .. } | TrayItem::Check { id, .. } => ids.push(id),
-                    TrayItem::Submenu { items, .. } => add(items, ids),
-                    TrayItem::Separator => {}
-                }
-            }
-        }
-        let mut ids = Vec::new();
-        add(&self.items, &mut ids);
-        ids.into_iter()
-    }
-}
+pub use ipc::{TrayItem, TrayModel};
 
 /// A balloon from the tray icon
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

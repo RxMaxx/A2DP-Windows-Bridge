@@ -210,6 +210,32 @@ fn isochronous_buffers_are_told_when_asked_for() {
     assert_eq!(net.result(A, LE_READ_BUFFER_SIZE_V2, &[]), [error::UNKNOWN_COMMAND]);
 }
 
+#[test]
+fn a_slow_controller_answers_all_that_waited() {
+    let mut net = Net::bare(1, |c| c.first_answer_after = ms(250));
+    for _ in 0..2 {
+        net.command(A, RESET, &[]);
+        net.wait(ms(200));
+        net.silent(A);
+        // Its host did not wait
+        net.command(A, RESET, &[]);
+        net.command(A, READ_BD_ADDR, &[]);
+        net.wait(ms(49));
+        net.silent(A);
+        net.wait(ms(1));
+        for opcode in [RESET, RESET, READ_BD_ADDR] {
+            let answer = net.event(A, event::COMMAND_COMPLETE);
+            assert_eq!((u16_at(&answer, 1), answer[3]), (opcode, 0));
+        }
+        // From then on it is as fast as any
+        net.done(A, RESET, &[]);
+        net.done(A, READ_BD_ADDR, &[]);
+        // ... and slow again for its next host
+        net.link.disconnect_host(ControllerId(A));
+        net.link.connect_host(ControllerId(A));
+    }
+}
+
 /// FIPS 197, appendix B, the other way round as HCI has it
 #[test]
 fn it_encrypts_a_block() {

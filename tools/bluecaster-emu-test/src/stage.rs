@@ -157,7 +157,7 @@ impl<'a> Stage<'a> {
         self.programs.start(&self.core_command(config, args, env), &self.out.join(format!("{name}.log")))
     }
 
-    fn core_command(&self, config: &Path, args: &[String], env: &[(&str, &str)]) -> Command {
+    pub(crate) fn core_command(&self, config: &Path, args: &[String], env: &[(&str, &str)]) -> Command {
         let command =
             Command::new(&self.options.bluecaster).args(args).env("BLUECASTER_CONFIG_DIR", config.as_os_str());
         env.iter().fold(command, |command, (name, value)| command.env(name, *value))

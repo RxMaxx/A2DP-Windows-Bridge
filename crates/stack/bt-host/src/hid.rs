@@ -34,8 +34,8 @@ use crate::le::LeAddr;
 
 use bt_store::hid_files;
 pub(crate) use bt_store::hid_files::KeptReport;
-use bt_store::hid_files::move_kept_files;
 pub use bt_store::hid_files::{descriptor_file, forget_descriptors, reports_file};
+use bt_store::saver::Saver;
 
 mod pairing;
 pub use pairing::Passkey;
@@ -85,6 +85,8 @@ pub(crate) struct HidEngine {
     counters: Arc<HidCounters>,
     events: Sender<HostEvent>,
     descriptor_dir: Option<PathBuf>,
+    /// Writes the files there; None: the BTstack thread does
+    saver: Option<Arc<Saver>>,
     /// Connected now, both kinds
     connected: Vec<[u8; 6]>,
     /// The device the user adds, which may show a passkey (pairing.rs)
@@ -99,7 +101,12 @@ pub(crate) struct HidEngine {
 }
 
 impl HidEngine {
-    pub fn new(config: Option<&HidConfig>, counters: Arc<HidCounters>, events: Sender<HostEvent>) -> SharedHid {
+    pub fn new(
+        config: Option<&HidConfig>,
+        counters: Arc<HidCounters>,
+        events: Sender<HostEvent>,
+        saver: Option<Arc<Saver>>,
+    ) -> SharedHid {
         let c = config.cloned().unwrap_or_default();
         let sink = sink_for(&c);
         Rc::new(RefCell::new(HidEngine {
@@ -109,6 +116,7 @@ impl HidEngine {
             counters,
             events,
             descriptor_dir: c.descriptor_dir,
+            saver,
             connected: Vec::new(),
             pairing: Pairing::default(),
             leds: if c.dry_run { c.leds.map(|m| m & hid_input::leds::ALL) } else { None },
@@ -171,7 +179,10 @@ impl HidEngine {
             *a = identity;
         }
         if let Some(dir) = &self.descriptor_dir {
-            move_kept_files(dir, &listed.addr, &identity.addr);
+            match &self.saver {
+                Some(saver) => hid_files::move_kept_files_later(dir, &listed.addr, &identity.addr, saver),
+                None => hid_files::move_kept_files(dir, &listed.addr, &identity.addr),
+            }
         }
         tracing::info!("hid: an LE keyboard or mouse is listed with its identity address from now on");
         let _ = self.events.send(HostEvent::Hid(HidEvent::Identity { listed, identity }));
@@ -292,10 +303,7 @@ impl HidEngine {
         if let Some(dir) = &self.descriptor_dir
             && current.decoder.is_some()
         {
-            let saved = hid_files::write_descriptor(dir, addr, instance, descriptor);
-            if let Err(e) = saved {
-                tracing::debug!("hid: the report descriptor was not kept ({})", e.kind());
-            }
+            hid_files::save_descriptor(dir, addr, instance, descriptor, self.saver.as_ref());
         }
     }
 
@@ -312,10 +320,8 @@ impl HidEngine {
         if self.kept_reports(addr) == reports {
             return;
         }
-        match hid_files::write_reports(dir, addr, reports) {
-            Ok(()) => tracing::debug!("hid: {} report handle(s) kept", reports.len()),
-            Err(e) => tracing::debug!("hid: the report handles were not kept ({})", e.kind()),
-        }
+        tracing::debug!("hid: keeping {} report handle(s)", reports.len());
+        hid_files::save_reports(dir, addr, reports, self.saver.as_ref());
     }
 }
 
@@ -657,7 +663,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (tx, _rx) = std::sync::mpsc::channel();
         let config = HidConfig { dry_run: true, descriptor_dir: Some(dir.clone()), ..HidConfig::default() };
-        let engine = HidEngine::new(Some(&config), Arc::default(), tx);
+        let engine = HidEngine::new(Some(&config), Arc::default(), tx, None);
         let a = [0, 0x11, 0x22, 0x33, 0x44, 0x55];
         // A keyboard without report IDs: modifiers, reserved, 6 keys
         let keyboard = [
@@ -699,7 +705,7 @@ mod tests {
             descriptor_dir: Some(dir.clone()),
             ..HidConfig::default()
         };
-        let engine = HidEngine::new(Some(&config), Arc::default(), tx);
+        let engine = HidEngine::new(Some(&config), Arc::default(), tx, None);
         assert!(engine.borrow().kept_reports(&rpa.addr).is_empty());
         let reports = [
             KeptReport { instance: 0, value_handle: 0x12, id: 1, kind: 1 },
@@ -737,7 +743,7 @@ mod tests {
         let config = HidConfig { dry_run: true, ..HidConfig::default() };
         let sink = sink_for(&config);
         let config = HidConfig { sink: Some(sink.clone()), ..config };
-        let engine = HidEngine::new(Some(&config), Arc::default(), tx);
+        let engine = HidEngine::new(Some(&config), Arc::default(), tx, None);
         let (a, b) = ([0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 6]);
         let mut d = Decoder::boot_keyboard();
         engine.borrow().input(b, None, |d| d.decode(&[0, 0, 4, 0, 0, 0, 0, 0]));
@@ -756,7 +762,8 @@ mod tests {
     #[test]
     fn a_link_is_ready_once_with_the_kind_of_its_descriptor() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let engine = HidEngine::new(Some(&HidConfig { dry_run: true, ..HidConfig::default() }), Arc::default(), tx);
+        let engine =
+            HidEngine::new(Some(&HidConfig { dry_run: true, ..HidConfig::default() }), Arc::default(), tx, None);
         let a = [0, 1, 2, 3, 4, 5];
         let mut link = Link::new(a);
         // Not open yet, then open without a descriptor: not ready
@@ -780,7 +787,7 @@ mod tests {
     fn dry_run_lights_come_from_the_test_hook() {
         let (tx, _rx) = std::sync::mpsc::channel();
         let config = HidConfig { dry_run: true, leds: Some(0xFD), ..HidConfig::default() };
-        let engine = HidEngine::new(Some(&config), Arc::default(), tx.clone());
+        let engine = HidEngine::new(Some(&config), Arc::default(), tx.clone(), None);
         // Only the lights there are
         assert_eq!(engine.borrow().leds(), Some(0x05));
         // Windows' lock keys are never read in dry run
@@ -790,7 +797,8 @@ mod tests {
         engine.borrow().leds_sent(2);
         assert_eq!(engine.borrow().counters().leds.load(Ordering::Relaxed), 2);
         // Without the hook nothing is sent
-        let plain = HidEngine::new(Some(&HidConfig { dry_run: true, ..HidConfig::default() }), Arc::default(), tx);
+        let plain =
+            HidEngine::new(Some(&HidConfig { dry_run: true, ..HidConfig::default() }), Arc::default(), tx, None);
         assert_eq!(plain.borrow().leds(), None);
     }
 }

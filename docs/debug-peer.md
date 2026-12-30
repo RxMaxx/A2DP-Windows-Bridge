@@ -535,6 +535,10 @@ The suite `peer` has these cases:
 | `share-typing` | A keyboard and mouse reach the stand-in for Windows, report by report | a debug build |
 | `share-reconnect` | A device is switched off and reconnects | a debug build |
 | `share-private` | A device that changes its address pairs, and reconnects by its identity | a debug build |
+| `share-attached-again` | The stand-in disconnects from the virtual controller, and a new stand-in attaches the controller while BlueCaster streams to a headset. The paired device reconnects. | a debug build |
+| `share-windows-reset` | The stand-in resets its controller while a device is connected, then reconnects to the device immediately | a debug build |
+| `share-reset-repeated` | `share-typing` with an adapter that does not answer the first HCI Reset | a debug build |
+| `share-command-unanswered` | `share-reconnect` with an adapter that leaves one of the broker's own commands unanswered | a debug build |
 | `share-audio` | `share-typing` while BlueCaster streams to a headset | a debug build |
 | `share-classic-keyboard` | The stand-in finds, pairs and uses a classic keyboard and mouse, report by report | a debug build |
 | `share-classic-push` | Files from the stand-in arrive unchanged, in reasonable time and within Windows' share of the buffers | a debug build |

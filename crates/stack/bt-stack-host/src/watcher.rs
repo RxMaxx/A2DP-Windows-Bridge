@@ -3,6 +3,7 @@
 //! many of these lines by their first words (`diag.rs`, `flow.rs`): the
 //! wording is bt-host's and must stay.
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -41,6 +42,18 @@ pub struct Watcher {
     /// Keyboards and mice, if they may connect
     hid: Option<HidWatcher>,
     caps: Arc<dyn CapsObserver>,
+    /// The flush time the log told last
+    flush_told: Cell<Option<u16>>,
+}
+
+/// What becomes of audio the controller could not deliver
+fn flush_line(ms: u16, has: bool, developer_off: bool) -> String {
+    match ms {
+        0 if !has => "the controller cannot drop audio it could not deliver".into(),
+        0 if developer_off => "controller flush off (developer mode)".into(),
+        0 => "controller flush off (BLUECASTER_MEDIA_FLUSH_MS=0)".into(),
+        ms => format!("the controller drops audio it could not deliver within {ms} ms"),
+    }
 }
 
 impl Watcher {
@@ -53,7 +66,7 @@ impl Watcher {
         hid: Option<HidWatcher>,
         caps: Arc<dyn CapsObserver>,
     ) -> Watcher {
-        Watcher { shared, keys, bonds, devices, profiles, hid, caps }
+        Watcher { shared, keys, bonds, devices, profiles, hid, caps, flush_told: Cell::new(None) }
     }
 
     fn on_ready(&self, info: &ControllerInfo) {
@@ -79,7 +92,13 @@ impl Watcher {
     /// it: the core's send queue goes by it
     fn note_media_flush(&self) {
         let has = self.shared.update(|s| s.controller.non_flushable_packets());
-        media_flush::set_media_flush_applied(if has { media_flush::configured_media_flush_ms() } else { 0 });
+        let ms = if has { media_flush::configured_media_flush_ms() } else { 0 };
+        media_flush::set_media_flush_applied(ms);
+        let line = flush_line(ms, has, bt_api::media_tuning::media_flush_off());
+        // Each link sets it; what changed is told
+        if self.flush_told.replace(Some(ms)) != Some(ms) {
+            tracing::info!("A2DP media: {line}");
+        }
     }
 
     fn on_link_up(&self, addr: Addr, by_device: bool) {
@@ -318,6 +337,26 @@ impl Watcher {
             Note::CrossedLink => {
                 tracing::info!("the device was connecting at the same moment: connecting over its link");
             }
+            Note::StreamCommandRefused(r) => tracing::warn!(
+                "A2DP command rejected (signal 0x{:02x}, error 0x{:02x}{})",
+                r.signal,
+                r.code,
+                if r.by_us { ", remote's" } else { "" }
+            ),
+            Note::PairingAnswer { io_capability, oob_present, auth_requirements } => tracing::info!(
+                "pairing: the device answers IO capability {io_capability}, OOB {oob_present}, authentication requirements 0x{auth_requirements:02X}"
+            ),
+            Note::PinAsked => tracing::info!("pairing: the device asks for a PIN (legacy pairing)"),
+            Note::Paired(status::SUCCESS) => tracing::info!("pairing complete"),
+            Note::Paired(s) => tracing::warn!("pairing failed: 0x{s:02X} ({})", status::name(s)),
+            Note::Authenticated(status::SUCCESS) => tracing::info!("authentication complete"),
+            Note::Authenticated(s) => tracing::warn!("authentication failed: 0x{s:02X} ({})", status::name(s)),
+            Note::Encryption { status: status::SUCCESS, on } => {
+                tracing::info!("encryption {}", if on { "on" } else { "off" });
+            }
+            Note::Encryption { status: s, .. } => {
+                tracing::warn!("encryption failed: 0x{s:02X} ({})", status::name(s));
+            }
             Note::ChannelWaits => tracing::debug!("holding a channel request until its link is encrypted"),
             Note::ChannelsGoOn(n) => tracing::debug!("{n} held packet(s) delivered after encryption"),
             Note::ConfigStalled { cid, after } => tracing::warn!(
@@ -440,6 +479,10 @@ impl bt_stack::Observer for Watcher {
                 }
             }
             Event::CommandMissing { opcode, status } => self.shared.on_command_missing(*opcode, *status),
+            Event::ChannelsAnswered { status: status::SUCCESS } => {}
+            Event::ChannelsAnswered { status } => {
+                tracing::warn!("AFH host classification refused (0x{status:02x})");
+            }
             Event::CommandAnswered { opcode, status: Some(status) } => {
                 tracing::info!("command 0x{opcode:04X}: status 0x{status:02X}");
             }
@@ -464,6 +507,10 @@ impl bt_stack::Observer for Watcher {
         self.bonds.on_encrypted(addr.0, true, central)
     }
 
+    fn channels_known(&mut self, told: Option<[u8; 10]>, in_use: Option<[u8; 10]>) {
+        self.shared.afh.on_channels_known(told, in_use);
+    }
+
     fn ended(&mut self, why: &str, asked: bool) {
         if let Some(hid) = &self.hid {
             hid.ended();
@@ -485,5 +532,18 @@ impl bt_stack::Observer for Watcher {
             }
             self.shared.send(HostEvent::TransportFailed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::flush_line;
+
+    #[test]
+    fn the_flush_line_says_why_it_is_off() {
+        assert_eq!(flush_line(100, true, false), "the controller drops audio it could not deliver within 100 ms");
+        assert_eq!(flush_line(0, true, true), "controller flush off (developer mode)");
+        assert_eq!(flush_line(0, true, false), "controller flush off (BLUECASTER_MEDIA_FLUSH_MS=0)");
+        assert_eq!(flush_line(0, false, true), "the controller cannot drop audio it could not deliver");
     }
 }

@@ -127,7 +127,7 @@ impl MainWindow {
     fn nav_shown(&self, name: RouteName, cx: &App) -> bool {
         let settings = self.core.read(cx).snap().map(|s| &s.settings);
         match name {
-            RouteName::Mixer => app::mixer_shown(settings),
+            RouteName::Mixer => app::mixer_shown(settings, &crate::host::offers(cx)),
             RouteName::Developer => settings.is_some_and(|s| s.developer_mode),
             // In developer mode: the page offers the tools with their switches
             RouteName::Tools => settings.is_some_and(|s| s.developer_mode),

@@ -155,7 +155,7 @@ O cliente não precisa manter um estado próprio. Basta guardar o último snapsh
 | `update` | `update` |
 | `capture` | `capture` |
 | `hid_check` | `hid_checks` e `hid_rolled_back` |
-| `v1_running`, `verbose`, `crashes`, `hotkeys_failed`, `tray`, `audio_endpoints`, `outputs`, `outputs_channel`, `sink`, `pc_link`, `gaia`, `rate_test`, `hid_devices`, `hid_candidates`, `hid_passkey`, `hid_health` | o campo com esse nome |
+| `v1_running`, `verbose`, `crashes`, `works_report`, `hotkeys_failed`, `tray`, `tray_menu`, `audio_endpoints`, `outputs`, `outputs_channel`, `sink`, `le_sink`, `pc_link`, `gaia`, `rate_test`, `hid_devices`, `hid_candidates`, `hid_passkey`, `hid_health` | o campo com esse nome |
 
 - `stream.state` é um destes valores: `idle`, `connecting`, `streaming`, `reconnecting`, `error`.
 - `stream.message` informa o motivo na forma de uma [chave de mensagem](#errors-and-messages).

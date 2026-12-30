@@ -31,7 +31,7 @@ pub struct Path {
 }
 
 /// The devices with an interface, of all cables that run
-fn paths((a, b, c, d): (u32, u16, u16, [u8; 8])) -> Result<Vec<Path>, Error> {
+fn interfaces((a, b, c, d): (u32, u16, u16, [u8; 8])) -> Result<Vec<Path>, Error> {
     let guid = GUID::from_values(a, b, c, d);
     let mut length = 0;
     // SAFETY: the GUID and the length are valid for the call.
@@ -91,10 +91,20 @@ fn cable_of(path: &[u16]) -> Option<u32> {
     cable::number(&text(&id))
 }
 
+/// The devices that hand out the audio, of all cables that run
+pub fn paths() -> Result<Vec<Path>, Error> {
+    interfaces(INTERFACE_GUID)
+}
+
+/// The devices that tell the status, of all cables that run
+pub fn status_paths() -> Result<Vec<Path>, Error> {
+    interfaces(STATUS_INTERFACE_GUID)
+}
+
 /// The device that hands out the audio of cable `number`; without a number,
 /// that of the only cable or of the one with the lowest number
 pub fn path(number: Option<u32>) -> Result<Vec<u16>, Error> {
-    find(paths(INTERFACE_GUID)?, number)
+    find(paths()?, number)
 }
 
 fn find(paths: Vec<Path>, number: Option<u32>) -> Result<Vec<u16>, Error> {
@@ -123,7 +133,7 @@ impl Drop for StatusDevice {
 impl StatusDevice {
     /// Opens the device of cable `number` and checks the protocol
     pub fn open(number: u32) -> Result<Self, Error> {
-        let path = find(paths(STATUS_INTERFACE_GUID)?, Some(number))?;
+        let path = find(status_paths()?, Some(number))?;
         // SAFETY: the path ends with a zero.
         let handle = unsafe {
             CreateFileW(
@@ -179,7 +189,7 @@ mod tests {
     #[test]
     fn the_devices_can_be_listed() {
         for guid in [INTERFACE_GUID, STATUS_INTERFACE_GUID] {
-            assert!(paths(guid).unwrap().iter().all(|p| p.path.len() > 1));
+            assert!(interfaces(guid).unwrap().iter().all(|p| p.path.len() > 1));
         }
     }
 

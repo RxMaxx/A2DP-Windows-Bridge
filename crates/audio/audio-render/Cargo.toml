@@ -16,11 +16,17 @@ tracing.workspace = true
 [target.'cfg(windows)'.dependencies]
 win-sys.workspace = true
 wasapi = "0.26.0"
+# cable.rs: the device of BlueCaster's own cable, what its driver and this
+# say to each other, and from the voice rate to the cable's
+audio-capture.workspace = true
+audio-driver-proto.workspace = true
+resample.workspace = true
 
 [dev-dependencies]
 # render.rs tests: the microphone's chain on the render thread
 dsp.workspace = true
-# pull.rs is tested on every system
+# cable.rs and pull.rs are tested on every system
+audio-driver-proto.workspace = true
 resample.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

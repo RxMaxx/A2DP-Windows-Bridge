@@ -291,7 +291,7 @@ En el modo de desarrollador, **Todos los dispositivos de audio** también tiene 
 - Los paquetes se guardan en `logs\bundles\` de la carpeta de configuración. Se conservan los 3 más recientes.
 
 {: .note }
-Deje las capturas HCI desactivadas salvo que se las hayan pedido. Las capturas HCI conservan las direcciones Bluetooth y los nombres de dispositivo, pero no las claves de emparejamiento.
+Deje las capturas HCI desactivadas salvo que se las hayan pedido. Las capturas HCI del paquete no contienen audio, direcciones Bluetooth, nombres de dispositivos ni claves de emparejamiento. Si incluye las capturas HCI y ha usado **Leer datos del chip** en el modo de desarrollador, el paquete también contiene ese informe, con la dirección del adaptador.
 
 #### Registro continuo {#always-recorded}
 
@@ -338,7 +338,7 @@ Un adaptador que BlueCaster no puede usar (algunos modelos de MediaTek, Qualcomm
 | Pestaña | Ajustes |
 |:--------|:--------|
 | General | Apariencia: Idioma, tema (Sistema / Claro / Oscuro), orden de los dispositivos (Por nombre / Según se añadieron)<br>Inicio: **Iniciar con Windows** e **Iniciar en la bandeja** (consulte [Iniciar con Windows](#autostart)), **Minimizar en la bandeja del sistema** y **Abrir la ventana de la bandeja desde** (consulte [Bandeja y panel desplegable](#tray))<br>Notificaciones: **Notificar cuando se conecta un dispositivo** (activado de forma predeterminada); **Avisar cuando la batería esté baja**: **Por debajo del 20%** (el valor predeterminado), **Por debajo del 10%**, **Por debajo del 5%** o **Nunca**, una vez por conexión<br>**Pedir un informe cuando un dispositivo funcione bien** (activado de forma predeterminada): Inicio pregunta tras 30 minutos de reproducción sin problemas en al menos dos días. El informe se abre en el navegador y no se envía nada hasta que usted lo envíe |
-| Atajos | Atajos para **Conectar o desconectar**, **Desconectar**, **Cambiar al siguiente dispositivo**, **Silenciar o activar el micrófono**, **Activar o desactivar el ecualizador**, **Abrir BlueCaster**, **Abrir o cerrar la ventana de la bandeja** y **Restablecer el retraso del audio** (consulte [Retardo que aumenta](#growing-delay)). |
+| Atajos | Atajos para **Conectar o desconectar**, **Desconectar**, **Cambiar al siguiente dispositivo**, **Subir el volumen**, **Bajar el volumen**, **Silenciar o activar el micrófono**, **Cambiar el modo del micrófono de los auriculares**, **Activar o desactivar el ecualizador**, **Abrir BlueCaster**, **Abrir o cerrar la ventana de la bandeja** y **Restablecer el retraso del audio** (consulte [Retardo que aumenta](#growing-delay)). |
 | Actualizaciones | **Buscar actualizaciones**, **Buscar actualizaciones al iniciar**, **Incluir versiones preliminares al buscar actualizaciones**, **Actualizar ahora** (consulte [Actualizaciones](#updates)) |
 | Avanzado | **Modo de desarrollador** (consulte [Opciones avanzadas y modo de desarrollador](advanced#developer-mode)), **Abrir la carpeta de configuración**, **Ejecutar la configuración inicial**, **Crear copia**, **Restaurar**, **Restablecer todos los ajustes** |
 
@@ -357,7 +357,7 @@ El **Asistente de configuración** se abre en el primer inicio, hasta que lo ter
 
 - **Haga clic con el botón izquierdo** en el icono de la bandeja para abrir el panel desplegable.
 - **Haga clic con el botón derecho** para abrir el menú: **Abrir BlueCaster**, sus dispositivos (haga clic en uno para conectarlo; si hay más de 10, los demás están en **Más dispositivos**), los modos de **Control de ruido** mientras transmite a unos auriculares con control de ruido, **Desconectar** y **Salir**.
-- Mientras transmite, el menú también puede mostrar **Silenciar micrófono** (si hay configurado un micrófono de auriculares), **Ecualizador** (si el dispositivo tiene un [ecualizador](#equalizer) configurado) y **Restablecer el retraso del audio** (consulte [Retardo que aumenta](#growing-delay)).
+- Mientras transmite, el menú también puede mostrar **Volumen** (si los auriculares informan de su volumen), **Micrófono de los auriculares** con sus modos (si **Micrófono para las apps** está configurado), **Ecualizador** (si el dispositivo tiene un [ecualizador](#equalizer) configurado) y **Restablecer el retraso del audio** (consulte [Retardo que aumenta](#growing-delay)).
 - En el modo de desarrollador, active **Desarrollador > Funciones > Mostrar el nivel de batería en el icono de la bandeja** para mostrar como número el nivel de batería del dispositivo al que se transmite. Si el dispositivo no informa del nivel de batería, se mantiene el icono de BlueCaster.
 
 ### Cambiar el adaptador desde la bandeja {#tray-adapter}
@@ -402,10 +402,11 @@ En Linux cambia lo siguiente con respecto a Windows:
 - **Origen de salida:** Elija **Predeterminado del sistema**, un dispositivo de sonido, una aplicación o el dispositivo virtual **BlueCaster**. Con el dispositivo virtual, el sonido se oye solo en los auriculares. No necesita un cable virtual. Para capturar el sonido se necesita [PipeWire](setup#linux-sound).
 - **Volumen:** **Sincronizar volumen de Windows** se llama **Sincronizar volumen del sistema**.
 - **Botones de los auriculares:** Los botones controlan el reproductor que está sonando o el último que usó. El reproductor debe ser compatible con los controles multimedia de su escritorio.
-- **Actualizaciones:** En Linux, BlueCaster no busca actualizaciones. Para actualizarlo, compile la nueva versión e [instale sus paquetes](setup#linux-package).
+- **Actualizaciones:** BlueCaster avisa cuando hay una versión nueva, pero no puede instalarla. Descargue los paquetes nuevos desde la página de versiones o, si no los hay para su sistema, compílelos. Después, [instale los paquetes](setup#linux-package).
 - **Carpeta de configuración:** BlueCaster guarda su configuración en `~/.config/bluecaster`.
 - **Controladores:** Linux no necesita ningún controlador, así que BlueCaster no muestra los botones del controlador ni puede importar emparejamientos de Windows.
-- **Aún no disponible:** Los atajos de teclado y el uso del micrófono de los auriculares desde la ventana. Para usar el micrófono, inicie BlueCaster desde la [línea de comandos](setup#linux-microphone).
+- **Micrófono:** Elija **BlueCaster Microphone** como micrófono en su aplicación. El micrófono de los auriculares solo se activa mientras una aplicación está grabando. BlueCaster necesita [acceso directo al adaptador](setup#linux-microphone).
+- **Atajos de teclado:** El escritorio debe permitir que las aplicaciones registren atajos, como hacen las versiones actuales de GNOME y KDE Plasma. En otros escritorios, la **Configuración** no tiene la pestaña **Atajos**. Use Super en lugar de Win. Es posible que el escritorio le pida que confirme los atajos. También puede cambiarlos en la configuración del escritorio.
 
 ## macOS (experimental) {#macos}
 
@@ -413,18 +414,18 @@ BlueCaster para macOS aún no se ha probado con adaptadores Bluetooth ni auricul
 
 En un Mac cambia lo siguiente con respecto a Windows:
 
-- **Barra de menús:** BlueCaster tiene un icono en la barra de menús en lugar del icono de la bandeja y el panel desplegable. El menú muestra el estado de la conexión y el nivel de batería. Desde el menú también puede conectar o desconectar un dispositivo, silenciar el micrófono, restablecer el retraso del audio, cambiar el control de ruido, abrir BlueCaster o salir de la aplicación.
+- **Barra de menús:** BlueCaster tiene un icono en la barra de menús en lugar del icono de la bandeja y el panel desplegable. El menú muestra el estado de la conexión y el nivel de batería. Desde el menú también puede conectar o desconectar un dispositivo, cambiar el volumen, cambiar el modo del micrófono de los auriculares, restablecer el retraso del audio, activar o desactivar el ecualizador, cambiar el control de ruido, abrir BlueCaster o salir de la aplicación.
 - **Al cerrar la ventana:** El audio continúa y BlueCaster permanece en el Dock. Haga clic en el icono del Dock para volver a abrir la ventana. Para detener BlueCaster, elija **Salir de BlueCaster** o pulse Cmd+Q.
 - **Inicio automático:** Active **Configuración > General > Abrir al iniciar sesión**. La ventana de BlueCaster se abre cada vez que inicia sesión en el Mac.
 - **Ajustes:** También puede elegir **BlueCaster > Ajustes…** en la barra de menús o pulsar Cmd+, (coma).
 - **Atajos de teclado:** Use Control, Opción y Comando en lugar de Ctrl, Alt y Win.
 - **Notificaciones:** macOS le pide permiso cuando BlueCaster va a mostrar la primera notificación. Si no permite las notificaciones, las opciones de notificación no aparecen en **Configuración**. Puede cambiar su elección en **Ajustes del Sistema > Notificaciones**.
-- **Origen de salida:** Elija **Predeterminado del sistema**, un dispositivo de sonido o un dispositivo virtual. BlueCaster no puede enviar el sonido de una sola aplicación ni el de un dispositivo de salida que también tenga micrófono, como unos auriculares USB con micrófono.
+- **Origen de salida:** Elija **Predeterminado del sistema**, un dispositivo de sonido, un dispositivo virtual o una aplicación. Una aplicación aparece en la lista cuando ya ha reproducido sonido. Para Safari, elija **com.apple.WebKit.GPU** mientras una página web reproduce sonido. El envío del sonido de una aplicación, o de un dispositivo de salida que también tenga micrófono (como unos auriculares USB con micrófono), aún no se ha probado en un Mac.
 - **Volumen:** **Sincronizar volumen de Windows** se llama **Sincronizar volumen del sistema**.
-- **Actualizaciones:** En macOS, BlueCaster no busca actualizaciones. Para actualizarlo, sustituya la aplicación por la nueva versión.
+- **Actualizaciones:** BlueCaster avisa cuando hay una versión nueva, pero no puede instalarla. Descargue la nueva versión desde la página de versiones o, si no la hay para macOS, [compílela](building#macos). Después, sustituya la aplicación anterior.
 - **Carpeta de configuración:** BlueCaster guarda su configuración en `~/Library/Application Support/BlueCaster`.
 - **Controladores:** macOS no necesita ningún controlador, así que BlueCaster no muestra los botones del controlador ni puede importar emparejamientos de Windows.
-- **Aún no disponible:** El envío del sonido de una sola aplicación y los botones de reproducción/pausa y de cambio de pista de los auriculares.
+- **Botones de los auriculares:** Para controlar la reproducción con los botones de reproducción/pausa y de cambio de pista de los auriculares, active **Desarrollador > Funciones > Controlar la reproducción con los botones del dispositivo de audio** en el modo de desarrollador. Esta función aún no se ha probado en un Mac.
 
 ## Carpeta de configuración {#settings-folder}
 
@@ -900,6 +901,7 @@ BlueCaster busca versiones nuevas en GitHub Releases, como máximo una vez al d�
 - **Más tarde** deja la actualización en Configuración hasta que salga la siguiente versión.
 - **Actualizar ahora** descarga la actualización firmada. Si hay un dispositivo de audio conectado, BlueCaster espera a que el dispositivo se desconecte. Después, BlueCaster instala la nueva versión y se reinicia automáticamente.
 - Una copia portable tiene en su lugar **Abrir la página de descarga**.
+- En Linux y macOS, BlueCaster avisa cuando hay una versión nueva, pero no puede instalarla.
 
 ## Solución de problemas
 

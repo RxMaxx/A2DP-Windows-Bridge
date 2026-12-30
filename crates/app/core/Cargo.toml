@@ -13,6 +13,8 @@ name = "bluecaster_core"
 default = ["le-game-codec"]
 # Game Mode (vendor codec, experimental): see bluecaster-core-exe
 le-game-codec = ["pipeline/le-game-codec"]
+# For the tests of other crates: a stream that no session runs
+test-support = []
 
 [dependencies]
 # The stack's API (roles, data types), and what a stack is started with
@@ -80,6 +82,8 @@ zeroize = "1"
 bt-host.workspace = true
 
 [dev-dependencies]
+# Any message, file and text
+proptest = "1"
 # The tests run on the stand-in
 os-api = { workspace = true, features = ["fake"] }
 # The real one, for the tests run by hand that read this PC (ignored)

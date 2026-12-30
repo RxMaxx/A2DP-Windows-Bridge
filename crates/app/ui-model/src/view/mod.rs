@@ -8,6 +8,8 @@ pub mod buds;
 pub mod chain;
 pub mod charts;
 pub mod codec_details;
+pub mod codec_test;
+pub mod codec_tree;
 pub mod codecs;
 pub mod developer;
 pub mod devices;

@@ -7,6 +7,7 @@
 //! | `pairing\windows_le_keys.txt` | [`le_import`] |
 //! | `pairing\le_audio_csip.txt` | [`le_sets`] |
 //! | `pairing\le_gatt_cache.txt` | [`le_gatt_cache`] |
+//! | `pairing\hearing_aid_pairs.txt` | [`asha_pairs`] |
 //! | `devices\hid_descriptors\*` | [`hid_files`] |
 //!
 //! Two callers share these files. A running stack holds the link keys and
@@ -30,6 +31,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod asha_pairs;
 pub mod hid_files;
 pub mod le_bond_file;
 pub mod le_gatt_cache;

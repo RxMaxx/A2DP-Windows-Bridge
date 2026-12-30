@@ -3,14 +3,13 @@
 //! The output list also has BlueCaster's own device ([`OWN_DEVICE`]). It only
 //! exists while a capture of it runs (audio-capture creates it), but it can be
 //! chosen, and made the default device, at any time. The same goes for its
-//! own microphone ([`OWN_MICROPHONE`], which audio-render creates), but no
+//! own microphone ([`OWN_MICROPHONE`], [`crate::OwnMicrophone`]), but no
 //! list has it: the input devices are what BlueCaster can send, and sending
 //! the headphones their own microphone is no use.
-//!
-//! Telling who records is not there yet.
 
 use std::sync::{Mutex, PoisonError};
 
+use crate::microphone::OwnMicrophone;
 pub use crate::volume::EndpointVolume;
 use crate::watch::{self, Devices, Entry, Side};
 use crate::{CaptureError, DeviceInfo, EndpointRole, MixFormat};
@@ -169,15 +168,17 @@ pub fn set_default_capture_device(id: &str, _role: EndpointRole) -> Result<(), C
 }
 
 /// Whether an application records from the input side of the output device
-/// `id`. An error rather than "nobody does", which is not known
-pub fn mic_capture_active(_id: &str) -> Result<Option<bool>, CaptureError> {
-    Err(CaptureError::Unsupported("telling who records"))
+/// `id`; None if it has none. From BlueCaster's own microphone nobody does
+/// while it does not exist.
+pub fn mic_capture_active(id: &str) -> Result<Option<bool>, CaptureError> {
+    let recorded = || OwnMicrophone::shown().is_some_and(|m| m.recorded());
+    Ok(paired_capture_device(id).map(|_| recorded()))
 }
 
-/// Who records from the input side of `id`, for the log; empty when that
-/// cannot be read
-pub fn mic_recorders(_id: &str) -> Vec<String> {
-    Vec::new()
+/// Who records from the input side of `id`, for the log
+pub fn mic_recorders(id: &str) -> Vec<String> {
+    let own = paired_capture_device(id).and_then(|_| OwnMicrophone::shown());
+    own.map(|m| m.recorders()).unwrap_or_default()
 }
 
 /// Sample rate of an output device (None = the default one); None if it
@@ -246,6 +247,7 @@ mod tests {
         assert_eq!(paired_capture_device(OWN_MICROPHONE).as_deref(), Some(OWN_MICROPHONE));
         for id in ["", OWN_DEVICE, "alsa_output.pci"] {
             assert_eq!(paired_capture_device(id), None);
+            assert_eq!(mic_capture_active(id).unwrap(), None);
         }
     }
 

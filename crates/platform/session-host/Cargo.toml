@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 audio-capture.workspace = true
+# devices: the output devices' stable IDs
+audio-devices.workspace = true
 pcm-link.workspace = true
 # render: the headset microphone's renderer (WASAPI, drift control) and WAV file
 audio-render.workspace = true
@@ -40,6 +42,8 @@ mac-sys.workspace = true
 # The media players of the user's session, and the desktop's notifications
 [target.'cfg(target_os = "linux")'.dependencies]
 linux-sys.workspace = true
+# own_microphone: the voice to the rate of BlueCaster's own microphone
+resample.workspace = true
 
 # tests/mpris.rs, notifications.rs: a D-Bus of the test's own
 [target.'cfg(target_os = "linux")'.dev-dependencies]

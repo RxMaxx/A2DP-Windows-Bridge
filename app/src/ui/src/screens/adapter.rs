@@ -437,7 +437,7 @@ impl Adapter {
 
     /// A prefilled chip report in the browser, with the probe report in it.
     /// One too long for the URL goes on the clipboard (the issue's text
-    /// says so) and is shown in Explorer, to paste or drag into it (#498,
+    /// says so) and its folder is opened, to paste or drag into it (#498,
     /// #518)
     fn report_chip(a: &AdapterInfo, r: &ProbeResult, version: String, cx: &mut App) {
         let info =

@@ -30,7 +30,10 @@ impl Shared {
                 let in_use = map.map(|m| m.iter().map(|b| b.count_ones()).sum::<u32>());
                 tracing::debug!("radio: AFH mode {}, {in_use:?} channels in use", u8::from(*adaptive));
                 if self.update(|s| s.is_target(addr)) {
-                    self.stats.with_radio(|r| (r.afh_in_use, r.afh_map) = (in_use, map));
+                    // Where the packets' tries tell which map is in force, that one
+                    let shown = self.afh.by_tries().filter(|_| answered).or(map);
+                    let in_use = shown.map(|m| m.iter().map(|b| b.count_ones()).sum::<u32>());
+                    self.stats.with_radio(|r| (r.afh_in_use, r.afh_map) = (in_use, shown));
                     if answered && self.afh.on_map(addr, read.as_ref()) {
                         self.update(|s| s.afh_in_force = true);
                         self.changed.notify_all();

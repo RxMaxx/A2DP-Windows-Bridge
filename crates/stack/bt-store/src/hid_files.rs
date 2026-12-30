@@ -33,12 +33,24 @@ pub fn descriptor_file(dir: &Path, addr: &[u8; 6], instance: usize) -> PathBuf {
 /// handles, [`reports_file`])
 pub fn forget_descriptors(dir: &Path, addr: &[u8; 6]) {
     let name: String = addr.iter().map(|b| format!("{b:02X}")).collect();
-    saver::settle();
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for e in entries.flatten() {
-        let file = e.file_name().to_string_lossy().into_owned();
-        if kept_file_of(&file, &name).is_some() {
-            let _ = saver::delete(&e.path());
+    // Dropped last, which waits for the disk
+    let saver = Saver::running();
+    // First those that wait for the disk: they are in the folder later
+    let mut files = saver::not_written_yet();
+    files.retain(|f| f.parent() == Some(dir));
+    files.extend(std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()));
+    files.sort();
+    files.dedup();
+    for file in files {
+        let kept = file.file_name().is_some_and(|f| {
+            let f = f.to_string_lossy();
+            // Also what a killed process left of one
+            kept_file_of(f.strip_suffix(".tmp").unwrap_or(&f), &name).is_some()
+        });
+        match &saver {
+            Some(saver) if kept => saver::delete_later(saver, &file),
+            None if kept => drop(saver::delete(&file)),
+            _ => {}
         }
     }
 }
@@ -72,7 +84,7 @@ pub fn move_kept_files_later(dir: &Path, from: &[u8; 6], to: &[u8; 6], saver: &A
     let descriptors = (0..INSTANCES_MAX).map(|i| [from, to].map(|a| descriptor_file(dir, a, i)));
     for [old, new] in descriptors.chain([[from, to].map(|a| reports_file(dir, a))]) {
         if let Ok(data) = read(&old) {
-            saver.rename(&old, &new, data, |path, data| log_kept(to_disk(path, data)));
+            saver.rename(&old, &new, data, |path, data| log_kept(saver::replace(path, data)));
         }
     }
 }
@@ -139,11 +151,6 @@ fn read(file: &Path) -> std::io::Result<Vec<u8>> {
     })
 }
 
-/// Writes the file; its folder is made if needed
-fn to_disk(file: &Path, data: &[u8]) -> std::io::Result<()> {
-    file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(file, data))
-}
-
 fn log_kept(written: std::io::Result<()>) -> Result<(), ()> {
     written.map_err(
         |e| tracing::debug!(target: LOG_TARGET, "hid: a report descriptor or the report handles were not kept ({})", e.kind()),
@@ -152,14 +159,14 @@ fn log_kept(written: std::io::Result<()>) -> Result<(), ()> {
 
 /// Keeps a device's report descriptor in `dir`, which is made if needed
 pub fn write_descriptor(dir: &Path, addr: &[u8; 6], instance: usize, descriptor: &[u8]) -> std::io::Result<()> {
-    saver::write(&descriptor_file(dir, addr, instance), descriptor, to_disk)
+    saver::write(&descriptor_file(dir, addr, instance), descriptor, saver::replace)
 }
 
 /// [`write_descriptor`] on the thread of `saver` (None: here); a failure is
 /// logged
 pub fn save_descriptor(dir: &Path, addr: &[u8; 6], instance: usize, descriptor: &[u8], saver: Option<&Arc<Saver>>) {
     let file = descriptor_file(dir, addr, instance);
-    saver::save(saver, &file, descriptor.to_vec(), |file, data| log_kept(to_disk(file, data)));
+    saver::save(saver, &file, descriptor.to_vec(), |file, data| log_kept(saver::replace(file, data)));
 }
 
 /// The report handles kept of a device in `dir`; empty when none are
@@ -170,14 +177,14 @@ pub fn read_reports(dir: &Path, addr: &[u8; 6]) -> Vec<KeptReport> {
 
 /// Keeps a device's report handles in `dir`, which is made if needed
 pub fn write_reports(dir: &Path, addr: &[u8; 6], reports: &[KeptReport]) -> std::io::Result<()> {
-    saver::write(&reports_file(dir, addr), format_reports(reports).as_bytes(), to_disk)
+    saver::write(&reports_file(dir, addr), format_reports(reports).as_bytes(), saver::replace)
 }
 
 /// [`write_reports`] on the thread of `saver` (None: here); a failure is
 /// logged
 pub fn save_reports(dir: &Path, addr: &[u8; 6], reports: &[KeptReport], saver: Option<&Arc<Saver>>) {
     let data = format_reports(reports).into_bytes();
-    saver::save(saver, &reports_file(dir, addr), data, |file, data| log_kept(to_disk(file, data)));
+    saver::save(saver, &reports_file(dir, addr), data, |file, data| log_kept(saver::replace(file, data)));
 }
 
 #[cfg(test)]
@@ -206,12 +213,12 @@ mod tests {
         assert_eq!((kept(&listed), kept(&identity)), (none.clone(), all.clone()));
         assert!(!dir.exists());
         drop(busy);
-        saver.wait();
+        saver::settle();
         assert_eq!((kept(&listed), kept(&identity)), (none.clone(), all.clone()));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
         // Back again, from the disk
         move_kept_files_later(&dir, &identity, &listed, &saver);
-        saver.wait();
+        saver::settle();
         assert_eq!((kept(&listed), kept(&identity)), (all, none.clone()));
         // Forgotten for good, whatever still waits
         save_descriptor(&dir, &listed, 0, &[7], Some(&saver));
@@ -219,5 +226,26 @@ mod tests {
         assert_eq!(kept(&listed), none);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    mod fuzz {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+            /// Any lines; what is taken is written so that it is read the same
+            #[test]
+            fn any_reports(text in prop_oneof![
+                "([0-9]{1,2} [0-9]{1,5} [0-9]{1,3} [0-4]( 1)?\n){0,80}",
+                "[ -~é\n]{0,120}",
+            ]) {
+                let reports = parse_reports(&text);
+                prop_assert!(reports.len() <= KEPT_REPORTS_MAX);
+                prop_assert_eq!(parse_reports(&format_reports(&reports)), reports);
+            }
+        }
     }
 }

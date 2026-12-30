@@ -4,7 +4,9 @@
 
 use std::collections::VecDeque;
 
-use audio_driver_proto::{ALL_CAPABILITIES, FLAG_END, FLAG_PROTECTED, Format as StreamFormat};
+use audio_driver_proto::{
+    ALL_CAPABILITIES, CAP_WRITE, FLAG_END, FLAG_PROTECTED, Format as StreamFormat, WriteHeader, Written,
+};
 
 use super::*;
 use crate::ClockRate;
@@ -20,6 +22,8 @@ struct Driver {
     /// The rate corrections it got, and what it answers
     rates: Vec<i32>,
     rate: Result<(), Code>,
+    /// The writes it got
+    writes: Vec<Vec<u8>>,
     /// What Port::open answers
     open: Result<(), Code>,
     handles: usize,
@@ -49,6 +53,7 @@ impl FakePort {
             status: Status::default(),
             rates: Vec::new(),
             rate: Ok(()),
+            writes: Vec::new(),
             open: Ok(()),
             handles: 0,
             opened: 0,
@@ -177,6 +182,15 @@ impl Device for FakeDevice {
         let mut driver = self.handle.0.driver();
         driver.rates.push(ppb);
         driver.rate
+    }
+
+    fn write(&self, input: &[u8]) -> Result<Vec<u8>, Code> {
+        let mut driver = self.handle.0.driver();
+        if let Some(code) = driver.failure {
+            return Err(code);
+        }
+        driver.writes.push(input.to_vec());
+        Ok(Written { fill: 7, recording: 44_100, restarts: 1, skipped: 2 }.to_bytes().to_vec())
     }
 
     fn begin(&mut self) -> Result<(), Code> {
@@ -594,7 +608,7 @@ fn a_driver_without_the_correction_gets_none() {
     let port = FakePort::new();
     let ours = VersionInfo::current([1, 0, 0, 0]);
     port.driver().version = VersionInfo { capabilities: ours.capabilities & !CAP_RATE, ..ours }.to_bytes().to_vec();
-    let (_, told) = connect(&port, None, &Arc::default()).unwrap();
+    let (_, told) = connect(&port, None, &Arc::default(), CAP_READ).unwrap();
     assert!(!told.rate && told.status.is_some());
 }
 
@@ -616,10 +630,66 @@ fn a_cable_in_the_diagnostics() {
         held_ms: 4,
         levels: [-DECIBEL * 6, SILENT],
         rate_ppb: -12_500,
+        ..Status::default()
     };
     assert_eq!(
         describe(Some(1), Some(&status)),
         "Cable 1: playing 48000 Hz 24 bit, recording 48000 Hz 16 bit, copy-protected, read directly yes; \
          volume -6.0 dB / silent; -12.5 ppm; frames late 1, lost 2, unread 3; waited 4 ms"
     );
+    let written = Status { writer: Some(S16), fill: 1900, restarts: 1, skipped: 5, ..Status::default() };
+    let line = describe(Some(1), Some(&written));
+    let part = "read directly no, written directly at 48000 Hz (1900 frames ahead, 1 restarts, 5 left out); volume";
+    assert!(line.contains(part), "{line}");
+}
+
+#[test]
+fn a_microphone_is_taken_and_given_back() {
+    let port = FakePort::new();
+    let mut microphone = Microphone::open(port.clone(), 2).unwrap();
+    let written = microphone.write(48_000, 40_000, &[[1, -1], [256, 0]]).unwrap();
+    assert_eq!(written, Written { fill: 7, recording: 44_100, restarts: 1, skipped: 2 });
+    let input = port.driver().writes.pop().unwrap();
+    let (header, audio) = audio_driver_proto::check::write(&input).unwrap();
+    assert_eq!(header, WriteHeader { format: S16, target_us: 40_000 });
+    assert_eq!(audio, [1, 0, 0xFF, 0xFF, 0, 1, 0, 0]);
+    microphone.set_rate(-5).unwrap();
+    assert_eq!(port.driver().rates, [-5]);
+    // Windows wants the device: the handle has to go
+    assert!(!microphone.wanted_back());
+    let notice = {
+        let port = port.clone();
+        thread::spawn(move || port.notice(Notice::QueryRemove))
+    };
+    while !microphone.wanted_back() {
+        thread::sleep(Duration::from_millis(1));
+    }
+    drop(microphone);
+    assert_eq!(notice.join().unwrap(), 0);
+    // And it is not taken again at once
+    assert!(Microphone::open(port, 2).is_err());
+}
+
+#[test]
+fn a_microphone_that_cannot_be_taken_is_refused() {
+    let refused = |change: &dyn Fn(&mut Driver)| {
+        let port = FakePort::new();
+        change(&mut port.driver());
+        let refused = Microphone::open(port.clone(), 1).is_err();
+        assert_eq!(port.driver().handles, 0);
+        refused
+    };
+    assert!(!{
+        let port = FakePort::new();
+        Microphone::open(port, 1).is_err()
+    });
+    assert!(refused(&|d| d.status.reader = true));
+    assert!(refused(&|d| d.status.writer = Some(S16)));
+    let ours = VersionInfo::current([1, 0, 0, 0]);
+    let old = VersionInfo { capabilities: ours.capabilities & !CAP_WRITE, ..ours };
+    assert!(refused(&move |d| d.version = old.to_bytes().to_vec()));
+    // A program that writes keeps readers off, too
+    let port = FakePort::new();
+    port.driver().status.writer = Some(S16);
+    assert!(Opened::open(port, None, &options(None, false)).is_err());
 }

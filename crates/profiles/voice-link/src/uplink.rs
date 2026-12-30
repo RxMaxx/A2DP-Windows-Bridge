@@ -4,8 +4,10 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use audio_capture::{Format, SampleFormat, Sink};
+use audio_driver_proto::rate::Control;
 
 use crate::resample::Resampler;
 use audio_render::drift::Primed;
@@ -86,6 +88,39 @@ pub struct UplinkConsumer {
     process: Option<Process>,
     /// Sees what goes to the encoder (the rate and the samples)
     watch: Option<Watch>,
+    pace: Option<Pace>,
+}
+
+/// Makes the source run this many ppm faster than the PC's clock, and tells
+/// whether it does ([`audio_capture::ClockRate::follow`])
+pub type SourceClock = Box<dyn Fn(i32) -> bool + Send>;
+
+/// The source runs as fast as the headphones take the samples, so the drift
+/// control has none to drop or repeat
+struct Pace {
+    source: SourceClock,
+    control: Control,
+    start: Instant,
+}
+
+impl Pace {
+    /// Where the drift control likes the queue, too: it looks at the level
+    /// just before a capture packet comes, this at the average
+    const TARGET_US: u32 = (PREFILL_MS + TOLERANCE_MS) * 1000;
+
+    fn new(source: SourceClock) -> Pace {
+        Pace { source, control: Control::new(Self::TARGET_US), start: Instant::now() }
+    }
+
+    /// `queued_us`: how much audio waits, `now_us` after the start
+    fn observe(&mut self, now_us: u64, queued_us: u32) {
+        if let Some(ppb) = self.control.observe(now_us, queued_us)
+            && !(self.source)(ppb / 1000)
+        {
+            // The drift control does it, and leaves the queue where it likes
+            self.control = Control::new(Self::TARGET_US);
+        }
+    }
 }
 
 /// A watcher of the samples popped: on the encoder's thread, so it must not
@@ -122,6 +157,7 @@ impl UplinkSink {
             tap: None,
             process: None,
             watch: None,
+            pace: None,
         };
         (sink, consumer)
     }
@@ -207,7 +243,20 @@ impl UplinkConsumer {
     /// repeats a sample now and then to keep the queue near the prefill
     /// (the capture runs on another clock than the Bluetooth link).
     pub fn pop(&mut self, out: &mut [i16]) -> usize {
+        let now_us = self.pace.as_ref().map_or(0, |p| p.start.elapsed().as_micros() as u64);
+        self.pop_at(now_us, out)
+    }
+
+    /// `now_us`: since the pace was set
+    fn pop_at(&mut self, now_us: u64, out: &mut [i16]) -> usize {
+        let queued = self.consumer.slots();
         let r = self.primed.pull(&mut self.consumer, out);
+        // Not while the queue fills up at the start or after an underrun
+        if let Some(pace) = self.pace.as_mut()
+            && r.zeros == 0
+        {
+            pace.observe(now_us, (queued as u64 * 1_000_000 / u64::from(self.rate)) as u32);
+        }
         let s = &self.shared;
         s.popped.fetch_add(r.got as u64, Ordering::Relaxed);
         s.zeros.fetch_add(r.zeros as u64, Ordering::Relaxed);
@@ -231,6 +280,11 @@ impl UplinkConsumer {
     /// `process` changes every pop's samples before they go to the encoder
     pub fn set_process(&mut self, process: Process) {
         self.process = Some(process);
+    }
+
+    /// The source's clock follows the headphones' as far as `source` can
+    pub fn set_source_clock(&mut self, source: SourceClock) {
+        self.pace = Some(Pace::new(source));
     }
 
     /// `watch` sees every pop's samples as they go to the encoder
@@ -314,6 +368,58 @@ mod tests {
         assert_eq!(cons.pop(&mut out), 480);
         assert!(out.iter().all(|&s| s == 500));
         assert!(seen.lock().unwrap().iter().all(|&s| s == 500));
+    }
+
+    /// Half an hour of 10 ms packets from a source whose clock is `off` ppm
+    /// from the headphones', which take 7.5 ms at a time. Returns the
+    /// samples dropped and repeated after the first two minutes, and the
+    /// source's correction on average after that.
+    fn half_an_hour(off: i32, follows: bool) -> (u64, i32) {
+        let (mut sink, mut cons) = UplinkSink::new(16_000, 200);
+        let ppm = Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let asked = ppm.clone();
+        cons.set_source_clock(Box::new(move |p| {
+            asked.store(p, Ordering::Relaxed);
+            follows
+        }));
+        let fmt = Format { sample_rate: 16_000, channels: 1, sample_format: SampleFormat::I16 };
+        let packet = [0u8; 320];
+        let mut out = [0i16; 120];
+        // ns until the source's next packet
+        let mut next = 0.0;
+        let mut settled = 0;
+        // One pop more or less before a packet moves the correction
+        let mut sum = 0i64;
+        for pop in 0..240_000u64 {
+            let now = pop as f64 * 7_500_000.0;
+            while next <= now {
+                sink.audio(&packet, 160, fmt);
+                let faster = f64::from(off) + if follows { f64::from(ppm.load(Ordering::Relaxed)) } else { 0.0 };
+                next += 10_000_000.0 / (1.0 + faster / 1e6);
+            }
+            cons.pop_at(pop * 7500, &mut out);
+            let s = cons.stats();
+            assert_eq!(s.underruns, 0);
+            if pop == 16_000 {
+                settled = s.dropped + s.duplicated;
+            }
+            if pop >= 16_000 {
+                sum += i64::from(ppm.load(Ordering::Relaxed));
+            }
+        }
+        let s = cons.stats();
+        (s.dropped + s.duplicated - settled, (sum / 224_000) as i32)
+    }
+
+    #[test]
+    fn a_source_that_follows_loses_and_repeats_no_sample() {
+        for off in [0, 80, -150] {
+            let (corrected, ppm) = half_an_hour(off, true);
+            assert_eq!(corrected, 0, "{off} ppm");
+            assert!((ppm + off).abs() <= 5, "{ppm} for {off}");
+        }
+        // One that does not: the drift control does it, as ever
+        assert!(half_an_hour(80, false).0 > 1000);
     }
 
     #[test]

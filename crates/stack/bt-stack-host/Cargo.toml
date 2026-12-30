@@ -28,6 +28,8 @@ media-queue.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# Any bytes: tests named fuzz
+proptest = "1"
 # tests/: a controller and headphones made of its packets
 bt-proto.workspace = true
 # examples/host_smoke.rs: SBC over the virtual controller of bluecaster-emu

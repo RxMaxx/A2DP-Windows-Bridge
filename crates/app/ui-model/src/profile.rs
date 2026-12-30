@@ -550,12 +550,16 @@ pub fn validate_profile<S: AsRef<str>>(p: &Profile, taken: &[S]) -> ProfileProbl
     if p.capture_mode == "app" && p.app_exe.is_empty() {
         out.app = Some(Problem::new("error.no_app_selected"));
     }
-    // LE Audio streams loopback and virtual device capture only (the core
-    // refuses the stream otherwise)
-    if p.le_audio && p.capture_mode == "app" {
+    if !captures_apps(p) && p.capture_mode == "app" {
         out.app = Some(Problem::new("error.le_audio_capture"));
     }
     out
+}
+
+/// One application can be the source: not with LE Audio, where the core
+/// refuses the stream. A hearing aid is an LE device too and takes it.
+pub fn captures_apps(p: &Profile) -> bool {
+    !p.le_audio || p.hearing_aid
 }
 
 /// The profile as it is saved: trimmed name, normalised address

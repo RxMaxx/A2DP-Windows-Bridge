@@ -9,6 +9,7 @@ use bt_proto::l2cap::{CID_SIGNALING, Parsed, Signal, frame, parse_frame, parse_s
 use bt_proto::rtp;
 use bt_proto::sdp::{Element, Pdu, uuid};
 
+mod fuzz;
 mod hid;
 mod le;
 
@@ -46,6 +47,8 @@ struct Traits {
     seps: u8,
     /// No keyboards and mice
     no_hid: bool,
+    /// The control channel is refused
+    no_avrcp: bool,
 }
 
 struct Channel {
@@ -337,6 +340,9 @@ impl Sim {
 
     fn on_signal(&mut self, id: u8, s: Signal) {
         match s {
+            Signal::ConnectionRequest { psm: psm::AVCTP, scid } if self.t.no_avrcp => {
+                self.signal(id, Signal::ConnectionResponse { dcid: 0, scid, result: 2, status: 0 });
+            }
             Signal::ConnectionRequest { psm, scid } => {
                 let own = 0x80 + self.channels.len() as u16;
                 self.channels.push(Channel { psm, own, engine: scid });
@@ -536,10 +542,12 @@ fn from_the_page_to_the_last_packet() {
 fn the_link_is_told_of_step_by_step() {
     let mut s = Sim::connected(Traits::default());
     let up = Event::LinkUp { addr: A, handle: H, by_device: false };
-    let first = Event::Note { addr: A, note: Note::SecuresFirst };
+    let note = |note| Event::Note { addr: A, note };
     let encrypted = Event::Encrypted { addr: A, key_size: Some(16), aes_ccm: false };
-    assert_eq!(s.links[..3], [up, first, encrypted]);
-    assert!(matches!(s.links[3], Event::Signaling { handle: H, .. }));
+    let secured = [note(Note::Authenticated(0)), note(Note::Encryption { status: 0, on: true }), encrypted];
+    assert_eq!(s.links[..2], [up, note(Note::SecuresFirst)]);
+    assert_eq!(s.links[2..5], secured);
+    assert!(matches!(s.links[5], Event::Signaling { handle: H, .. }));
     let completed = s.e.controller_packets(A);
     assert!(completed.0 == 0 && completed.1 > 5);
     // The link's end comes before what follows from it
@@ -557,8 +565,13 @@ fn the_link_is_told_of_step_by_step() {
     s.e.probe();
     s.e.set_afh_channels([0xFF; 10]);
     s.run();
-    assert_eq!(s.take(), [Event::Probed]);
+    assert_eq!(s.take(), [Event::Probed, Event::ChannelsAnswered { status: 0 }]);
     assert_eq!(s.commands.last(), Some(&0x0C3F));
+    s.e.set_afh_channels([0; 10]);
+    assert!(s.e.next_command(s.now).is_some());
+    s.status(0x0C3F, status::UNSUPPORTED_PARAMETER);
+    s.run();
+    assert_eq!(s.take(), [Event::ChannelsAnswered { status: 0x11 }]);
 }
 
 #[test]
@@ -1141,6 +1154,21 @@ fn the_volume_goes_both_ways() {
     s.e.connect(s.now, A);
     s.run();
     assert_eq!(s.take_avrcp()[0].2, volume(70));
+}
+
+#[test]
+fn a_refused_control_channel_is_told() {
+    let mut s = Sim::new(Traits { no_avrcp: true, ..Default::default() });
+    s.e.connect(s.now, A);
+    s.run();
+    assert_eq!(s.take_avrcp_events(), [AvrcpEvent::Failed(l2cap::CloseReason::Refused(2))]);
+    // One that goes with its link failed nothing
+    let mut s = Sim::new(Traits { silent: true, ..Default::default() });
+    s.e.connect(s.now, A);
+    s.run();
+    s.link_down(status::CONNECTION_TIMEOUT);
+    s.run();
+    assert_eq!(s.take_avrcp_events(), []);
 }
 
 #[test]

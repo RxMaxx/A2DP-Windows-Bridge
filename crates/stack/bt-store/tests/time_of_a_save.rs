@@ -92,8 +92,8 @@ fn measure(dir: &Path, saver: Option<&Arc<Saver>>) {
     let file = dir.join(le_gatt_cache::FILE_NAME);
     show("a device's GATT services", time(|n| assert!(le_gatt_cache::store(&file, services(n), saver))));
     show("a keyboard's descriptor", time(|n| hid_files::save_descriptor(dir, &addr, 0, &[n; 200], saver)));
-    if let Some(saver) = saver {
-        saver.wait();
+    if saver.is_some() {
+        bt_store::saver::settle();
     }
     show("reading GATT services", time(|_| drop(black_box(le_gatt_cache::load(&file, "00:A2:D0:00:00:12")))));
 }

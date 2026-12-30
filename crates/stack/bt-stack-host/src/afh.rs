@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bt_config::afh::{ControllerHistory, in_force};
+use bt_config::afh::{ControllerHistory, Policy, in_force};
 use bt_stack::Stack;
 
 use crate::state::{Addr, Shared, lock};
@@ -22,8 +22,6 @@ use crate::state::{Addr, Shared, lock};
 const EVERY: Duration = Duration::from_secs(30);
 /// Its company ID: other makers' controllers were not tried
 pub const REALTEK: u16 = 0x005D;
-/// Every channel usable: takes back what was set (bit 79 is reserved)
-const ALL: [u8; 10] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F];
 
 /// What the controller is told
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +52,12 @@ struct State {
     end: bool,
     /// What the controller was told, unless it is to decide alone
     sent: Option<[u8; 10]>,
+    /// The policy leaves the channels to it
+    off: bool,
+    /// What the stack told it instead, without the channels that lose
+    /// packets, and what the packets tell of those in use
+    told: Option<[u8; 10]>,
+    by_tries: Option<[u8; 10]>,
     history: ControllerHistory,
     /// Whose link `history` is of
     link: Option<Addr>,
@@ -83,6 +87,9 @@ impl Default for Afh {
             changed: true,
             end: false,
             sent: None,
+            off: false,
+            told: None,
+            by_tries: None,
             history: ControllerHistory::default(),
             link: None,
             due: Instant::now(),
@@ -104,15 +111,30 @@ impl Afh {
             s.link = Some(addr);
         }
         let Some(map) = map else { return false };
-        s.history.record(map, s.sent.as_ref());
-        s.settled && !s.changed && in_force(map, s.sent.as_ref())
+        let asked = s.told.or(s.sent);
+        s.history.record(map, asked.as_ref());
+        s.settled && !s.changed && in_force(map, asked.as_ref())
+    }
+
+    /// See [`bt_stack::Observer::channels_known`]; before [`Afh::on_map`]
+    pub fn on_channels_known(&self, told: Option<[u8; 10]>, in_use: Option<[u8; 10]>) {
+        let mut s = lock(&self.state);
+        s.by_tries = in_use;
+        if std::mem::replace(&mut s.told, told) != told {
+            // "Blend" must not take these for channels the controller rejects
+            s.history.host_changed();
+        }
+    }
+
+    pub fn by_tries(&self) -> Option<[u8; 10]> {
+        lock(&self.state).by_tries
     }
 
     /// The stream's link is down: the next one may go through other air
     pub fn on_link_down(&self) {
         let mut s = lock(&self.state);
         s.history.clear();
-        s.link = None;
+        (s.link, s.by_tries) = (None, None);
     }
 
     /// Waits until there is something to do
@@ -132,28 +154,33 @@ impl Afh {
         }
     }
 
-    /// Notes what the controller is to be told; false: it knows
-    fn tells(&self, map: Option<[u8; 10]>) -> bool {
+    /// Notes what the controller is to be told. The first: the stack is told,
+    /// the second: the controller too.
+    fn tells(&self, map: Option<[u8; 10]>, off: bool) -> (bool, bool) {
         let mut s = lock(&self.state);
-        s.settled = true;
-        if s.sent == map {
-            return false;
+        let (first, changed) = (!std::mem::replace(&mut s.settled, true), s.sent != map);
+        let turned = std::mem::replace(&mut s.off, off) != off;
+        if changed {
+            s.sent = map;
+            s.history.host_changed();
         }
-        s.sent = map;
-        s.history.host_changed();
-        true
+        (first || turned || changed, changed)
     }
 }
 
 /// Hands on what was chosen, if it is new to the controller
-fn tell(stack: &Stack, shared: &Shared, choice: Option<&ChannelChoice>) {
+fn tell(stack: &Stack, shared: &Shared, policy: &str, choice: Option<&ChannelChoice>) {
     shared.stats.with_radio(|r| {
         r.afh_usable = choice.map(|c| c.usable);
         r.afh_avoided = choice.map(|c| c.avoided.clone()).unwrap_or_default();
     });
     let map = choice.map(|c| c.map);
-    if shared.afh.tells(map) {
-        stack.set_afh_channels(map.unwrap_or(ALL));
+    let off = Policy::parse(policy) == Policy::Off;
+    let (stack_told, controller_told) = shared.afh.tells(map, off);
+    if stack_told {
+        stack.set_afh_channels(map, off);
+    }
+    if controller_told {
         tracing::info!(
             "AFH host classification: {}",
             match choice {
@@ -178,7 +205,7 @@ impl Worker {
                     Next::End => return,
                     Next::Choose(policy, history) => {
                         let choice = chooser.choose(&policy, &history);
-                        tell(&stack, &shared, choice.as_ref());
+                        tell(&stack, &shared, &policy, choice.as_ref());
                     }
                 }
             }
@@ -217,6 +244,7 @@ mod tests {
     use super::*;
 
     const A: Addr = [1; 6];
+    const ALL: [u8; 10] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F];
 
     /// All but channel 0
     fn without_0() -> [u8; 10] {
@@ -253,11 +281,12 @@ mod tests {
     #[test]
     fn what_the_host_left_out_is_not_the_controllers_finding() {
         let afh = Afh::default();
-        assert!(!afh.tells(None));
+        assert_eq!(afh.tells(None, false), (true, false));
+        assert_eq!(afh.tells(None, true), (true, false));
         // From here on it is this link's
         read(&afh, A, 1);
-        assert!(afh.tells(Some(without_0())));
-        assert!(!afh.tells(Some(without_0())));
+        assert_eq!(afh.tells(Some(without_0()), false), (true, true));
+        assert_eq!(afh.tells(Some(without_0()), false), (false, false));
         // The controller takes a moment to go by it
         read(&afh, A, SETTLE_READINGS as usize);
         assert_eq!(lock(&afh.state).history.left_out(1), None);
@@ -270,9 +299,16 @@ mod tests {
         let afh = Afh::default();
         assert!(!afh.on_map(A, Some(&without_0())));
         lock(&afh.state).changed = false;
-        assert!(afh.tells(Some(without_0())));
+        afh.tells(Some(without_0()), false);
         // AFH off, or not yet over them
         assert!(!afh.on_map(A, None) && !afh.on_map(A, Some(&ALL)));
         assert!(afh.on_map(A, Some(&without_0())));
+        // Told to leave out more, which are not the controller's finding
+        let mut fewer = without_0();
+        fewer[1] = 0;
+        afh.on_channels_known(Some(fewer), None);
+        assert!(!afh.on_map(A, Some(&without_0())) && afh.on_map(A, Some(&fewer)));
+        read(&afh, A, SETTLE_READINGS as usize + MIN_OBSERVATIONS);
+        assert_eq!(lock(&afh.state).history.left_out(8), None);
     }
 }

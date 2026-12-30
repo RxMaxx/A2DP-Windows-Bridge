@@ -174,7 +174,7 @@ impl Drop for Running {
 fn shown(model: &TrayModel, window: bool) -> View {
     let (title, text) = model.tooltip.split_once('\n').unwrap_or((&model.tooltip, ""));
     let mut menu = Vec::new();
-    add_entries(&model.items, &mut menu);
+    add_entries(&model.flat_items(), &mut menu);
     if !window {
         // With the line below it
         let open = menu.iter().position(|e| matches!(e, Entry::Item { id, .. } if id == "open"));
@@ -185,7 +185,7 @@ fn shown(model: &TrayModel, window: bool) -> View {
     View { title: title.to_owned(), text: text.to_owned(), menu }
 }
 
-/// The desktop's menu has one level: a submenu's items follow in its place
+/// The desktop's menu has one level: `items` are [`TrayModel::flat_items`]
 fn add_entries(items: &[TrayItem], menu: &mut Vec<Entry>) {
     for item in items {
         menu.push(match item {
@@ -196,10 +196,8 @@ fn add_entries(items: &[TrayItem], menu: &mut Vec<Entry>) {
             TrayItem::Check { id, label, enabled, checked } => {
                 Entry::Item { id: id.clone(), label: label.clone(), enabled: *enabled, checked: Some(*checked) }
             }
-            TrayItem::Submenu { items, .. } => {
-                add_entries(items, menu);
-                continue;
-            }
+            // TrayModel::flat_items left none
+            TrayItem::Submenu { .. } => continue,
         });
     }
 }

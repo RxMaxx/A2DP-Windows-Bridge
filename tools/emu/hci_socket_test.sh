@@ -12,7 +12,7 @@
 #   - KERNEL, a kernel with virtio-pci, 9p and tmpfs built in, whose modules
 #     (bluetooth, btusb, vhci-hcd) are in /lib/modules. The default is WSL's.
 #     A distribution's kernel usually has 9p as a module: run
-#     bluecaster-emu-test --system itself there, as root;
+#     share_linux_test.sh 'usb/*' 'hci-socket/*' there;
 #   - setcap (package libcap2-bin);
 #   - release builds of bluecaster-core, bluecaster-hci-open, bluecaster-emu,
 #     bluecaster-emu-headset, bluecaster-emu-peer, bluecaster-sink,

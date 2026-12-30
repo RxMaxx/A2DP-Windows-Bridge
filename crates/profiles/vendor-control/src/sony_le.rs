@@ -722,3 +722,22 @@ mod tests {
         assert_eq!(mode(&[0x69, 0x02, 0x02, 0x00]), Some(LowLatencyLimitedEq));
     }
 }
+
+#[cfg(test)]
+mod fuzz {
+    use super::*;
+    use crate::fuzz;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(fuzz::config())]
+
+        #[test]
+        fn any_answer(p in fuzz::payload(vec![vec![0x61, 2, 3, 0, 1, 2], vec![0x67, 2, 1], vec![0x69, 2, 1, 0]])) {
+            if let Some(modes) = offered(&p) {
+                prop_assert!(modes.len() <= usize::from(p[2]));
+            }
+            mode(&p);
+        }
+    }
+}

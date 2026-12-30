@@ -78,6 +78,10 @@ impl os_api::Adapters for MacOs {
         Vec::new()
     }
 
+    fn usb_serials(&self) -> Vec<(String, String)> {
+        macos_usb::serials().unwrap_or_default()
+    }
+
     fn watch_adapters(&self, callback: AdapterCallback) -> Result<Option<Box<dyn AdapterWatch>>, OsError> {
         macos_usb_events::watch(callback)
             .map(|w| Some(Box::new(w) as Box<dyn AdapterWatch>))

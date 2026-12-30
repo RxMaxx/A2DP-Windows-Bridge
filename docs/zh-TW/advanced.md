@@ -55,6 +55,8 @@ nav_order: 2.3
 
 此分頁中還有 **交叉饋送 (Crossfeed)**（請參閱 [交叉饋送 (Crossfeed)](#crossfeed)）與 **在系統匣圖示上顯示電池電量**（請參閱 [系統匣與快顯視窗](usage#tray)）。
 
+在 Mac 上，此分頁中還有 **用音訊裝置的按鈕控制播放**。開啟後，macOS 會要求「輔助使用」權限。您可以在 **系統設定 > 隱私權與安全性 > 輔助使用** 中變更。之後，耳機按鈕的作用與鍵盤上的媒體鍵相同，因此沒有應用程式在播放時，macOS 可能會開啟「音樂」。停止按鈕沒有作用。此功能尚未在 Mac 上測試過。
+
 ### 編解碼器設定 {#developer-codec-settings}
 
 **串流** 分頁的 **編解碼器設定** 下有：
@@ -435,8 +437,8 @@ bluecaster_decode "%APPDATA%\BlueCaster\hci_20260925_120000.pklg" -o C:\temp\che
 | 編解碼器 | 檢查內容 | 輸出 |
 |:------|:----------------|:-------|
 | SBC, SBC XQ, FastStream, AAC, aptX, aptX HD, aptX LL, Opus, Opus 05, SSC | 以參考解碼器完整解碼；比對訊框參數與組態；媒體酬載標頭中的訊框數 | 可試聽的 `<prefix>.<n>.<codec>.wav` |
-| LDAC | 僅訊框標頭（同步字、取樣率、聲道模式、訊框長度）、訊框數、位元率。目前沒有開放原始碼的 LDAC 解碼器 | 僅報告 |
-| LHDC V5 | 僅訊框標頭（媒體酬載標頭中的訊框數、序號）、位元率。目前沒有開放原始碼的解碼器 | 僅報告 |
+| LDAC | 僅訊框標頭（同步字、取樣率、聲道模式、訊框長度）、訊框數、位元率。`bluecaster_decode` 沒有 LDAC 解碼器 | 僅報告 |
+| LHDC V5 | 僅訊框標頭（媒體酬載標頭中的訊框數、序號）、位元率。`bluecaster_decode` 沒有 LHDC V5 解碼器 | 僅報告 |
 | aptX Adaptive | 僅其本身的 RTP 標頭（樣本數時間戳記、延遲模式）與編解碼器封包標頭。目前沒有開放原始碼的解碼器 | 僅報告 |
 
 - `bluecaster_decode --le-audio` 會對 LE Audio 擷取（透過 CIS 傳送的 LC3）進行相同的檢查。
@@ -452,9 +454,9 @@ bluecaster_decode "%APPDATA%\BlueCaster\hci_20260925_120000.pklg" -o C:\temp\che
 
 **診斷 > 無線電** 會繪製介面卡為該連結回報的通道圖（Read AFH Channel Map）。即使電腦沒有 Wi-Fi，也能看出連結在哪裡受到干擾。
 
-- 紅色通道是介面卡本身的 AFH 排除的通道。
+- 紅色通道是介面卡本身的 AFH 排除的通道。在 RTL8761BU 介面卡上以固定的 900 或 1000 kbps 使用 LHDC V5 時，BlueCaster 也會排除封包持續傳輸失敗的通道。
 - 若某個 Wi-Fi 通道寬度的大部分都是紅色，分頁會指出該通道。
-- BlueCaster 要求介面卡避開的通道（自動或手動，請參閱 [避開 Wi-Fi 通道](usage#avoid-wifi)）會加上外框。
+- 帶外框的灰色通道是 BlueCaster 要求介面卡避開的通道（自動或手動，請參閱 [避開 Wi-Fi 通道](usage#avoid-wifi)），對應的 Wi-Fi 通道編號也會醒目顯示。一個 Wi-Fi 通道寬約 22 MHz，而相鄰編號只相差 5 MHz，因此避開 4 到 9 時，大約 2 到 11 都會顯示為灰色。
 
 在開發人員模式下，**掃描** 會請 Windows 重新掃描 Wi-Fi，並將每個 2.4 GHz 網路畫在頻段上方，訊號越強位置越高。
 
@@ -546,7 +548,7 @@ bluecaster_decode "%APPDATA%\BlueCaster\hci_20260925_120000.pklg" -o C:\temp\che
 
 ## A2DP 接收器 {#a2dp-sink}
 
-手機或其他電腦串流至 BlueCaster，音訊則在 Windows 輸出裝置上播放。
+手機或其他電腦串流至 BlueCaster，音訊則在您選擇的輸出裝置上播放。
 
 - 開啟 **工具 > 選擇工具**，並開啟 **A2DP 接收器**。接著在 **工具 > A2DP 接收器** 中開啟 **接收音訊**。
 - 開啟後的 3 分鐘內，其他裝置可以找到這台電腦，並將其視為音訊接收器。請從手機配對並連線。已配對的裝置在工具開啟期間可隨時連線。
@@ -608,9 +610,9 @@ flowchart LR
 
 ## LE Audio 接收器 {#le-audio-sink}
 
-手機或其他電腦透過 LE Audio 串流至 BlueCaster，音訊則在 Windows 輸出裝置上播放。
+手機或其他電腦透過 LE Audio 串流至 BlueCaster，音訊則在您選擇的輸出裝置上播放。
 
-- 介面卡必須支援 LE Audio（請參閱 [LE Audio](usage#le-audio)），且 **LE Audio** 必須開啟。
+- 介面卡必須支援 LE Audio（請參閱 [LE Audio](usage#le-audio)）。在 **工具 > 周邊裝置** 中設定了與 Windows 共用時，無法使用此工具。
 - 開啟 **工具 > 選擇工具**，並開啟 **LE Audio 接收器**。接著在 **工具 > LE Audio 接收器** 中開啟 **接收音訊**。
 - 在手機上與 **BlueCaster** 配對。工具開啟期間，手機隨時都能找到這台電腦。
 - 編解碼器為 LC3，最高 48 kHz 立體聲。手機無法使用電腦的麥克風。
@@ -837,7 +839,7 @@ LE 金鑰的來源：
 | `--fallback` | 耳機不提供 `-c` 指定的編解碼器時，像應用程式一樣改用耳機提供的最佳編解碼器，而不是以錯誤停止 |
 | `-m <mode>` | 擷取模式：`loopback`（預設）、`virtual`、`app`、`bluetooth`（與 `--a2dp-sink` 搭配使用）、`pc_link`（請參閱 [電腦音訊連結](#pc-audio-link)） |
 | `--audio-device <id>` | `-m virtual` 使用的播放裝置 |
-| `--app <exe>` | `-m app` 使用的應用程式執行檔，例如 Windows 上的 `spotify.exe` 或 Linux 上的 `firefox`。macOS 上尚無法使用 |
+| `--app <exe>` | `-m app` 使用的應用程式執行檔，例如 Windows 上的 `spotify.exe`、Linux 上的 `firefox` 或 macOS 上的 `Music` |
 | `--headset-mic` | 耳機麥克風（請參閱 [輸入來源](usage#input-source)）：將耳機的麥克風播放到 `--mic-output`；這段期間傳統裝置以通話音質播放。搭配 `--le-audio` 時，會使用同時傳輸麥克風的 LE Audio 設定 |
 | `--mic-output <name>` | 麥克風要播放到的輸出裝置，以其名稱的一部分指定（例如 `"CABLE Input"`；預設：Windows 預設輸出），或要寫入的 `.wav` 檔案。在 Linux 上，預設為名為 [BlueCaster Microphone](setup#linux-microphone) 的輸入裝置 |
 | `--voice-codec <cvsd\|msbc\|lc3_swb>` | 搭配 `--headset-mic`，傳統裝置：要使用的最佳通話編解碼器（耳機不支援時改用下一個較低的編解碼器；預設：雙方都支援的最佳編解碼器） |

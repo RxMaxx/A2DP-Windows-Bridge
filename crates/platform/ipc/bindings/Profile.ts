@@ -70,7 +70,8 @@ volume_sync: string, volume_device_id: string, volume_device_name: string, max_m
 le_audio: boolean, 
 /**
  * The device is an ASHA hearing aid (a proof of concept; `le_audio` is
- * true too): G.722 at 16 kHz, no codec settings
+ * true too): G.722 at 16 kHz, no codec settings. It can capture an
+ * application (capture_mode "app").
  */
 hearing_aid: boolean, 
 /**

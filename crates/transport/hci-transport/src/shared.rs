@@ -409,7 +409,7 @@ impl SharedRadio {
         let mut radio = Self::new(&share.adapter, &share.peers, on_status).with_all(share.all).with_voice(share.voice);
         radio.opener = Box::new(move |_| Box::new(crate::TcpH4::new(controller.clone())));
         if let Some(stand_in) = share.stand_in {
-            radio.presenter = Some(Box::new(presenter::Emulator { stand_in }));
+            radio.presenter = Some(Box::new(presenter::Emulator::new(stand_in)));
         }
         radio.trace.clone_from(&share.trace);
         radio
@@ -978,16 +978,17 @@ mod tests {
     type States = Receiver<(SharedRadioState, Option<String>)>;
 
     /// An emulated shared radio on `controller`, started as a stack starts
-    /// it, the states it tells, and the answers this host got by opcode
+    /// it, the port the stand-in may connect to, the states it tells, and the
+    /// answers this host got by opcode
     #[cfg(debug_assertions)]
-    fn started(controller: Controller, port: u16) -> (SharedRadio, States, HashMap<u16, Vec<u8>>) {
+    fn started(controller: Controller) -> (SharedRadio, u16, States, HashMap<u16, Vec<u8>>) {
         let share = EmulatedShare {
             controller: String::new(),
             adapter: "1209:0001".into(),
             peers: vec!["00:A2:D0:00:00:20".into()],
             all: false,
             voice: false,
-            stand_in: Some(crate::StandIn::UsbIp(port)),
+            stand_in: None,
             trace: None,
         };
         let (told, states) = mpsc::channel();
@@ -996,8 +997,15 @@ mod tests {
         });
         let mut radio = SharedRadio::emulated(&share, Some(hook));
         radio.opener = Box::new(move |_| Box::new(Adapter(controller, None)));
+        // The radio picks its port itself. One picked here would be free until
+        // then, and the system could give it to another program.
+        let emulator = presenter::Emulator::new(crate::StandIn::UsbIp(0));
+        let port = emulator.port.clone();
+        radio.presenter = Some(Box::new(emulator));
         let (events, answers) = mpsc::channel();
         radio.open(Upstream::for_test(Arc::new(Host(Mutex::new(events))))).unwrap();
+        let port = port.load(Ordering::Acquire);
+        assert_ne!(port, 0);
         let mut told = HashMap::new();
         for op in [0x0C03u16, 0x1002, 0x1009, 0x1005, 0x1003, 0x2002] {
             if op == 0x2002 && !controller.le {
@@ -1009,7 +1017,7 @@ mod tests {
             assert_eq!(answer[3..5], [lo, hi]);
             told.insert(op, answer);
         }
-        (radio, states, told)
+        (radio, port, states, told)
     }
 
     /// Waits for `state` (without an error, unless it is Stopped); gives the
@@ -1034,8 +1042,7 @@ mod tests {
             let common = Controller { acl: count.into(), le_acl: (0, 0), ..Controller::USUAL };
             let own = Controller { acl: 8, le_acl: (27, count), ..Controller::USUAL };
             for controller in [common, own] {
-                let (_, port) = usbip::listen(0).unwrap();
-                let (mut radio, _states, told) = started(controller, port);
+                let (mut radio, _, _states, told) = started(controller);
                 let (told_acl, told_le) = (u16::from(told[&0x1005][10 - 1]), told[&0x2002][8]);
                 let core = radio.core.clone().unwrap();
                 let seen = lock(&core).wires.capabilities;
@@ -1058,8 +1065,7 @@ mod tests {
             (Controller { acl: 1, le_acl: (0, 0), ..Controller::USUAL }, capability::Refusal::TooFewBuffers),
         ];
         for (controller, why) in refused {
-            let (_, port) = usbip::listen(0).unwrap();
-            let (mut radio, states, _) = started(controller, port);
+            let (mut radio, _, states, _) = started(controller);
             assert_eq!(wait_for(&states, SharedRadioState::Stopped).as_deref(), Some(why.text()));
             let core = radio.core.clone().unwrap();
             assert!(!lock(&core).wires.addressed.load(Ordering::Acquire));
@@ -1077,8 +1083,7 @@ mod tests {
     fn the_emulated_radio_is_handed_to_any_program() {
         use std::io::{Read as _, Write as _};
 
-        let (_, port) = usbip::listen(0).unwrap();
-        let (mut radio, states, _) = started(Controller::USUAL, port);
+        let (mut radio, port, states, _) = started(Controller::USUAL);
         let next = |state| assert_eq!(wait_for(&states, state), None);
         next(SharedRadioState::Waiting);
 

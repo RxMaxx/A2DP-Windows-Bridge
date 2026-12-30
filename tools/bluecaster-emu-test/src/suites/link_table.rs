@@ -15,6 +15,8 @@ pub struct Row {
     pub client: Option<Kind>,
     /// The headphones' address, if it is not the usual one
     pub address: Option<&'static str>,
+    /// Options of `bluecaster-emu` for BlueCaster's adapter
+    pub adapter: &'static str,
 }
 
 /// The pattern has to be in BlueCaster's log
@@ -35,7 +37,16 @@ const fn not_in_sink(pattern: &'static str) -> PatternCheck {
     PatternCheck { file: "sink.log", pattern, present: false }
 }
 
-const PLAIN: Row = Row { name: "", sink: &[], core: &[], checks: &[], settings: None, client: None, address: None };
+const PLAIN: Row = Row {
+    name: "",
+    sink: &[],
+    core: &[],
+    checks: &[],
+    settings: None,
+    client: None,
+    address: None,
+    adapter: "--link-quality 230",
+};
 
 /// Connect automatically off for the emulated headphones
 const NOT_AUTOMATIC: &str = r#"{"device_modes": {"00:A2:D0:00:00:02": {"no_auto_connect": true}}}"#;
@@ -45,6 +56,28 @@ const TOZO_MODES: &str = "Off/NoiseCancellation/Transparency/Adaptive";
 
 #[rustfmt::skip]
 pub const ROWS: &[Row] = &[
+    // BTstack repeats HCI Reset every 200 ms, BlueCaster's own stack every
+    // second. An adapter that is slow answers each of them
+    Row {
+        name: "slow-adapter",
+        core: &["--duration", "3"],
+        checks: &[
+            log("Resend HCI Reset.*state Streaming|Bluetooth stack: BlueCaster's own.*state Streaming"),
+            not_in_log("host start: attempt 1/2 failed"),
+        ],
+        adapter: "--link-quality 230 --first-answer-delay 250",
+        ..PLAIN
+    },
+    Row {
+        name: "slower-adapter",
+        core: &["--duration", "3"],
+        checks: &[
+            log("(Resend HCI Reset.*){5}state Streaming|Bluetooth stack: BlueCaster's own.*state Streaming"),
+            not_in_log("host start: attempt 1/2 failed"),
+        ],
+        adapter: "--link-quality 230 --first-answer-delay 1250",
+        ..PLAIN
+    },
     Row {
         name: "disconnect",
         core: &["--duration", "12", "--sessions", "2"],
@@ -513,6 +546,7 @@ pub const ROWS: &[Row] = &[
         settings: Some(r#"{"debug_mode": true}"#),
         client: Some(Noise(TOZO_MODES)),
         address: Some("94:4B:F8:00:00:02"),
+        ..PLAIN
     },
     Row {
         name: "tozo-le-absent",

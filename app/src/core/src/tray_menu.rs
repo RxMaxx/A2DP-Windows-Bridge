@@ -1,6 +1,8 @@
 //! The tray's menu and what its items do, for every tray: the resident
 //! core's own (resident.rs), the session agent's on Windows (headless.rs,
-//! shown by agent_shell.rs) and the desktop's on Linux (portable/tray.rs).
+//! shown by agent_shell.rs), the desktop's on Linux (portable/tray.rs) and
+//! the window's menu bar item on macOS, which gets the menu with the state
+//! (Snapshot::tray_menu) and sends back what the user chose (tray.choose).
 //!
 //! [`tray_model`] makes the menu from the core's view of the state, and
 //! [`tray_action`] does what the user chose.
@@ -15,7 +17,12 @@ use crate::state::{CoreState, TrayView};
 /// Devices listed in the menu itself (as v1); the others are in a submenu
 const TRAY_PROFILES: usize = 10;
 
+/// The volume submenu's levels in percent, and how far they are apart
+const VOLUME_LEVELS: [u32; 6] = [100, 80, 60, 40, 20, 0];
+const VOLUME_LEVELS_STEP: u32 = 20;
+
 /// The tray before the core's first view
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) fn first_view() -> TrayView {
     TrayView { tooltip: "BlueCaster".into(), language: "en".into(), ..TrayView::default() }
 }
@@ -95,9 +102,29 @@ pub(crate) fn tray_model(view: &TrayView) -> TrayModel {
         }
         items.push(TrayItem::Separator);
     }
-    if let Some(checked) = view.mic_muted {
-        let label = tr(lang, "tray.mute_mic", "Mute microphone");
-        items.push(TrayItem::Check { id: "mic".into(), label, enabled: true, checked });
+    if let Some(volume) = view.volume {
+        // The level nearest to the headphones' own
+        let now = (u32::from(volume) * 100 + 63) / 127;
+        let near = |level: u32| now.abs_diff(level) <= VOLUME_LEVELS_STEP / 2;
+        let levels = VOLUME_LEVELS.iter().map(|&level| TrayItem::Check {
+            id: format!("volume:{level}"),
+            label: format!("{level}%"),
+            enabled: true,
+            checked: near(level),
+        });
+        items.push(TrayItem::Submenu { label: tr(lang, "volume.label", "Volume"), items: levels.collect() });
+    }
+    if let Some((shown, with_on)) = view.headset {
+        use ipc::HeadsetMicMode::{Auto, Off, On};
+        let modes = [(Off, "Off"), (Auto, "Auto"), (On, "On")].into_iter().filter(|(m, _)| *m != On || with_on);
+        let modes = modes.map(|(m, default)| TrayItem::Check {
+            id: format!("headset:{}", m.as_str()),
+            label: tr(lang, &format!("ui.headset_mic_{}", m.as_str()), default),
+            enabled: true,
+            checked: m == shown,
+        });
+        let label = tr(lang, "ui.dev.measure_mic", "Headset microphone");
+        items.push(TrayItem::Submenu { label, items: modes.collect() });
     }
     if let Some(checked) = view.eq {
         items.push(TrayItem::Check {
@@ -169,10 +196,17 @@ pub(crate) trait TrayCore {
         }
     }
 
-    /// The headset microphone muted or not, as Home's button
-    fn mute_mic(&self, muted: bool) {
+    /// The headset mode of the device in use, as the window's mode buttons
+    fn set_headset_mic(&self, mode: ipc::HeadsetMicMode) {
         if let Some(s) = self.state() {
-            s.mute_mic(Some(muted), "tray");
+            s.set_headset_mic(Some(mode), "tray");
+        }
+    }
+
+    /// The headphone volume (0..127)
+    fn set_volume(&self, volume: u8) {
+        if let Some(s) = self.state() {
+            s.set_volume(volume, "tray");
         }
     }
 
@@ -214,6 +248,26 @@ pub(crate) trait TrayCore {
     }
 }
 
+/// The core for a menu that a client shows (macOS): it has no icon to click
+/// and opens its window itself
+pub(crate) struct ClientMenu(pub Arc<CoreState>);
+
+impl TrayCore for ClientMenu {
+    fn state(&self) -> Option<Arc<CoreState>> {
+        Some(self.0.clone())
+    }
+
+    fn quit(&self) {
+        self.0.quit();
+    }
+
+    fn launch_ui(&self, _: UiPage) {
+        tracing::debug!("tray: the window opens itself");
+    }
+
+    fn agent_ready(&self) {}
+}
+
 /// Does what the user did with the tray (`view`: the tray's last view, whose
 /// devices the menu lists)
 pub(crate) fn tray_action(core: &dyn TrayCore, view: &TrayView, action: ToCore) {
@@ -227,12 +281,11 @@ pub(crate) fn tray_action(core: &dyn TrayCore, view: &TrayView, action: ToCore) 
         }
         ToCore::Menu { id } => match id.as_str() {
             "open" => core.launch_ui(UiPage::Main),
+            "headset:off" => core.set_headset_mic(ipc::HeadsetMicMode::Off),
+            "headset:auto" => core.set_headset_mic(ipc::HeadsetMicMode::Auto),
+            "headset:on" => core.set_headset_mic(ipc::HeadsetMicMode::On),
             // As the menu showed it: a second click before the menu follows
             // asks for the same again
-            "mic" => match view.mic_muted {
-                Some(muted) => core.mute_mic(!muted),
-                None => tracing::debug!("tray: the microphone of an older menu"),
-            },
             "eq" => match view.eq {
                 Some(on) => core.turn_eq(!on),
                 None => tracing::debug!("tray: the equalizer of an older menu"),
@@ -246,6 +299,12 @@ pub(crate) fn tray_action(core: &dyn TrayCore, view: &TrayView, action: ToCore) 
             "adapter:windows" => core.switch_adapter(Owner::Windows),
             "adapter:connect" => core.switch_adapter(Owner::BlueCaster),
             "exit" => core.quit(),
+            other if other.starts_with("volume:") => {
+                match other["volume:".len()..].parse::<u32>().ok().filter(|p| *p <= 100) {
+                    Some(percent) => core.set_volume(((percent * 127 + 50) / 100) as u8),
+                    None => tracing::debug!("tray: unknown volume"),
+                }
+            }
             other if other.starts_with("noise:") => match noise_mode_of(view, other) {
                 Some(mode) => core.set_noise_control(mode),
                 None => tracing::debug!("tray: listening mode of an older menu"),
@@ -383,18 +442,49 @@ mod tests {
 
     #[test]
     fn the_stream_adds_its_own_items() {
-        let v = TrayView { mic_muted: Some(true), resync: true, ..view(true) };
+        let v = TrayView { resync: true, ..view(true) };
         let m = tray_model(&v);
         let ids: Vec<&str> = m.item_ids().collect();
-        assert_eq!(ids, ["open", "profile:0", "profile:1", "mic", "resync", "disconnect", "exit"]);
-        let label = "Mute microphone".to_string();
-        assert!(m.items.contains(&TrayItem::Check { id: "mic".into(), label, enabled: true, checked: true }));
+        assert_eq!(ids, ["open", "profile:0", "profile:1", "resync", "disconnect", "exit"]);
         let fake = Fake::default();
-        tray_action(&fake, &v, ToCore::Menu { id: "mic".into() });
-        tray_action(&fake, &TrayView { mic_muted: Some(false), ..v }, ToCore::Menu { id: "mic".into() });
-        tray_action(&fake, &view(true), ToCore::Menu { id: "mic".into() });
         tray_action(&fake, &view(true), ToCore::Menu { id: "resync".into() });
-        assert_eq!(*fake.did.borrow(), ["mute false", "mute true", "resync"]);
+        assert_eq!(*fake.did.borrow(), ["resync"]);
+    }
+
+    /// Submenus: the volume in steps, the nearest one checked, and the
+    /// headset modes of the window's buttons
+    #[test]
+    fn the_volume_and_the_headset_mode_are_submenus() {
+        use ipc::HeadsetMicMode::{Auto, Off};
+        let v = TrayView { volume: Some(100), headset: Some((Auto, false)), ..view(true) };
+        let m = tray_model(&v);
+        let submenu = |label: &str| {
+            let found = m.items.iter().find_map(|i| match i {
+                TrayItem::Submenu { label: l, items } if l == label => Some(items),
+                _ => None,
+            });
+            let shown = |i: &TrayItem| match i {
+                TrayItem::Check { id, label, checked, .. } => {
+                    format!("{id}={label}{}", if *checked { "*" } else { "" })
+                }
+                other => format!("{other:?}"),
+            };
+            found.unwrap_or_else(|| panic!("no submenu {label}")).iter().map(shown).collect::<Vec<_>>()
+        };
+        // 100 of 127 is 79 %
+        let levels =
+            ["volume:100=100%", "volume:80=80%*", "volume:60=60%", "volume:40=40%", "volume:20=20%", "volume:0=0%"];
+        assert_eq!(submenu("Volume"), levels);
+        assert_eq!(submenu("Headset microphone"), ["headset:off=Off", "headset:auto=Auto*"]);
+        // On is developer mode's
+        let developer = tray_model(&TrayView { headset: Some((Off, true)), ..view(true) });
+        assert!(developer.item_ids().any(|i| i == "headset:on"));
+        assert!(!developer.item_ids().any(|i| i.starts_with("volume:")));
+        let fake = Fake::default();
+        for id in ["volume:100", "volume:60", "volume:0", "volume:101", "headset:off", "headset:auto"] {
+            tray_action(&fake, &v, ToCore::Menu { id: id.into() });
+        }
+        assert_eq!(*fake.did.borrow(), ["volume 127", "volume 76", "volume 0", "headset Off", "headset Auto"]);
     }
 
     /// One entry for the adapter, the way it can go now
@@ -440,8 +530,11 @@ mod tests {
         fn state(&self) -> Option<Arc<CoreState>> {
             None
         }
-        fn mute_mic(&self, muted: bool) {
-            self.did.borrow_mut().push(format!("mute {muted}"));
+        fn set_headset_mic(&self, mode: ipc::HeadsetMicMode) {
+            self.did.borrow_mut().push(format!("headset {mode:?}"));
+        }
+        fn set_volume(&self, volume: u8) {
+            self.did.borrow_mut().push(format!("volume {volume}"));
         }
         fn resync(&self) {
             self.did.borrow_mut().push("resync".into());

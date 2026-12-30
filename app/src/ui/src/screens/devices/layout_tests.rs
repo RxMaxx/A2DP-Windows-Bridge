@@ -165,6 +165,7 @@ fn media_keys_show_where_the_system_has_them(cx: &mut TestAppContext) {
         assert_eq!(shown(&mut h, cx, w, &["media-keys", "auto-reconnect"]), [media_keys, true]);
     }
     assert_eq!(Offers::PORTABLE.media_keys, cfg!(target_os = "linux"));
+    assert_eq!(Offers::PORTABLE.media_keys_feature, cfg!(target_os = "macos"));
 }
 
 #[gpui_kit::test]

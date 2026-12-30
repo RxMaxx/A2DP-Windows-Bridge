@@ -154,7 +154,7 @@ A client needs no state of its own. The client keeps the last snapshot and appli
 | `update` | `update` |
 | `capture` | `capture` |
 | `hid_check` | `hid_checks` and `hid_rolled_back` |
-| `v1_running`, `verbose`, `crashes`, `hotkeys_failed`, `tray`, `audio_endpoints`, `outputs`, `outputs_channel`, `sink`, `pc_link`, `gaia`, `rate_test`, `hid_devices`, `hid_candidates`, `hid_passkey`, `hid_health` | the field of that name |
+| `v1_running`, `verbose`, `crashes`, `works_report`, `hotkeys_failed`, `tray`, `tray_menu`, `audio_endpoints`, `outputs`, `outputs_channel`, `sink`, `le_sink`, `pc_link`, `gaia`, `rate_test`, `hid_devices`, `hid_candidates`, `hid_passkey`, `hid_health` | the field of that name |
 
 - `stream.state` is one of `idle`, `connecting`, `streaming`, `reconnecting`, `error`.
 - `stream.message` says why, as a [message key](#errors-and-messages).

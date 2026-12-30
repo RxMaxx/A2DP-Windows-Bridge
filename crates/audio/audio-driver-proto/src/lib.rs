@@ -13,7 +13,8 @@
 //! # Reading what apps play
 //!
 //! One handle at a time can read: the first one that sends [`ioctl::READ`],
-//! until it is closed. The driver refuses the reads of any other handle.
+//! until it is closed. The driver refuses the reads of any other handle, and
+//! every read while a program writes (below).
 //! [`ioctl::GET_STATUS`] works on every handle, so that a program can show
 //! what a cable does while another one reads from it. A program without
 //! administrator rights asks the device of [`STATUS_INTERFACE_GUID`] instead.
@@ -30,6 +31,13 @@
 //! Every read says which stream its audio belongs to and in which format, so
 //! a reader needs no other request to follow format changes. When a stream
 //! closes, a read without audio carries [`FLAG_END`] (if one is pending).
+//!
+//! # Writing what apps record
+//!
+//! The first handle that sends [`ioctl::WRITE`] has the microphone until it is
+//! closed ([`WriteHeader`]). Recordings then get its audio and not the
+//! speaker's; what other programs play goes nowhere. The speaker's volume does
+//! not change what is written. A cable has a reader or a writer, never both.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -42,8 +50,10 @@ pub mod check;
 pub mod rate;
 mod status;
 pub mod volume;
+mod write;
 
 pub use status::Status;
+pub use write::{MAX_TARGET_US, WriteHeader, Written};
 
 // ---- Names ----
 
@@ -76,8 +86,8 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"BCAD");
 pub const PROTOCOL_MAJOR: u16 = 2;
 /// Grows when IOCTLs, capability bits or fields are added. 2.1 added
 /// [`ioctl::SET_RATE`] and [`Status::rate_ppb`], 2.2 [`STATUS_INTERFACE_GUID`]
-/// and [`Status::dropped`].
-pub const PROTOCOL_MINOR: u16 = 2;
+/// and [`Status::dropped`], 2.3 [`ioctl::WRITE`] and [`Status::writer`].
+pub const PROTOCOL_MINOR: u16 = 3;
 
 /// [`VersionInfo::capabilities`]: [`ioctl::READ`]
 pub const CAP_READ: u64 = 1 << 0;
@@ -85,10 +95,12 @@ pub const CAP_READ: u64 = 1 << 0;
 pub const CAP_STATUS: u64 = 1 << 1;
 /// [`VersionInfo::capabilities`]: [`ioctl::SET_RATE`]
 pub const CAP_RATE: u64 = 1 << 2;
+/// [`VersionInfo::capabilities`]: [`ioctl::WRITE`]
+pub const CAP_WRITE: u64 = 1 << 3;
 /// What this app needs
 pub const REQUIRED_CAPABILITIES: u64 = CAP_READ;
 /// Everything a driver of this protocol version offers
-pub const ALL_CAPABILITIES: u64 = CAP_READ | CAP_STATUS | CAP_RATE;
+pub const ALL_CAPABILITIES: u64 = CAP_READ | CAP_STATUS | CAP_RATE | CAP_WRITE;
 
 /// Why the app refuses a driver
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +143,8 @@ const fn ctl_code(function: u32, method: u32, access: u32) -> u32 {
     (DEVICE_TYPE << 16) | (access << 14) | (function << 2) | method
 }
 
-/// The IOCTLs. Only [`SET_RATE`](ioctl::SET_RATE) takes input.
+/// The IOCTLs. [`SET_RATE`](ioctl::SET_RATE) and [`WRITE`](ioctl::WRITE) take
+/// input.
 pub mod ioctl {
     use super::*;
 
@@ -145,14 +158,19 @@ pub mod ioctl {
     pub const GET_STATUS: u32 = ctl_code(0x802, METHOD_BUFFERED, FILE_READ_ACCESS);
     /// in: how much faster than the PC's clock the cable is to run, an `i32`
     /// in parts per billion, at most [`rate::MAX_PPB`] either way. Only for the
-    /// handle that reads; the correction ends when that is closed.
+    /// handle that reads or writes; the correction ends when that is closed.
     pub const SET_RATE: u32 = ctl_code(0x803, METHOD_BUFFERED, FILE_WRITE_ACCESS);
+    /// in [`WriteHeader`], then whole frames of audio, up to
+    /// [`MAX_WRITE`] bytes in all; out [`Written`]. Never stays pending.
+    pub const WRITE: u32 = ctl_code(0x804, METHOD_BUFFERED, FILE_WRITE_ACCESS);
 }
 
 /// Smallest buffer of a read: the header and 4 KB of audio
 pub const MIN_READ: usize = PacketHeader::SIZE + 4096;
 /// Largest buffer of a read
 pub const MAX_READ: usize = PacketHeader::SIZE + 64 * 1024;
+/// Longest input of a write: the header and 16 KB of audio
+pub const MAX_WRITE: usize = WriteHeader::SIZE + 16 * 1024;
 
 // ---- Structures ----
 
@@ -367,13 +385,14 @@ mod tests {
     fn codes_and_layouts_are_fixed() {
         assert_eq!((ioctl::GET_VERSION, ioctl::READ), (0xB1C1_2000, 0xB1C1_6006));
         assert_eq!((ioctl::GET_STATUS, ioctl::SET_RATE), (0xB1C1_6008, 0xB1C1_A00C));
+        assert_eq!(ioctl::WRITE, 0xB1C1_A010);
         let b = header(8).to_bytes();
         assert_eq!(b[..8], [8, 7, 6, 5, 4, 3, 2, 1]);
         assert_eq!(b[16..24], [0x24, 0x23, 0x22, 0x21, 2, 0, 0, 0]);
         assert_eq!(b[24..40], [0x80, 0xBB, 0, 0, 2, 0, 32, 0, 24, 0, 0, 0, 8, 0, 0, 0]);
         assert_eq!(b[40..], [0xFE, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0x80]);
         let v = VersionInfo::current([1, 2, 3, 0]).to_bytes();
-        assert_eq!(v[..16], [b'B', b'C', b'A', b'D', 2, 0, 2, 0, 1, 0, 2, 0, 3, 0, 0, 0]);
+        assert_eq!(v[..16], [b'B', b'C', b'A', b'D', 2, 0, 3, 0, 1, 0, 2, 0, 3, 0, 0, 0]);
     }
 
     #[test]

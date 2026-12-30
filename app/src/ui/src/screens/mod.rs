@@ -6,6 +6,7 @@ pub mod adapter;
 pub mod auracast;
 pub mod auracast_mixer;
 pub mod chip_tools;
+pub mod codec_test;
 pub mod codecs;
 pub mod developer;
 pub mod devices;

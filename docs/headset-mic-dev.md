@@ -335,7 +335,9 @@ stateDiagram-v2
   - It applies the hysteresis below and wakes the session on each change.
   - On hardware (XM4, 5 cycles), Auto detected a recording 52-76 ms after it
     started (150-190 ms with the tick).
-- **The poll** (Developer > Stream > Codec settings > Microphone "Auto: look for
+  - On Linux, the watcher asks BlueCaster's own microphone, which PipeWire
+    tells of each change (see `mic_output` below).
+- **The poll** (Windows and macOS; Developer > Stream > Codec settings > Microphone "Auto: look for
   recording apps only every 200 ms", `DevOverrides::auto_mic_tick_poll`):
   checks on every session tick (200 ms), with a full look-up each time, as
   BlueCaster did before the watcher. `AUTO_POLL` (150 ms) is the shortest time
@@ -507,13 +509,25 @@ impl MicOutput {
   (`le_stream::LeMicPath`). The le-decode thread's `PcmOut` is a small adapter
   around the `PcmProducer`.
 - **On Linux**, the default output is the PipeWire input device
-  `bluecaster-microphone` ("BlueCaster Microphone"), which `Renderer` creates.
+  `bluecaster-microphone` ("BlueCaster Microphone"), `audio_devices::OwnMicrophone`.
   - It is its own recording side (`paired_capture_device`), so the default input
     switch works. The switch may come before the device exists: PipeWire keeps
     the choice, and the device takes over once it is there.
   - It is not in the list of input devices that BlueCaster can send.
-  - Auto does not work yet: `mic_capture_active` cannot tell who records, and
-    the device does not exist while the voice link is closed.
+  - The device exists as long as anything holds it: Auto's watcher for the
+    whole stream, and the open voice link. An app can therefore choose it
+    before the headphones' microphone is on. It stays the same device when the
+    voice link opens and closes, so the app keeps recording, with silence in
+    between.
+  - An app records when a stream linked to the device is in PipeWire's state
+    "running". Level meters (`stream.monitor`, `resample.peaks`), such as the
+    one in a desktop's sound settings, do not count.
+  - `session-host` (`portable/own_microphone.rs`) plays the voice to the
+    device: silence until the prefill is there, then a speed that follows the
+    queue's level (at most 0.5 % faster or slower), because the headphones and
+    PipeWire have separate clocks. No sample is repeated or left out for that,
+    which would click. After a restart of PipeWire, the watcher adds the device
+    again.
 
 ## SCO transport (crates `hci-transport`, `win-sys`, `btstack-sys`)
 
@@ -1048,6 +1062,7 @@ The other cases:
 | `cvsd-auto` | `--headset-mic auto` |
 | `lc3swb-msbc`, `lc3swb-cvsd` | `--voice-codec` picks a lower codec than the HF offers |
 | `msbc-gain` | `--mic-gain 6` |
+| `cvsd-noise-suppression` | `--mic-noise-suppression`, with synthetic speech and constant background noise instead of the tone. The speech in mic.wav must match the source. The noise in the pauses must be at least 12 dB quieter |
 | `msbc-agent`, `cvsd-agent-killed` | The microphone output runs in the session agent, and the agent is killed |
 | `msbc-pc-link`, `msbc-pc-link-agent` | A paired sending PC uses the microphone |
 
@@ -1207,8 +1222,27 @@ ear every time.
   concealed.
 - **Longest link**: 90 min 20 s. 333.3 packets/s received, 0 marked bad, 2,364
   frames concealed (0.3 %).
-- **Not covered**: link loss while the microphone is on, the renderer's drift
-  control and the sound at CABLE Output.
+
+The same user later ran the missing tests with a develop-v3.x build of
+2026-12-29. A phone played a repeating test signal near the microphone, and
+another program recorded CABLE Output.
+
+- **CVSD**: the audio connection opened 3 of 3 times, about 3 min 11 s in
+  total (8 kHz, eSCO, alt 2, 48-byte payloads). The signal is in all three
+  recordings. Each close went back to alt 0, and AAC resumed. One SCO write
+  failed with 0x57 at the first open, none at the other two.
+- **70 minutes of mSBC**: one link of 70 min 8 s with 420 render reports of
+  10 s. The renderer had 0 underruns and 0 overflows. It dropped 87 samples and
+  repeated 573, a correction of -7.3 ppm for an estimated clock difference of
+  -8.9 ppm. The signal is in every 10 s of the recording.
+- **Link loss**: with the headphones shielded, SCO and ACL ended with 0x08
+  (Connection Timeout). Auto opened the voice link again 2.2 s after the
+  headphones had reconnected, and the signal came back at CABLE Output.
+- **Still open**: nobody listened to the recordings, so "no clicks" is not
+  confirmed. They contain short peaks, often a multiple of 50 ms apart. Their
+  source is unknown. On a walk at the edge of the range, all 4,002 mSBC frames
+  of 30 s were concealed although none of the 10,005 SCO packets was marked
+  bad. The cause is unknown.
 
 ## Not verified / hardware checklist
 
@@ -1221,11 +1255,14 @@ Checked so far on the UB500 + WH-1000XM4 (mSBC, full speed, one link):
 - 13 (one on/off cycle, and Auto's two record / stop cycles)
 - 14 (12 s, not an hour)
 
-Also checked on an ASUS USB-BT600 with mSBC (3.1.9, #1212):
+Also checked on an ASUS USB-BT600 (#1212, see
+[above](#auto-in-everyday-use-user-report-319-issue-1212)):
 
-- 13 (291 on/off cycles in Auto, without a link loss)
-- 14 only in part: a 90-minute link, without the drift counters or a check of
-  the sound at CABLE Output
+- 2 and 3 with CVSD (alt 2, 48-byte payloads). For 4, only that one write
+  failed with 0x57 at the first open
+- 13 (291 on/off cycles in Auto, and one link loss)
+- 14 (70 minutes of mSBC, with the drift counters and a recording of CABLE
+  Output), except that nobody has listened for clicks
 
 Still open, in this order:
 
@@ -1320,8 +1357,9 @@ Still open, in this order:
 
 - **WinUSB isochronous** is measured on one full speed adapter (RTL8761BU, alt
   1, one mSBC link). A FastConnect 7800 also carries voice (2026-12-20, #979),
-  and so does an ASUS USB-BT600 (alt 1, mSBC, #1212). Not verified: CVSD (alt 2
-  / 48-byte packets), two links, and the Intel / MediaTek loaders with voice.
+  and so does an ASUS USB-BT600 (#1212), with mSBC (alt 1) and with CVSD (alt 2,
+  48-byte packets). Not verified: two links, and the Intel / MediaTek loaders
+  with voice.
 - **No call state**: the AG opens HFP audio with
   `hfp_ag_establish_audio_connection` and no call state. The WH-1000XM4
   accepts it silently. Other headphones may refuse or show a call UI, and
@@ -1588,7 +1626,8 @@ Easy-MIC-Booster (same author, MIT OR Apache-2.0).
   suppression, Noise gate and Compressor (left end: Off, except for Gain).
   Sliders save when let go.
 - **Emulator**: `bluecaster-emu-test voice/msbc-gain` (`--mic-gain 6`: mic.wav's
-  tone 6 dB louder). With `--mic-noise-suppression`, the steady 1.5 kHz test
-  tone is removed (as noise), so no case checks it.
+  tone 6 dB louder). Noise suppression removes the steady 1.5 kHz test tone, so
+  `voice/cvsd-noise-suppression` uses synthetic speech with constant background noise
+  (`tools/bluecaster-emu-headset/src/speech.rs`).
 - **Not verified**: real headsets (the sound of noise suppression on CVSD's
   narrow band, the gate's hold on speech), CPU on slow ARM64 machines.

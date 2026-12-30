@@ -890,8 +890,12 @@ impl AirWatch {
     }
 }
 
+#[cfg(any(test, feature = "simulated-link"))]
+pub mod simulated;
+
 #[cfg(test)]
 mod tests {
+    use super::simulated::Link;
     use super::*;
 
     const ALL: [u8; 10] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F];
@@ -929,113 +933,6 @@ mod tests {
             let used = Used::new(map);
             let hops: Vec<usize> = (4..).take(expected.len()).map(|pair| kernel.channel(pair, &used)).collect();
             assert_eq!(hops, expected);
-        }
-    }
-
-    /// A link in the air: packets always waiting, reports with the next USB
-    /// frame, channels that lose a given share of the tries
-    struct Link {
-        kernel: Kernel,
-        used: Used,
-        start: Instant,
-        /// CLK[27:2] now, and at `start`
-        pair: u32,
-        first: u32,
-        seed: u32,
-        lose: fn(usize) -> u32,
-        /// Reports 1 ms late, in %
-        late: u32,
-        /// Packets after which the link goes on a pair of slots later, in %
-        strays: u32,
-        /// Tries and failed tries as counted
-        counted: (u32, u32),
-    }
-
-    impl Link {
-        const CENTRAL: [u8; 6] = [0x02, 0x00, 0x5E, 0x1C, 0x35, 0x79];
-
-        fn new(map: [u8; 10], lose: fn(usize) -> u32) -> Link {
-            let first = 7_654_321;
-            let kernel = Kernel::new(Link::CENTRAL);
-            Link {
-                kernel,
-                used: Used::new(map),
-                start: Instant::now(),
-                pair: first,
-                first,
-                seed: 42,
-                lose,
-                late: 0,
-                strays: 0,
-                counted: (0, 0),
-            }
-        }
-
-        fn random(&mut self) -> u32 {
-            self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            self.seed >> 16
-        }
-
-        /// The report of a packet done by now: 12 ppm off the PC's clock,
-        /// 0.4 ms in the controller, then the next 1 ms frame
-        fn report(&self) -> Instant {
-            let us = f64::from(self.pair - self.first) * PAIR_US * 1.000_012 + 400.0;
-            self.start + Duration::from_micros(((us + 130.0) / 1000.0).ceil() as u64 * 1000)
-        }
-
-        fn run(&mut self, watch: &mut AirWatch, packets: usize) {
-            for _ in 0..packets {
-                loop {
-                    let lost = (self.lose)(self.kernel.channel(self.pair & CLOCK_MASK, &self.used));
-                    self.pair += TRY_PAIRS as u32;
-                    if self.random() % 100 >= lost {
-                        break;
-                    }
-                }
-                let late = u64::from(self.random() % 100 < self.late);
-                let at = self.report() + Duration::from_millis(late);
-                let tries = watch.completed(at, 1, 5);
-                self.counted.0 += tries;
-                self.counted.1 += tries.saturating_sub(1);
-                watch.handed(at, 6);
-                self.pair += u32::from(self.random() % 100 < self.strays);
-            }
-        }
-
-        /// Read Clock somewhere in the pair of slots under way, answered the
-        /// way the reports come
-        fn read_clock(&mut self, watch: &mut AirWatch) {
-            let into = self.random() % 1250;
-            let us = f64::from(self.pair - self.first) * PAIR_US * 1.000_012 + f64::from(into) + 400.0;
-            let at = self.start + Duration::from_micros(((us + 130.0) / 1000.0).ceil() as u64 * 1000);
-            watch.clock_read(at, (self.pair << 2) | (into / 313));
-        }
-
-        fn watched(&mut self) -> AirWatch {
-            let mut watch = AirWatch::new(Link::CENTRAL, self.start, Some(self.used.map), Known::NOTHING);
-            self.run(&mut watch, SETTLE as usize - 1);
-            assert!(!watch.wants_clock());
-            while watch.reads < READS_MOST {
-                self.run(&mut watch, 1);
-                if watch.wants_clock() {
-                    self.read_clock(&mut watch);
-                }
-            }
-            watch
-        }
-
-        /// `ticks` times the 2.5 s between two looks at the channels
-        fn ticks(&mut self, watch: &mut AirWatch, ticks: usize) {
-            for _ in 0..ticks {
-                self.run(watch, 500);
-                watch.learn(self.report());
-            }
-        }
-
-        /// The link takes over a map
-        fn moves(&mut self, watch: &mut AirWatch, map: [u8; 10]) {
-            watch.moved(self.report(), map);
-            self.used = Used::new(map);
         }
     }
 

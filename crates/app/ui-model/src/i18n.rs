@@ -159,10 +159,24 @@ fn lookup<'a>(dict: &'a Dict, key: &str, windows: bool) -> Option<&'a str> {
 /// that share the process keep theirs
 #[cfg(feature = "test-support")]
 pub mod for_tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     thread_local! {
         static TEXTS: std::cell::RefCell<Option<Arc<Dict>>> = const { std::cell::RefCell::new(None) };
+        static ASKED: std::cell::RefCell<BTreeSet<String>> = const { std::cell::RefCell::new(BTreeSet::new()) };
+    }
+
+    /// The keys of the texts asked for on this thread since the last call,
+    /// while [`show`] is in force
+    pub fn asked() -> BTreeSet<String> {
+        ASKED.with(|a| std::mem::take(&mut *a.borrow_mut()))
+    }
+
+    /// The English text of `key` outside Windows, whatever system this is
+    pub fn elsewhere(key: &str) -> &str {
+        lookup(&ENGLISH, key, false).unwrap_or(key)
     }
 
     /// Shows the language `code` on this thread, each text `times` over (a
@@ -176,6 +190,7 @@ pub mod for_tests {
     }
 
     pub(super) fn template(key: &str) -> Option<String> {
+        ASKED.with(|a| a.borrow_mut().insert(key.to_owned()));
         TEXTS.with(|c| c.borrow().as_ref().map(|d| lookup(d, key, cfg!(windows)).unwrap_or(key).to_owned()))
     }
 }

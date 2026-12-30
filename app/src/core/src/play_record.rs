@@ -22,6 +22,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
+use bluecaster_core::adapter::Which;
 use bluecaster_core::paths;
 use ipc::{RateTestPhase, Snapshot, StreamState, WorksCodec, WorksReport};
 use serde::{Deserialize, Serialize};
@@ -39,8 +40,12 @@ const DROPOUT_SECS: u32 = 60;
 /// Playing between two saves of the file
 const SAVE_SECS: u32 = 60;
 
+/// The adapter key versions before had for every adapter that is no USB
+/// device
+const NO_MODEL: &str = "0000:0000";
+
 /// A combination: the headphones' address, the codec's name, the adapter's
-/// "VID:PID"
+/// "VID:PID" (one that is no USB device: its instance ID)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Key {
     device: String,
@@ -150,12 +155,17 @@ fn playing(snap: &Snapshot) -> Option<Now> {
     let name = s.profile.as_deref()?;
     let profile = snap.profiles.iter().find(|p| p.name == name)?;
     let adapter = snap.adapter.active.as_ref()?;
+    let instance_id = snap.adapter.active_instance.as_deref().unwrap_or_default();
+    let adapter = Which { vid: adapter.vid, pid: adapter.pid, instance_id }.model_key();
+    if adapter.is_empty() {
+        return None;
+    }
     Some(Now::Plays {
         key: Key {
             device: profile.device_address.to_ascii_uppercase(),
             codec: info.codec.clone(),
             le_audio: info.le.is_some(),
-            adapter: format!("{:04X}:{:04X}", adapter.vid, adapter.pid),
+            adapter,
         },
         name: profile.device_name.clone(),
     })
@@ -185,7 +195,11 @@ impl PlayRecord {
     pub fn load(config: &Path) -> PlayRecord {
         let file = paths::play_record_file(config);
         // Missing or unreadable: starts over
-        let saved = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut saved: Saved =
+            std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        // Any of several adapters may have played these. An answer stays: it
+        // still holds off the next question about the headphones.
+        saved.entries.retain(|e| e.key.adapter != NO_MODEL || e.answered.is_some());
         PlayRecord {
             file,
             saved,

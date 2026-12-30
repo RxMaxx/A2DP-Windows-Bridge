@@ -166,6 +166,9 @@ pub struct HandsFree {
     /// The best codec they have, with all before it. With CVSD alone they do
     /// not negotiate one
     pub codec: VoiceCodec,
+    /// The microphone has speech and a steady noise (crate::speech), not a
+    /// tone. Over CVSD alone
+    pub speech: bool,
 }
 
 /// The codecs of the Hands-Free Profile

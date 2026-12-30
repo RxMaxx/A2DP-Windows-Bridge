@@ -2839,3 +2839,57 @@ mod tests {
         assert_eq!((out.status.eq.clone(), out.status.multipoint), (None, None));
     }
 }
+
+#[cfg(test)]
+mod fuzz {
+    use super::*;
+    use crate::fuzz;
+
+    const SOURCE: &str = include_str!("sony.rs");
+
+    fn known() -> Vec<Vec<u8>> {
+        // Lists of functions: one each of what a read or a control is for
+        let v1 = [FN_NC_V1, FN_AMBIENT_V1, FN_EQ_V1, 0x11, 0x13, 0x15, 0xD1, 0xD2];
+        let v2 = [FN_NC_ADAPTATION, FN_NC_V2, FN_AMBIENT_V2, FN_EQ_V2, FN_ALERTS, 0x20, 0x22, 0x23, 0xD1, 0xD2];
+        let mut known = fuzz::byte_strings(SOURCE);
+        known.extend([vec![PROTOCOL_INFO_ANSWER, 0, 0x40, 0x10], vec![PROTOCOL_INFO_ANSWER, 0, 3, 0, 0, 0, 0, 0]]);
+        known.push([&[FUNCTIONS_ANSWER, 0, v1.len() as u8], &v1[..]].concat());
+        for noise in 0..3 {
+            let list: Vec<u8> = v2[noise..].iter().flat_map(|&f| [f, 0]).collect();
+            known.push([&[FUNCTIONS_ANSWER, 0, list.len() as u8 / 2], &list[..]].concat());
+        }
+        known
+    }
+
+    fn reply(sent: &[u8], own: Option<(u16, u8)>, payload: &[u8]) -> Vec<u8> {
+        // The acknowledgement, then an answer: the request's command and
+        // one more, its sub-type
+        let asked = sent.get(1..sent.len().saturating_sub(1)).and_then(unframe);
+        let (kind, seq) = asked.as_ref().map_or((TYPE_COMMAND, 0), |f| (f.kind, f.seq));
+        let first: Vec<u8> = match own {
+            Some((c, _)) => c.to_be_bytes().to_vec(),
+            // The answer whole already
+            None if asked.as_ref().is_some_and(|f| f.payload.first().map(|c| c + 1) == payload.first().copied()) => {
+                Vec::new()
+            }
+            None => asked.map_or(Vec::new(), |f| match f.payload[..] {
+                [command, sub, ..] => vec![command.wrapping_add(1), sub],
+                _ => Vec::new(),
+            }),
+        };
+        [frame(TYPE_ACK, 1 - (seq & 1), &[]), frame(kind, seq, &[&first, payload].concat())].concat()
+    }
+
+    #[test]
+    fn any_answer() {
+        fuzz::earbuds_that_answer_anything(|| (CONTROL.protocol)(&[]), known(), &reply);
+    }
+
+    #[test]
+    fn pieces() {
+        fuzz::pieces_read_as_the_whole(SOURCE, &reply, |pieces| {
+            let mut r = Frames::default();
+            pieces.iter().flat_map(|p| r.feed(p)).collect()
+        });
+    }
+}

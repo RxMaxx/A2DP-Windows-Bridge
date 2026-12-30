@@ -30,21 +30,17 @@ Status:
 - **Windows 10, ARM64 and real PCs are untested.** Statements below about
   run-time behaviour come from Microsoft's documentation and samples, unless
   they say that we measured them.
-- **The speaker has its own volume and mute since version 2.0 of the private
-  interface.** This part has been
-  built but never loaded. The test results above come from an earlier driver version.
-- **The reading program can correct the cable's speed since version 2.1**
-  (see [Clock](#clock)). This part has never been loaded either. The arithmetic
-  passes tests with simulated clocks, over six hours each.
-- **Every signed-in user can see what a cable does since version 2.2** (see
-  [Status without administrator rights](#status-without-administrator-rights)).
-  This part has never been loaded either.
-- **BlueCaster can read a cable, but this has never run with the driver.** Only
-  tests with a simulated cable have run so far. The source is a switch in developer
-  mode, off by default. Loopback and the bundled cables stay as they are.
+- **The private interface is at version 2.3.** Version 2.0 added the speaker's volume
+  and mute, 2.1 the [speed correction](#clock), 2.2 the
+  [status for every signed-in user](#status-without-administrator-rights), and 2.3 the
+  [microphone that BlueCaster writes to](#writing-to-the-microphone). All of these have
+  now run in the VM.
+- **BlueCaster can read a cable, and can write the headset's microphone into one.** Both
+  have run with the driver in the VM, but not with real headphones. A switch in developer
+  mode turns both on. The switch is off by default. Loopback and the bundled cables stay as they are.
 - **BlueCaster's helper can manage the cables** from the command line, with
-  [`bluecaster-driver.exe audio-cable`](#commands-of-bluecasters-helper). We have
-  tested this only with simulated devices, not with the driver.
+  [`bluecaster-driver.exe audio-cable`](#commands-of-bluecasters-helper). In the VM,
+  every command except `remove-all` has run.
 - **No release ships the driver.** Windows needs a
   [Microsoft-signed package](#signing-and-what-free-means).
 
@@ -121,7 +117,7 @@ is what HVCI requires, but the WDK's HVCI tests have not run yet.
 
 ## From the speaker to the microphone
 
-Every cable copies what its speaker plays into a small buffer (64 KB, 85 ms of
+Every cable copies what its speaker plays into a small buffer (128 KB, 170 ms of
 the largest format). Every recording stream copies it out again. The code
 without WDK calls is in the crate `packet-clock`, module `cable`.
 
@@ -203,7 +199,8 @@ program has written 100 packets.
 ends wait together, so the delay between them does not grow.
 
 **What waiting costs:** while the cable waits, its streams run slower than the PC's
-clock. They do not catch up later. A video player that times its picture by the PC's
+clock. They do not catch up later, except while a program
+[writes to the microphone](#writing-to-the-microphone). A video player that times its picture by the PC's
 clock has to adjust, as it does for any sound card. On a PC that never stalls, the
 cable never waits. In the VM, the cable waited 14 s in one hour, about 0.4 %,
 while the host was idle. The cable also waits while someone records and nothing
@@ -223,35 +220,47 @@ period, 10 of 59 runs of 20 s lost 1 to 4 packets in the VM.
 
 `audio-cable status` shows how long a cable has waited.
 
-### A microphone that BlueCaster feeds (design only)
+### Writing to the microphone
 
-**None of this is built.** For now, BlueCaster can play to the speaker of a
-second cable, which needs no new code in the driver.
+BlueCaster can write the headset's microphone directly into a cable. Other programs
+then record the headset from the cable's microphone. Without this, BlueCaster plays the
+microphone to the cable's speaker, as it does with every other device.
 
-For the headset microphone, BlueCaster would write into a cable instead of
-playing to its speaker:
+**In the driver** (`WRITE` in `audio-driver-proto`, module `write`):
 
-- **Request:** the private device gets a `WRITE` request beside `READ`, with a new
-  capability flag. Each request carries a header with the format and the position,
-  then whole frames. The access rule stays the same: SYSTEM and administrators.
-- **Owner:** the first handle that writes owns the microphone, until it closes the
-  device. A cable has either a reader or a writer, never both.
-- **Speaker:** a cable that BlueCaster feeds does not mix. While a program plays to the
-  speaker, the driver refuses `WRITE`. While BlueCaster writes, the speaker does not
-  start.
-- **Samples:** the driver puts them into the same buffer. The speaker's volume does not
-  apply to them. If BlueCaster stops writing, recordings get silence.
-- **Clock:** the headset sets the pace of the writes. The driver answers each `WRITE`
-  with how full the buffer is. BlueCaster feeds that to `rate::Control` in
-  `audio-driver-proto` and sends the result with `SET_RATE`. The microphone then runs at
-  the headset's pace, as a USB microphone does, and nothing has to be resampled.
-- **Delay:** the buffer needs one Bluetooth packet (7.5 or 10 ms) plus the usual jitter
-  of the radio link.
+- **Request:** each `WRITE` has a header with the format and the requested delay, then whole
+  stereo frames, up to 16 KB. An empty `WRITE` only reserves the microphone. Only SYSTEM
+  and administrators can open the device.
+- **Owner:** the first program that writes owns the microphone until it closes the device.
+  A cable has either a reader or a writer, never both.
+- **Speaker:** the speaker keeps running while BlueCaster writes, but nobody hears what is
+  played to it. We first planned to refuse one of the two, but then a program that happens
+  to open the speaker could block the headset's microphone.
+- **Samples:** the driver does not change them. The speaker's volume and copy protection do
+  not apply to them. When BlueCaster stops writing, the recording is silent.
+- **Sample rate:** the driver does not convert it. The answer to each `WRITE` contains the rate of
+  the recording program, and BlueCaster converts to that rate from then on.
+- **Delay:** the answer also contains how many frames were still waiting. If none are left, the
+  next frames start again at the requested delay. If far too many are waiting, the driver drops
+  some.
+- **After a stall:** when the cable has [waited](#cable-time) for a late recording program,
+  the writes pile up. Cable time then runs 1/16 faster until the cable has caught up. Without
+  this, every stall increased the delay permanently. The cable catches up at
+  most the length of its buffer. After the PC has slept, the rest of the wait stays.
+- **When BlueCaster stops writing:** the cable waits for the playing program again. If that
+  program hung in the meantime, cable time stops where it is for up to 100 ms, then continues.
 
-We stopped at the design. It needs new rules for when the speaker, the writer and a
-recording start and stop. Only a loaded driver can show whether ACX and Windows'
-audio service accept these rules. The design also builds on the volume and the rate
-correction, which have to pass in the VM first.
+**In BlueCaster** (`audio-render`, module `cable`):
+
+- **Clock:** the headset sets the pace. `rate::Control` calculates a correction from the number of
+  waiting frames, and BlueCaster sends it with `SET_RATE`. The microphone then runs at the
+  headset's pace, as a USB microphone does. No sample is dropped or repeated.
+- **Delay:** 40 ms, the same as with other output devices. Shorter values are untested.
+- **When it is used:** the microphone's output device is one of our cables, the cable is
+  turned on in developer mode, and BlueCaster runs as a service or as administrator.
+  Otherwise, and after any error at the start, BlueCaster plays to the cable's speaker.
+- **No loops:** BlueCaster refuses to use the same cable as the source and for the
+  microphone.
 
 ## Several cables
 
@@ -263,7 +272,7 @@ There is no limit on the number of cables. We compared two ways to build them:
 | Restart or rename one | Interrupts one cable | Interrupts all of them |
 | Endpoint IDs and per-app choices | Each belongs to its own device, which no other cable touches | Depend on the driver giving every pair the same name again |
 | Number and name | The instance ID and the device's name, kept by Windows | A list of our own, which can disagree with Windows |
-| Cost | About 64 KB of non-paged memory, two circuits and one hidden child device | The same without the devices |
+| Cost | About 128 KB of non-paged memory, two circuits and two hidden child devices | The same without the devices |
 | A bug in one cable | The driver is shared, so it can stop Windows either way | The same |
 
 **We choose one device per cable.** The driver then needs no list of cables:
@@ -288,11 +297,44 @@ endpoints even when the same driver is installed again, and copies the user's
 settings to them. We know of no supported way to prevent this.
 
 Windows 11 24H2 adds a **stable ID** for this purpose. It is the property
-`PKEY_AudioEndpoint_StableId`, `{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},12`.
-Programs can open an endpoint with the stable ID, just as with the normal ID. **In
-the VM, the stable ID survived** three driver updates in a row and `rate`, with four
-cables. Each cable also kept its own volume. BlueCaster should store the stable ID
-where Windows has one.
+`PKEY_AudioEndpoint_StableId`, `{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},12`. Windows
+creates the ID, so the driver does not have to set anything. Programs can open an
+endpoint with the stable ID, just as with the normal ID. The registry does not contain
+the stable ID. Read it from the endpoint's property store, as `audio-check ids` does.
+
+| In the VM, with four cables | Endpoint IDs | Stable IDs |
+|---|---|---|
+| Five driver updates | New | Unchanged |
+| `rate` | New for that cable | Unchanged |
+| Remove all cables, then add them again | New | New |
+
+In the first three updates, each cable also kept its own volume. We did not check the
+volume in the other two.
+
+**BlueCaster's profiles store the stable ID** alongside the endpoint ID (`follow_outputs` in
+`crates/app/core/src/profiles.rs`). When an endpoint ID no longer exists, BlueCaster finds
+the device by its stable ID and saves the new endpoint ID. BlueCaster uses the same method
+(`follow_devices`) for the source of the last broadcast (`auracast_last.json`) and the PC
+audio link's microphone output (`settings.json`). There are two limits:
+
+- Following a device requires Windows 11 24H2 or later. Even then, Windows does not
+  guarantee a stable ID for every device.
+- A BlueCaster version that stores stable IDs must have run at least once before the
+  update.
+
+To test this with real cables, run the ignored test below before and after an update,
+with the same folder both times:
+
+```powershell
+$env:BLUECASTER_FOLLOW_DIR = 'C:\bc-test\follow'
+cargo test -p bluecaster-core-exe real_outputs_are_followed -- --ignored --nocapture
+```
+
+The first run saves one profile for each cable. The second run checks that every profile
+still names the right cable, and prints how many profiles have a new endpoint ID.
+
+Rust is not installed in the guest. Copy the compiled test program there, set the same
+variable, and run the program with `real_outputs_are_followed --ignored --nocapture`.
 
 **Each cable has its own reference strings**, such as `BlueCasterSpeaker0003` and
 `BlueCasterMicrophone0003`. When Windows copies the settings, it finds the old
@@ -351,7 +393,7 @@ copy-protected.
 
 A settings page refreshes constantly and cannot ask for administrator rights each
 time. Every cable therefore has a second private device with its own interface
-(`STATUS_INTERFACE_GUID`). This part has never been loaded.
+(`STATUS_INTERFACE_GUID`).
 
 - **Access:** SYSTEM and administrators have full access. Users who are signed in at
   the PC or over Remote Desktop can only read. Services with other accounts and
@@ -362,6 +404,14 @@ time. Every cable therefore has a second private device with its own interface
 - **What users can see:** formats, states, volume and counters. The status does not say
   which program plays or records, but Windows' audio sessions already show that. For
   the private device, the status only says whether a program reads it.
+- **The driver's access list is not the last word.** If a device's setup class has an access
+  list of its own, Windows uses that one instead. Up to protocol 2.2, both private devices
+  were in the class System, whose list lets everyone in. Any user could therefore read
+  the audio of a cable. Each device now has a class of its own. `audio-check access` shows
+  the access list that Windows really uses, and fails if it is wrong.
+- **A new access list needs a new class GUID.** Windows saves the driver's list with the
+  class when it first creates the device, and keeps it after the last cable is removed. A
+  later driver version with another list and the same GUID would still get the old list.
 - **Open the device only briefly.** While it is open, Windows cannot remove or update
   the cable without a restart. Our programs close it after each answer.
 
@@ -836,7 +886,7 @@ events and positions the driver reports, so **the driver is the clock.**
 - **The problem:** Bluetooth headphones and voice links run on their own
   clocks. Over time the app would have too many or too few samples. A
   difference of 100 ppm adds up to 360 ms in an hour.
-- **The correction** (built, not loaded yet): the app tells the driver how much
+- **The correction:** the app tells the driver how much
   faster or slower than the PC's clock to run the cable (`SET_RATE`). The
   driver accepts up to 1000 ppm either way. The speaker then runs exactly as
   fast as the headphones play, and nothing has to be resampled.
@@ -845,19 +895,34 @@ events and positions the driver reports, so **the driver is the clock.**
 
 The correction changes the [cable's time](#cable-time), so both ends of the cable
 follow it. A change causes no jump, and rounding errors do not add up. Only the
-program that reads the cable can set the correction. When the program closes the
-cable, the cable returns to the PC's clock.
+program that reads or writes the cable directly can set the correction. When the program
+closes the cable, the cable returns to the PC's clock.
 
 **Who knows the difference?**
 
 - **LE Audio:** BlueCaster already measures the difference and corrects it by resampling. When
   BlueCaster reads a cable, the cable follows this measurement and the resampler
   stays off. While nothing plays, the resampler does the work as before.
-- **Classic Bluetooth:** BlueCaster does not correct anything. A2DP has no report of
-  how fast the headphones play, so BlueCaster has nothing to send to the driver.
+- **Classic Bluetooth, during a call:** the headset asks for a packet every 7.5 ms. If the
+  queue of waiting samples gets longer or shorter, BlueCaster corrects the cable
+  (`voice-link`, module `uplink`). With other sources, BlueCaster drops or repeats a
+  sample now and then.
+- **Classic Bluetooth, aptX Adaptive with source timing:** each packet says when to play it,
+  on the clock of the Bluetooth link. BlueCaster reads that clock every few seconds,
+  and after two minutes the cable follows it (`link_clock_rate.rs` in the core).
+- **Classic Bluetooth, everything else:** the cable stays on the PC's clock, as every
+  other source does. A2DP does not report how fast the headphones play, so the headphones have
+  to even out the difference. We considered three estimates, and use none of them:
+  - *The delay the headphones report:* most send it once, and the values are rounded.
+  - *The link's clock:* when the PC is the central device, this is the clock of the PC's own
+    adapter. It says nothing about the headphones.
+  - *The headphones' own Bluetooth clock* (Read Clock Offset): it has steps of 1.25 ms, so
+    a useful value takes minutes. We also do not know whether headphones play from
+    the same crystal. A wrong guess would make things worse. Measure this with real
+    headphones first.
 - **Other programs** can find the difference from how full their own buffer is. The
   crate `audio-driver-proto` has a controller for this (`rate::Control`). BlueCaster
-  does not use this controller yet.
+  uses it for calls and for the headset's microphone.
 
 The arithmetic is in its own crate, `packet-clock`. Its tests run without the
 WDK. They play for six hours with clocks that are up to 900 ppm off or drift as they
@@ -907,23 +972,24 @@ stays in developer mode until the release.
 4. **The cable** (done in the VM for exclusive mode). Adds the microphone, any
    number of cables, the library and the command-line tool. The
    [VM checklist](#vm-checklist) lists what is open.
-5. **BlueCaster as a reader** (written, not run with the driver yet). Adds a
+5. **BlueCaster as a reader** (runs in the VM). Adds a
    [developer-mode audio source](#the-source-in-bluecaster) beside loopback and the
-   bundled cables. Still open: the run in the VM, the delay of all three, and
-   choosing among several cables.
+   bundled cables. Still open: a run with real headphones, the delay of all
+   three, and choosing among several cables.
 6. **Two installers** (rules done, installers open). The standalone one, and the
    optional part of BlueCaster, with the
    [rules above](#two-ways-to-install-one-package).
 7. **The page in BlueCaster**, and the same functions in a standalone app. The
-   [helper's commands](#commands-of-bluecasters-helper) are done, but untested with
-   the driver. The [status](#status-without-administrator-rights) for the page is built,
-   but not loaded yet. The page itself is open.
-8. **More formats** (done) **and a volume element** (built, not loaded yet). Proves bit-perfect
+   [helper's commands](#commands-of-bluecasters-helper) and the
+   [status](#status-without-administrator-rights) for the page are done. The page itself
+   is open.
+8. **More formats and a volume element** (done). Proves bit-perfect
    playback up to 96 kHz.
-9. **Short periods** (open) **and rate correction** (built, not loaded yet), together with shorter encoding
+9. **Short periods** (open) **and rate correction** (done in the VM), together with shorter encoding
    rounds in the app. Proves the lower delay and hours of playback without
    drift.
-10. **A microphone that BlueCaster feeds** ([design](#a-microphone-that-bluecaster-feeds-design-only) only).
+10. **[Writing to the microphone](#writing-to-the-microphone)** (runs in the VM). Still open:
+    a call with a real headset.
 11. **More than two channels.**
 12. **Release**, once signing exists. The bundled cables stay until the new
     device has proven itself.
@@ -967,46 +1033,30 @@ Run with Driver Verifier on, as in the
    On Windows 10, also set a volume on two cables, update the driver, and check that
    both volumes are still there.
 
-8. **Volume and mute.** With Driver Verifier on:
-   - `audio-check volume exclusive event 5`, then the same with `timer`, and with
-     `48000:16` and `96000:32`. Each run has to end with `PASS`. The first lines
-     have to show a range of -96 to 0 dB in steps of 0.125 dB. If the tool says that
-     Windows does not use the driver's volume, Windows did not find the elements.
-   - `compare` and `loop` in all 12 formats again. At full volume they still have to
-     be bit-perfect.
+8. **Volume and mute:**
    - With someone signed in: move the slider and press mute while music plays, and
      record the microphone. The recording has to follow without clicks, and has to be
      silent while muted.
-   - Set two cables to different volumes and mute one of them. Restart Windows, then
-     update the driver. Note whether `audio-cable status` still shows the same
-     volumes after each step. The driver itself does not store them. Windows
-     restored the volumes before the driver had its own, but we have not tested it since.
+   - Set two cables to different volumes and mute one of them. Restart Windows, and
+     check that `audio-cable status` still shows the same volumes. After a driver update,
+     it did.
    - Read a cable with BlueCaster and mute its speaker. The headphones have to go
      silent.
-9. **Rate correction.** With Driver Verifier on:
-   - `audio-check misuse`. The tool now also checks that only the reader can set a
-     correction, and that the correction ends when the reader closes the device.
-   - `audio-check rate exclusive event 60 1000`, then with `-1000`, `100` and `0`, and
-     once with `timer`. The clock line has to show the same number of ppm.
-   - `loop exclusive event 60` in one window, while `rate shared event 90 500` runs on
-     another cable. The first cable has to stay bit-perfect.
+9. **Rate correction with real headphones:**
    - An hour of LE Audio from a cable. The log has to show
      `cable: runs ... ppm against the PC's clock` after each `CIS pacing` line, and
      the number of underruns must not grow.
-
-10. **Status without administrator rights.** With Driver Verifier on, and with a
-    standard user signed in who is not an administrator:
-    - `audio-check status 10` in that user's normal prompt, while another window plays.
-      The run has to end with `PASS`, and the lines have to show the format that plays.
-    - `audio-cable status 1` and `bluecaster-driver audio-cable list` in the same
-      prompt. Both have to work, and `status` in the list must not be `null`.
-    - `audio-check misuse` in the same prompt. It has to fail with error 5 (access
-      denied) when it opens the private device.
-    - The same `audio-check status 10` over Remote Desktop.
-    - `loop exclusive event 60`, while `audio-check status 60` runs beside it. The audio
-      has to stay bit-perfect.
-    - Remove a cable directly after `audio-check status`. Windows must not ask for a
-      restart, and `vm.ps1 remove` must leave no device behind.
+   - A call of an hour with a cable as the source. The uplink's `dropped` and `duplicated`
+     must not grow after the first minute.
+   - An hour of source-timed aptX Adaptive from a cable. After two minutes, the log should
+     no longer say `times to play ... off the piconet clock`.
+10. **The headset's microphone in a cable:** a call of an hour in which another program
+    records the cable. On a real PC, check whether less than 40 ms of delay is enough.
+11. **Status without administrator rights:** sign in as a standard user who is not
+    an administrator, at the PC and over Remote Desktop:
+    - `audio-check status 10`, `audio-cable status 1` and
+      `bluecaster-driver audio-cable list` have to work.
+    - `audio-check misuse` has to fail with error 5 (access denied).
     - Read a cable with BlueCaster, then use **Copy Diagnostics**. The text has to have a
       `[BlueCaster cables]` section with the format, and with `read directly yes`.
 
@@ -1016,9 +1066,10 @@ the cause.
 
 **Repeat after every change to the driver:**
 
-1. `formats`, `cycle`, `misuse`, `abandon` and `pause`.
+1. `formats`, `cycle`, `misuse`, `access`, `abandon`, `abandon write` and `pause`.
 2. `compare` and `loop` in all 12 formats, with `event` and `timer`, and
-   `volume exclusive event 5`.
+   `volume exclusive event 5`. `write` with 16, 24 and 32 bits, `write-ends 15` and
+   `write-hang 20`.
 3. `restarts exclusive event 50` and `restarts exclusive timer 50`.
 4. `loop` on two cables at the same time, while a third one is added, renamed,
    limited to one rate and removed.
@@ -1026,7 +1077,8 @@ the cause.
    `timer`, and `protected copy shared event 6`.
 6. After `rate`, `play shared` works at the new rate.
 7. After a restart: same numbers, names, rates and endpoint IDs.
-8. `vm.ps1 remove` leaves no device behind, also under `BLUECASTERAUDIO`.
+8. After a driver update: `audio-check ids` shows new endpoint IDs, but the same stable IDs.
+9. `vm.ps1 remove` leaves no device behind, also under `BLUECASTERAUDIO`.
 
 **Before signing:** decide about Microsoft's DRM test. See
 [Microsoft's DRM test](#microsofts-drm-test).

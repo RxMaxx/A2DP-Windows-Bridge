@@ -114,6 +114,7 @@ the default. Add `-Driver audio` to a command to work on the
 | `install`, `remove` | Audio driver only: `deploy`, then add the first cable, or update the existing ones; remove all cables, their records and the package |
 | `run <command>` | Runs a PowerShell command in the guest and returns its exit code |
 | `verifier on\|off\|query` | Driver Verifier (standard checks, I/O verification included) on the driver |
+| `verifier now` | Turns on the same checks without a restart. The driver has to be loaded. Run the command again after every `deploy` or `install`, because Windows drops the checks when the driver is replaced |
 | `dump` | Fetches `MEMORY.DMP` and minidumps into `out\dumps\<time>`, runs `!analyze -v` with kd |
 | `kd` | Live kernel debugging over KDNET |
 

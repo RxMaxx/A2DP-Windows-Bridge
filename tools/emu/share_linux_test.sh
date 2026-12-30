@@ -5,6 +5,9 @@
 #
 #   ROOT=<folder> tools/emu/share_linux_test.sh [case ...]
 #
+# It also runs the suites usb and hci-socket when they are named. They need
+# release builds of bluecaster-sink and bluecaster-lea-probe, too.
+#
 # It needs, on the machine that runs it:
 #   - root, /dev/kvm and qemu-system-x86_64 (package qemu-system-x86);
 #   - ROOT, the files of a Linux system: this one's (/, the default), or

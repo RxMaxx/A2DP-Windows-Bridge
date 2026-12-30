@@ -264,7 +264,9 @@ impl ChipLoader for Steps {
             Action::BulkCommand(vec![2, 0xFC, 0]),
             Action::BulkCommand(vec![3, 0xFC, 0]),
             Action::Command(vec![self.last, 0xFC, 0]),
-            Action::Timer(30),
+            // Only the one that gets no answer waits for its end: on a busy PC
+            // the answers of another may take longer
+            Action::Timer(if self.last == 0x0F { 30 } else { 30_000 }),
         ]
     }
     fn on_event(&mut self, event: &[u8]) -> Vec<Action> {

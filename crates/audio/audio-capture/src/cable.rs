@@ -11,9 +11,10 @@
 //! Windows wants to stop the device ([`Removal`]): an open one keeps the
 //! driver from being disabled or updated until the PC restarts.
 //!
-//! Not yet run on the driver, only on the in-memory device.
+//! Tested with the driver in a VM (audio-render's example `cable_microphone`).
 
 mod feed;
+mod microphone;
 #[cfg(test)]
 mod tests;
 
@@ -23,10 +24,11 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use audio_driver_proto::volume;
-use audio_driver_proto::{CAP_RATE, CAP_STATUS, PacketHeader, Status, VersionInfo, ioctl};
+use audio_driver_proto::{CAP_RATE, CAP_READ, CAP_STATUS, PacketHeader, Status, VersionInfo, ioctl};
 
 use crate::{CaptureError, CaptureOptions, DEFAULT_RATE, EndReason, Format, SampleFormat, Shared, Sink};
 use feed::Feed;
+pub(crate) use microphone::Microphone;
 
 /// A Windows error code
 pub(crate) type Code = u32;
@@ -96,6 +98,8 @@ pub(crate) trait Device {
     fn ask(&self, request: u32, room: usize) -> Result<Vec<u8>, Code>;
     /// Makes the cable faster than the PC's clock, in parts per billion
     fn set_rate(&self, ppb: i32) -> Result<(), Code>;
+    /// Puts audio on the microphone (ioctl::WRITE): the driver's answer
+    fn write(&self, input: &[u8]) -> Result<Vec<u8>, Code>;
     /// Sends [`PENDING_READS`] reads of [`READ_BYTES`]
     fn begin(&mut self) -> Result<(), Code>;
     /// Hands the oldest read to `take` and sends it again; false when it did
@@ -175,12 +179,18 @@ pub(crate) fn describe(number: Option<u32>, status: Option<&Status>) -> String {
         }
     };
     format!(
-        "{cable}: playing {}, recording {}{}, read directly {}; volume {} / {}; {:+.1} ppm; frames late {}, lost {}, \
+        "{cable}: playing {}, recording {}{}, read directly {}{}; volume {} / {}; {:+.1} ppm; frames late {}, lost {}, \
          unread {}; waited {} ms",
         format(s.speaker),
         format(s.microphone),
         if s.protected { ", copy-protected" } else { "" },
         if s.reader { "yes" } else { "no" },
+        s.writer.map_or_else(String::new, |f| {
+            format!(
+                ", written directly at {} Hz ({} frames ahead, {} restarts, {} left out)",
+                f.sample_rate, s.fill, s.restarts, s.skipped
+            )
+        }),
         level(s.levels[0]),
         level(s.levels[1]),
         f64::from(s.rate_ppb) / 1000.0,
@@ -220,8 +230,14 @@ struct Told {
     rate: bool,
 }
 
-/// Opens a cable and checks that this app can read it
-fn connect<P: Port>(port: &P, number: Option<u32>, removal: &Arc<Removal>) -> Result<(P::Device, Told), CaptureError> {
+/// Opens a cable and checks that its driver has the capabilities `needs`, and
+/// that no other program reads or writes
+fn connect<P: Port>(
+    port: &P,
+    number: Option<u32>,
+    removal: &Arc<Removal>,
+    needs: u64,
+) -> Result<(P::Device, Told), CaptureError> {
     let not_found = || {
         CaptureError::DeviceNotFound(match number {
             Some(n) => format!("BlueCaster cable {n}"),
@@ -240,14 +256,17 @@ fn connect<P: Port>(port: &P, number: Option<u32>, removal: &Arc<Removal>) -> Re
     let answer = device.ask(ioctl::GET_VERSION, VersionInfo::SIZE).map_err(|e| failed("asking the cable", e))?;
     let version = VersionInfo::decode(&answer).ok_or_else(|| refused("a wrong version answer"))?;
     version.compatible().map_err(|e| refused(e.to_string()))?;
+    if needs & !version.capabilities != 0 {
+        return Err(refused("the driver is too old for this"));
+    }
     let status = if version.capabilities & CAP_STATUS != 0 {
         let answer = device.ask(ioctl::GET_STATUS, Status::SIZE).map_err(|e| failed("asking the cable", e))?;
         Some(Status::decode(&answer).ok_or_else(|| refused("a wrong status answer"))?)
     } else {
         None
     };
-    if status.is_some_and(|s| s.reader) {
-        // The driver would refuse the first read
+    if status.is_some_and(|s| s.reader || s.writer.is_some()) {
+        // The driver would refuse the first request
         return Err(failed("opening the cable", code::SHARING_VIOLATION));
     }
     let [major, minor, patch, _] = version.driver_version;
@@ -274,7 +293,7 @@ impl<P: Port> Opened<P> {
     /// Checks that cable `number` (None: the first one) is there and can be
     /// read, and closes it again
     pub fn open(port: P, number: Option<u32>, options: &CaptureOptions) -> Result<Opened<P>, CaptureError> {
-        let (device, Told { status, .. }) = connect(&port, number, &Arc::default())?;
+        let (device, Told { status, .. }) = connect(&port, number, &Arc::default(), CAP_READ)?;
         drop(device);
         let playing = || Some(status?.speaker?.sample_rate);
         let rate = options.preferred_rate.filter(|&r| r > 0).or_else(playing).unwrap_or(DEFAULT_RATE);
@@ -306,7 +325,7 @@ impl<P: Port> Opened<P> {
     fn run(self, sink: Box<dyn Sink>, shared: &Arc<Shared>, ready: &mpsc::SyncSender<Result<(), CaptureError>>) {
         let _guard = crate::PanicGuard(shared.clone());
         let removal = Arc::new(Removal::default());
-        let opened = connect(&self.port, self.number, &removal).and_then(|(mut device, told)| {
+        let opened = connect(&self.port, self.number, &removal, CAP_READ).and_then(|(mut device, told)| {
             device.begin().map(|()| (device, told)).map_err(|e| failed("reading the cable", e))
         });
         let (device, told) = match opened {

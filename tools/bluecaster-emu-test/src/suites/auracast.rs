@@ -183,7 +183,7 @@ pub fn suite() -> Suite {
         name: "auracast",
         title: "Auracast cases",
         one_at_a_time: false,
-        needs: Needs { controllers: true, broadcast_sink: true, ..Needs::default() },
+        needs: Needs { controllers: true, broadcast_sink: true, decoder: true, ..Needs::default() },
         cases: CASES.iter().map(case).collect(),
     }
 }

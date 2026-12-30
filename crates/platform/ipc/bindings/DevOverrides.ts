@@ -75,4 +75,9 @@ media_flush_off: boolean,
  * A recording device as the source at the shortest period its driver
  * offers. Applies to the next stream
  */
-low_latency_capture: boolean, };
+low_latency_capture: boolean, 
+/**
+ * BlueCaster's own Bluetooth stack takes busy streams off the channels
+ * that lose packets. Applies to the next stream
+ */
+leave_bad_channels: boolean, };

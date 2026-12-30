@@ -33,6 +33,8 @@ pub enum Calls {
     Invalid,
 }
 
+/// Of the GATT service, not the player's
+const SERVER_FEATURES: u16 = 0x2B3A;
 const PLAYER: &str = "BlueCaster test player";
 /// Of the simulated track, in 10 ms
 const TRACK_LENGTH: i32 = 18000;
@@ -129,6 +131,7 @@ fn check_read(lines: &[Line]) -> Vec<String> {
         (STATE, "Media State", vec![PAUSED]),
         (media::OPERATIONS, "Opcodes Supported", self::OPERATIONS.to_le_bytes().into()),
         (CONTROL_ID, "Content Control ID", vec![CONTENT]),
+        (SERVER_FEATURES, "Server Supported Features", vec![0]),
     ] {
         let value = reads(lines, uuid).first().copied();
         if value != Some(&expected) {
@@ -556,15 +559,17 @@ mod tests {
 
     #[test]
     fn the_values_of_the_player_are_compared() {
-        let sink = format!("{MEDIA}x: client 1: database hash 01, computed 01\n");
+        let features = format!("{MEDIA}x: client 1: read 2b3a -> 00\n");
+        let sink = format!("{features}x: client 1: database hash 01, computed 01\n");
         let read = |sink: &str| media(&[Media::Read], &media_log(), sink);
         assert_eq!(read(&sink), Vec::<String>::new());
-        assert_eq!(read(MEDIA).len(), 1, "no hash");
+        assert_eq!(read(&features).len(), 1, "no hash");
         for (from, to) in [
             ("computed 01", "computed 02"),
             ("read 2b98 -> 50460000", "read 2b98 -> ffffffff"),
             ("read 2ba5 -> 33180000", "read 2ba5 -> 13180000"),
             ("read 2bba -> 01", "read 2bba -> error 0e"),
+            ("read 2b3a -> 00", "read 2b3b -> 00"),
             ("found 2b96", "found 2b95"),
         ] {
             assert!(sink.contains(from), "{from}");

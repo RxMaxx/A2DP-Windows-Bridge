@@ -142,6 +142,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 BlueCaster 自有的協定堆疊（`bt-stack-host`）使用同一個 USB 傳輸層。在 Windows 以外的系統上，這是唯一的協定堆疊。在 Windows 上，開發時可以用環境變數 `BLUECASTER_STACK=rust` 選用這個協定堆疊。
 
 - **Linux**：傳輸層透過 usbfs 從 Linux 核心的藍牙驅動程式接手介面卡，關閉時再把介面卡交還給該驅動程式。耳機麥克風使用等時傳輸，BlueCaster 內附的 `nusb` 副本加入了對它的支援。
+- **macOS**：傳輸層透過 IOKit 存取介面卡。與 Linux 上相同，耳機麥克風使用等時傳輸。麥克風尚未以實際的介面卡測試過。
 - **韌體**：`bt-stack` 會在設定控制器之前執行 `bt-chips` 的晶片載入程式。`realtek_common` 涵蓋大多數 Realtek 晶片（RTL8761B 等）。`bt-stack` 會拒絕沒有載入程式的 Realtek 晶片。
 - **封包順序**：事件與 ACL 資料經由不同的 USB 端點送達，因此送達的順序可能顛倒。`bt-engine` 會先保留新連結的資料，等到宣告該連結的事件送達為止。
 - **LE Audio**：`bt-stack-host` 也支援播放 LE Audio、Auracast 廣播與助聽器（ASHA）音訊。LE Audio 接收器工具也能在這個堆疊上使用。這個部分目前只在模擬器上執行過。`bt-engine` 會依串流控制代碼辨識從 bulk 管道收到的 ISO 資料。
@@ -221,7 +222,7 @@ flowchart LR
 
 | 資料夾 | Crate | 工作內容 |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | WASAPI 擷取（`wasapi` crate）：系統回送、虛擬裝置、單一應用程式（處理程序回送）、BlueCaster 自有的虛擬音訊線；在 Linux 上則是 PipeWire 擷取（`pipewire` crate）：預設輸出裝置、BlueCaster 自有的輸出裝置、單一應用程式；在 macOS 上則是 Core Audio 擷取（`cpal` crate）：輸出裝置或輸入裝置；應用程式清單、測試音、重新開啟已停止的音源（`supervise`） |
+| `crates/audio` | `audio-capture` | WASAPI 擷取（`wasapi` crate）：系統回送、虛擬裝置、單一應用程式（處理程序回送）、BlueCaster 自有的虛擬音訊線；在 Linux 上則是 PipeWire 擷取（`pipewire` crate）：預設輸出裝置、BlueCaster 自有的輸出裝置、單一應用程式；在 macOS 上則是 Core Audio 擷取（`cpal` crate）：輸出裝置、輸入裝置或單一應用程式；應用程式清單、測試音、重新開啟已停止的音源（`supervise`） |
 | `crates/audio` | `audio-render` | 播放：在輸出裝置上播放耳機麥克風與 A2DP 接收工具的音樂（WASAPI、Core Audio 或 PipeWire）、Linux 上 BlueCaster 自有的麥克風裝置、WAV 檔案、在第二個輸出上播放測試訊號 |
 | `crates/audio` | `audio-devices` | 系統的音訊裝置：裝置清單、預設裝置、輸出音量、各應用程式的音量（音量混音程式，僅限 Windows 與 Linux） |
 | `crates/audio` | `audio-driver-proto` | 應用程式與 BlueCaster 自有虛擬音訊驅動程式之間的訊息 |
@@ -264,13 +265,13 @@ flowchart LR
 | `crates/transport` | `bt-hci` | 協定堆疊與其 HCI 傳輸之間的約定：封包、USB 控制要求、回到協定堆疊的路徑；HCI 擷取（`.pklg`） |
 | `crates/transport` | `hci-transport` | HCI over USB（「H2」），以 `nusb`（WinUSB、macOS 的 IOKit、Linux 的 usbfs）或 BlueCaster 自有的 Windows 驅動程式傳輸；透過 TCP 以 H4 連線到虛擬控制器（`tools/bluecaster-emu`）；以及在 Linux 上，透過 `bluecaster-hci-open` 開啟的原始 socket 傳輸 HCI。也能與系統本身的藍牙協定堆疊共用介面卡（`shared`，實驗性） |
 | `crates/transport` | `bt-chips` | HCI 初始化之前的控制器準備：晶片載入程式（`bringup`）、韌體搜尋、晶片探測與晶片指令碼、晶片偵測 |
-| `crates/transport` | `hci-socket-sys` | 從 Linux 核心的藍牙驅動程式接手控制器的 Linux 系統呼叫：開啟 socket、關閉控制器、繫結。只有 `bluecaster-hci-open` 使用 |
+| `crates/transport` | `hci-socket-sys` | 從 Linux 核心的藍牙驅動程式接手控制器的 Linux 系統呼叫：開啟 socket、關閉控制器、繫結。由 `bluecaster-hci-open` 與測試接收器 `bluecaster-sink` 使用 |
 | `crates/transport` | `hci-open-proto` | BlueCaster 的核心傳給 `bluecaster-hci-open` 的引數，以及輔助程式的回覆 |
 | `crates/transport` | `driver-proto` | 應用程式與 BlueCaster 自有 USB 驅動程式之間傳遞的訊息 |
 | `crates/transport` | `driver-logic` | BlueCaster 自有 USB 驅動程式中不需呼叫 Windows 就能做出的判斷，因此不用驅動程式套件也能測試。只有該驅動程式使用 |
 | `crates/transport` | `driver-info` | 以純資料表示 Windows 中有關 USB 介面卡及其驅動程式的資訊：裝置的 ID 和狀態、驅動程式套件的 INF、Zadig 等工具產生的套件、已安裝的驅動程式。由 `win-sys` 讀取，供 `bt-chips` 和核心使用 |
 | `crates/platform` | `win-sys` | 沒有 Rust 程式庫的 Win32 API：MMCSS、預設音訊裝置（IPolicyConfig）、WLAN API（AFH）、電源通知、Run 機碼、媒體鍵、管道的 DACL、提高權限、WinUSB 驅動程式指派（SetupAPI），以及 Windows 本身的藍牙（其無線電、已配對的裝置與連結金鑰） |
-| `crates/platform` | `mac-sys` | 沒有安全 Rust 程式庫的 macOS API：音訊執行緒的排程、音訊裝置的連接方式與音量、預設裝置、裝置變更通知、共用時鐘、睡眠與喚醒、電源來源、macOS 版本、處理程序的 CPU 時間與執行緒、為處理程序停用 App Nap、Wi-Fi 頻道、選單列中的圖示、強調色、正在錄音的應用程式、應用程式的通知，以及在所有應用程式中都有效的快速鍵。在其他系統上為空 |
+| `crates/platform` | `mac-sys` | 沒有安全 Rust 程式庫的 macOS API：音訊執行緒的排程、音訊裝置的連接方式與音量、預設裝置、裝置變更通知、共用時鐘、睡眠與喚醒、電源來源、macOS 版本、處理程序的 CPU 時間與執行緒、為處理程序停用 App Nap、Wi-Fi 頻道、選單列中的圖示、強調色、正在錄音的應用程式、錄製應用程式或裝置所播放聲音的 tap、應用程式的通知、在所有應用程式中都有效的快速鍵，以及按下媒體鍵。在其他系統上為空 |
 | `crates/platform` | `linux-sys` | 沒有安全 Rust 程式庫的 Linux 服務：提高音訊執行緒的優先順序（透過 D-Bus 使用 RealtimeKit，或直接呼叫 Linux 核心），並透過 D-Bus 處理睡眠與喚醒、與系統配對的裝置、媒體播放器、桌面通知、系統匣圖示和 Wi-Fi 頻率（來自 NetworkManager）。在其他系統上為空 |
 | `crates/platform` | `os-api` | 核心需要作業系統提供的功能：每種角色一個 trait（加密檔案、USB 介面卡、Windows 本身的藍牙、Wi-Fi、電源、系統資訊、處理程序、輸入、名稱）及其資料型別 |
 | `crates/platform` | `os-host` | 實作 `os-api` 的 trait：在 Windows 上使用 `win-sys`，在 macOS 上使用 `mac-sys`，在 Linux 上使用 `linux-sys`、Linux 核心與 D-Bus |
@@ -280,7 +281,7 @@ flowchart LR
 | `crates/platform` | `extern-version` | 建置時檢查 `extern/` 中的每個程式庫是否位於 `extern/versions.txt` 列出的提交 |
 | `crates/app` | `bluecaster-core`（目錄 `core`） | 狀態機、重新連線、睡眠 / 恢復、設定檔、設定與 v1 移轉、音量同步、輸出靜音、更新檢查、Realtek 韌體下載、接收器測試用戶端、統計資料 |
 | `crates/app` | `ui-model` | 不含視窗本身的視窗邏輯：視窗所見的核心狀態、翻譯、格式化與各畫面的規則；全部都能以一般的 `cargo test` 測試 |
-| `crates/app` | `ui-host` | 視窗處理程序中與 UI 無關的工作：與核心的連線、應用程式內更新（以 `minisign-verify` 驗證簽章）、服務附加元件、單一執行個體處理與記錄。在 Windows 以外的系統上，沒有服務附加元件，也不會檢查更新 |
+| `crates/app` | `ui-host` | 視窗處理程序中與 UI 無關的工作：與核心的連線、應用程式內更新（以 `minisign-verify` 驗證簽章）、服務附加元件、單一執行個體處理與記錄。在 Windows 以外的系統上，沒有服務附加元件，有更新時只會通知，不會安裝 |
 | `crates/vendored` | `nusb`、`gpui-pre-windows`、`accesskit-windows` | 經 BlueCaster 修改的第三方 crate，用來取代其 crates.io 版本 |
 | `app/src` | `bluecaster-core-exe`（`app/src/core`） | `bluecaster-core.exe`：核心、系統匣（在 `tao` 事件迴圈上使用 `tray-icon`，Linux 上使用 D-Bus）、IPC 伺服器、`--cli` |
 | `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`：以 GPUI（`gpui-kit`）建構的畫面、控制項與佈景主題，以及系統匣視窗。在 macOS 上有選單列圖示（`os/macos`），沒有系統匣視窗；`os/windows` 與 `os/portable` 包含各系統不同的程式碼 |
@@ -517,7 +518,10 @@ flowchart TD
 - **來源**：預設輸出裝置的系統回送、所選（虛擬）裝置的回送，或單一應用程式及其子處理程序的處理程序回送（Windows 10 組建 19041 以上）
 - **格式**：提供裝置共用模式的混音格式（通常為 float32）。管線會將這個格式轉換為編碼器所需的格式。
 - **應用程式模式**：等待應用程式啟動，並在應用程式重新啟動後繼續擷取
-- **在 macOS 上**（`src/macos/`）：透過 Core Audio（`cpal` crate）擷取，沒有單一應用程式的音源。擷取輸出裝置需要 macOS 14.6 或更新版本。
+- **在 macOS 上**（`src/macos/`）：透過 Core Audio（`cpal` crate）擷取。擷取輸出裝置或應用程式需要 macOS 14.6 或更新版本。
+  - 應用程式模式透過 Core Audio 的 tap 錄製該應用程式各個處理程序的聲音，並隨處理程序的啟動與結束自動更新。應用程式套件內的輔助程式也屬於該應用程式。
+  - 同時具備輸入的輸出裝置透過 `mac-sys` 的 tap 錄製，因為 `cpal` 會改為錄製麥克風。
+  - 這兩種 tap 都尚未在 Mac 上測試過。
 - **在 Linux 上**（`src/linux/`）：透過 PipeWire（`pipewire` crate）擷取。
   - 應用程式模式會將該應用程式的所有 PipeWire 串流連接到擷取串流。應用程式的聲音仍會在其自己的輸出裝置上播放。
   - 系統回送會錄製預設輸出裝置，預設裝置變更時也會跟著切換。
@@ -751,16 +755,17 @@ AAC 與 SBC 使用 A2DP 規格中定義的標準 Codec ID。
 | `eq_presets.json` | 已儲存的等化器預設集，所有裝置共用 |
 | `devices\devices.txt` | 已知裝置 |
 | `devices\le_audio_devices.txt` | LE Audio：裝置清單中的 LE Audio 項目 |
+| `devices\play_record.json` | 每個裝置使用各編解碼器與介面卡型號順利播放的時間，用於決定是否請您提交裝置回報；僅保存在電腦上 |
 | `devices\le_audio_sets.txt` | LE Audio：已儲存裝置的協調集（僅成員位址；一對耳機視為一個裝置） |
 | `devices\device_codecs.json` | 每個傳統藍牙裝置上次連線時提供的內容（以及是否曾向 OPPO 耳機要求 Hi-Res、是否已檢查裝置的 LE Audio 支援，以及哪些編解碼器在變更製造商的設定後仍未出現） |
 | `pairing\link_keys.txt` | 連結金鑰：與 v1 或 2.0.x 配對過的耳機不需重新配對即可重新連線 |
 | `pairing\le_audio_bonds.tlv`、`pairing\le_audio_csip.txt` | LE Audio：LE 綁定資訊（含 GATT 伺服器持久保存的 CCC 值）以及協調集 |
 | `pairing\windows_le_keys.txt`、`pairing\replaced_windows_keys.json` | 從 Windows 匯入的 LE 金鑰（保存到藍牙堆疊將其加入為止）；以及 **還原原始驅動程式** 所取代的 Windows 金鑰 |
-| `adapters\adapter_caps.json` | 堆疊對每個介面卡得知的資訊（是否支援 LE Audio、位址、HCI 版本、Windows 中的名稱） |
+| `adapters\adapter_caps.json` | 堆疊對每個介面卡得知的資訊（是否支援 LE Audio、位址、HCI 版本、Windows 中的名稱，在 Linux 和 macOS 上還有 USB 序號） |
 | `adapters\driver\<instance id>.json` | 每個曾由 BlueCaster 變更驅動程式的介面卡先前使用的驅動程式 |
 | `firmware\` | 韌體檔案（`*.bin`、`*.hcd`、`ibt-*`；Intel 的也放在 `firmware\intel\`，與 linux-firmware 的配置相同）；舊版直接放在設定資料夾中的檔案會移到這裡 |
 | `logs\<YYYY-MM-DD>\core.log`、`ui.log`、`driver.log` | 核心、視窗與驅動程式輔助程式的記錄，每天一個資料夾（UTC）；未經遮蔽 |
-| `hci_<date>_<time>.pklg` | 您自行開始的 HCI 擷取檔（診斷）。其中保留配對金鑰，因此不會放入診斷套件 |
+| `hci_<date>_<time>.pklg` | 您自行開始的 HCI 擷取檔（診斷）。診斷套件只包含經過遮蔽的擷取檔：不含音訊、位址、名稱、金鑰以及鍵盤和滑鼠輸入 |
 | `logs\hci\*.pklg` | HCI 擷取檔：飛行記錄器的擷取檔，在串流失敗或連線中斷時寫入（最新的 10 個） |
 | `logs\probe\` | 晶片探測與晶片指令碼的報告（最新的 10 個） |
 | `logs\crash\` | 當機報告：每次當機一個文字檔，在 Windows 上還有一個 minidump（`*.dmp`）（每個程式最新的 5 個） |

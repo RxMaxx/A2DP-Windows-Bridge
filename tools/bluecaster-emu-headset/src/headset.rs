@@ -640,7 +640,9 @@ impl Headset {
         let codec = self.heard.codec;
         say(&format!("HFP: audio connection up, SCO 0x{voice:04X}, codec {}, air mode {air_mode}", codec.name()));
         self.heard.link_up();
-        self.speaking = Some((voice, Microphone::new(codec)));
+        let speaks = self.description.hands_free.is_some_and(|rules| rules.speech);
+        let microphone = if speaks { Microphone::speaking(codec) } else { Microphone::new(codec) };
+        self.speaking = Some((voice, microphone));
         self.job(Job::Speak { voice });
         if !std::mem::replace(&mut self.reports_voice, true) {
             self.job(Job::ReportVoice);

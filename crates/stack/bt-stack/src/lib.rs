@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bad_channels;
 mod channels;
 mod esco_watch;
 mod hid;
@@ -39,6 +40,8 @@ use std::time::Duration;
 use bt_hci::capture::HciCapture;
 use bt_hci::{HostSink, TransportSource, UsbNeeds};
 use media_queue::{LinkStats, MediaSink};
+
+use bad_channels::Policy;
 
 pub use bt_engine::a2dp::ConnectFailure;
 pub use bt_engine::app::SendError;
@@ -107,6 +110,11 @@ pub trait Observer: Send {
     fn asks_le_keys(&mut self, _addr: BdAddr) -> bool {
         false
     }
+    /// Before the channels of the stream's link are told
+    /// ([`Detail::Channels`]): those the controller was last told to use, if
+    /// they are not all of [`Stack::set_afh_channels`], and those the link
+    /// is known to hop over from what its packets lost
+    fn channels_known(&mut self, _told: Option<[u8; 10]>, _in_use: Option<[u8; 10]>) {}
     /// The stack has ended, `asked` to or not. Nothing follows.
     fn ended(&mut self, why: &str, asked: bool);
 }
@@ -241,7 +249,8 @@ enum Message {
     Probe(Sender<()>),
     /// Opcode and parameters
     Command(u16, Vec<u8>),
-    AfhChannels([u8; 10]),
+    AfhChannels(Policy),
+    LeaveBadChannels(bool),
     ShortPoll(bool),
     QuietScan(bool),
     ReadChannels(BdAddr),
@@ -486,9 +495,18 @@ impl Stack {
         let _ = self.messages.send(Message::Command(opcode, params));
     }
 
-    /// Which of the 79 channels the controller may use (bit n: channel n)
-    pub fn set_afh_channels(&self, map: [u8; 10]) {
-        let _ = self.messages.send(Message::AfhChannels(map));
+    /// Which of the 79 channels the controller may use (bit n: channel n).
+    /// None: all of them; `off`: nothing but the controller is to leave any
+    /// out ([`Stack::leave_bad_channels`]).
+    pub fn set_afh_channels(&self, map: Option<[u8; 10]>, off: bool) {
+        let _ = self.messages.send(Message::AfhChannels(Policy { map, off }));
+    }
+
+    /// Whether streams from now on get off the channels that lose packets.
+    /// Only for a controller whose packet reports tell how many tries each
+    /// packet took, and that is known to take a new map over: an RTL8761BU.
+    pub fn leave_bad_channels(&self, on: bool) {
+        let _ = self.messages.send(Message::LeaveBadChannels(on));
     }
 
     /// Whether each start of the stream asks for a short poll interval

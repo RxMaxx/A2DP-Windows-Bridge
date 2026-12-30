@@ -269,7 +269,7 @@ Put files from linux-firmware, or files the log names, in the firmware folder.
 
 ### Choosing between several adapters {#choosing-between-several-adapters}
 
-BlueCaster uses the first adapter with WinUSB it finds. To use another one, press **Use this adapter** on its card on **Adapters**.
+If you chose one of several adapters in the **Setup Wizard**, BlueCaster uses that one. Otherwise, BlueCaster uses the first adapter with WinUSB it finds. To use another one, press **Use this adapter** on its card on **Adapters**.
 
 ### Broadcom details {#broadcom-details}
 
@@ -451,13 +451,15 @@ BlueCaster needs [PipeWire](https://pipewire.org) with the WirePlumber session m
 
 ### Using the headphones' microphone {#linux-microphone}
 
-To use the headphones' microphone, BlueCaster needs [direct access to the adapter](#linux-direct). Add `--headset-mic`:
+To use the headphones' microphone, BlueCaster needs [direct access to the adapter](#linux-direct).
+
+While your headphones are connected, your system has an input device named **BlueCaster Microphone**. Choose this device as the microphone in your app or in your system's sound settings. The headphones' microphone turns on when an app starts recording and turns off afterwards. You do not need a virtual cable.
+
+In the BlueCaster window, this is already the default for new headphones. On the command line, add `--headset-mic auto`:
 
 ```bash
-target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic
+target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic auto
 ```
-
-While the microphone is on, your system has an input device named **BlueCaster Microphone**. Choose this device as the microphone in your app or in your system's sound settings. You do not need a virtual cable.
 
 | Option | Where the microphone's sound goes |
 |:-------|:------|
@@ -465,7 +467,7 @@ While the microphone is on, your system has an input device named **BlueCaster M
 | `--mic-output <name>` | The output device with this name |
 | `--mic-output <file>.wav` | A WAV file |
 
-- `--headset-mic auto` does not work on Linux yet. This option turns on the microphone only while an app is recording.
+- To keep the microphone on for as long as the headphones are connected, use `--headset-mic` without `auto`.
 - BlueCaster's microphone support on Linux has not been tested with real headphones yet.
 
 ### Unlocking the keyring {#linux-keyring}
@@ -533,5 +535,5 @@ Turning off Bluetooth disconnects all Bluetooth devices from your Mac, including
 
 - **Menu bar:** BlueCaster has a menu bar item instead of a tray icon. The menu shows the connection status and the battery level. From the menu you can also connect or disconnect a device, change noise control, open BlueCaster and quit.
 - **Closing the window:** The audio continues and BlueCaster stays in the Dock. To stop BlueCaster, choose **Quit BlueCaster** or press Cmd+Q.
-- **Updates:** BlueCaster does not check for updates on macOS. To update, replace the app with the new version.
-- **Not available yet:** Sending the sound of a single app, and the headphones' play/pause and track buttons.
+- **Updates:** BlueCaster tells you about new versions but cannot install them. Download the new version from the release page, or [build it](building#macos) if there is none for macOS. Then replace the app.
+- **Headphone buttons:** To control playback with the headphones' play/pause and track buttons, turn on **Developer > Features > Control playback with the audio device's buttons** in developer mode. This has not been tested on a Mac yet.

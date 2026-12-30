@@ -1043,7 +1043,7 @@ fn pick_patch(name: &str, found: &[PathBuf], project: u8) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1283,7 +1283,7 @@ mod tests {
         f
     }
 
-    fn sample_file() -> Vec<u8> {
+    pub(crate) fn sample_file() -> Vec<u8> {
         container(&[
             (1, 4, 0, 1, Some((0x8012_00CC, 0x8010_E990)), vec![0xB1; 10]),
             (1, 4, 0, 0, Some((0x8012_00CC, 0x8010_F720)), vec![0xA1; 300]),
@@ -1366,6 +1366,12 @@ mod tests {
         let c = driver_chip(name).unwrap();
         let mut loader = Loader::new(Box::new(move |_| file.clone()), c.name, c.file);
         sim::run(&mut loader, chip)
+    }
+
+    /// A chip that takes the files, and the loader with them (crate::fuzz)
+    pub(crate) fn working() -> (Box<dyn SimController>, Box<dyn crate::bringup::ChipLoader>) {
+        let c = driver_chip("RTL8852BD").unwrap();
+        (Box::new(Chip::rtl8852bd()), Box::new(Loader::new(Box::new(|_| Some(sample_file())), c.name, c.file)))
     }
 
     fn run(chip: &mut Chip, file: Option<Vec<u8>>) -> sim::SimRun {
@@ -1479,6 +1485,7 @@ mod tests {
         use crate::chips::{self, ChipVendor};
         assert_eq!(chips::vendor_for_usb(0x0BDA, 0xB853, None), ChipVendor::Realtek);
         assert_eq!(chips::display_name(0x0BDA, 0xB853, None, ChipVendor::Realtek), "RTL8852BD (0x0BDA:0xB853)");
+        assert_eq!(chips::display_name(0, 0, None, ChipVendor::Unknown), "Bluetooth adapter");
         assert_eq!(chips::chip_support_tag(ChipVendor::Realtek, 0x0BDA, 0xB853), None);
         assert_eq!(chip(0x0BDA, 0x4853), None);
     }
@@ -1550,7 +1557,7 @@ mod tests {
 
     /// An RTL8922A file: ROM version 1 (eco 2) for key IDs 0 to 2, a part
     /// of another ROM version
-    fn rtl8922a_file() -> Vec<u8> {
+    pub(crate) fn rtl8922a_file() -> Vec<u8> {
         core_file(
             44,
             &[

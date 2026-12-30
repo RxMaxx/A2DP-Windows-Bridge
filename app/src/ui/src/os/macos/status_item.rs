@@ -1,6 +1,6 @@
 //! BlueCaster's item in the menu bar on macOS, beside the clock, with what
-//! the tray icon and its menu have on Windows (menu_bar.rs): the connection,
-//! the devices, noise control, the window and Quit.
+//! the tray icon and its menu have on Windows (menu_bar.rs): the connection
+//! and the core's menu.
 //! It belongs to the window's process, which stays without a window until
 //! the user quits it (app_menu.rs); the core has no connection to the screen.
 //!

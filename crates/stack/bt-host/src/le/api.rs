@@ -494,6 +494,7 @@ impl BtHost {
         }
         self.le.stream_lost.store(false, Ordering::Release);
         self.le.duplex_failed.store(false, Ordering::Release);
+        self.le.vendor_duplex_failed.store(false, Ordering::Release);
         self.le.split_failed.store(false, Ordering::Release);
         self.le.short_frames_failed.store(false, Ordering::Release);
         self.le.set_members_missing.store(0, Ordering::Release);
@@ -530,7 +531,12 @@ impl BtHost {
             }
         };
 
+        // A duplex to retry without if it fails: the LC3 duplex sinks, or the
+        // vendor Game Mode duplex the planner streams on its own (game_48 with
+        // game_mic, no duplex sinks). Told apart here: the modules add the
+        // duplex sinks to this copy of the request, the caller never sees them.
         let duplex = request.planned_duplex(&plan);
+        let vendor_duplex = !duplex && plan.is_vendor_duplex();
         let short_frames = request.short_frames_first && plan.preset.frame_us == 7500;
         // Two CIS to one device: would one do? (asked now, as a failed
         // start may take the link with it)
@@ -614,6 +620,7 @@ impl BtHost {
             };
             tracing::error!("LE Audio: stream setup failed: {reason}");
             self.le.duplex_failed.store(duplex, Ordering::Release);
+            self.le.vendor_duplex_failed.store(vendor_duplex, Ordering::Release);
             self.le.split_failed.store(split, Ordering::Release);
             self.le.short_frames_failed.store(short_frames, Ordering::Release);
             self.le_stop_stream();
@@ -801,6 +808,13 @@ impl BtHost {
     /// is worth another try
     pub fn le_duplex_failed(&self) -> bool {
         self.le.duplex_failed.load(Ordering::Acquire)
+    }
+
+    /// The last le_start_stream failed while setting up the vendor Game Mode
+    /// duplex (game_48 next to game_mic): the same request with
+    /// `vendor_duplex_refused` is worth another try
+    pub fn le_vendor_duplex_failed(&self) -> bool {
+        self.le.vendor_duplex_failed.load(Ordering::Acquire)
     }
 
     /// The last le_start_stream failed with a device's two channels over

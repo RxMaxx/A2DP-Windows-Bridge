@@ -270,7 +270,7 @@ Coloque na pasta de firmware os arquivos do linux-firmware ou os arquivos indica
 
 ### Escolher entre vários adaptadores {#choosing-between-several-adapters}
 
-O BlueCaster usa o primeiro adaptador com WinUSB que encontra. Para usar outro, clique em **Usar este adaptador** no cartão desse adaptador, na tela **Adaptadores**.
+Se você escolheu um entre vários adaptadores no **Assistente de configuração**, o BlueCaster usa esse adaptador. Caso contrário, o BlueCaster usa o primeiro adaptador com WinUSB que encontra. Para usar outro, clique em **Usar este adaptador** no cartão desse adaptador, na tela **Adaptadores**.
 
 ### Detalhes da Broadcom {#broadcom-details}
 
@@ -452,13 +452,15 @@ Para capturar o som, o BlueCaster precisa do [PipeWire](https://pipewire.org) co
 
 ### Usar o microfone dos fones de ouvido {#linux-microphone}
 
-Para usar o microfone dos fones de ouvido, o BlueCaster precisa de [acesso direto ao adaptador](#linux-direct). Adicione `--headset-mic`:
+Para usar o microfone dos fones de ouvido, o BlueCaster precisa de [acesso direto ao adaptador](#linux-direct).
+
+Enquanto os fones de ouvido estão conectados, o sistema tem um dispositivo de entrada chamado **BlueCaster Microphone**. Escolha esse dispositivo como microfone no seu aplicativo ou nas configurações de som do sistema. O microfone dos fones é ativado quando um aplicativo começa a gravar e desativado quando a gravação termina. Você não precisa de um cabo virtual.
+
+Na janela do BlueCaster, esse já é o padrão para fones de ouvido novos. Na linha de comando, adicione `--headset-mic auto`:
 
 ```bash
-target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic
+target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic auto
 ```
-
-Enquanto o microfone está ativado, o sistema tem um dispositivo de entrada chamado **BlueCaster Microphone**. Escolha esse dispositivo como microfone no seu aplicativo ou nas configurações de som do sistema. Você não precisa de um cabo virtual.
 
 | Opção | Para onde vai o som do microfone |
 |:-------|:------|
@@ -466,7 +468,7 @@ Enquanto o microfone está ativado, o sistema tem um dispositivo de entrada cham
 | `--mic-output <name>` | Para o dispositivo de saída com esse nome |
 | `--mic-output <file>.wav` | Para um arquivo WAV |
 
-- `--headset-mic auto` ainda não funciona no Linux. Essa opção ativa o microfone somente enquanto um aplicativo está gravando.
+- Para manter o microfone ativado enquanto os fones de ouvido estiverem conectados, use `--headset-mic` sem `auto`.
 - O uso do microfone com o BlueCaster no Linux ainda não foi testado com fones de ouvido reais.
 
 ### Desbloquear o chaveiro {#linux-keyring}
@@ -534,5 +536,5 @@ Ao desativar o Bluetooth, todos os dispositivos Bluetooth são desconectados do 
 
 - **Barra de menus:** O BlueCaster tem um ícone na barra de menus em vez do ícone na área de notificação. O menu mostra o status da conexão e o nível da bateria. Pelo menu, você também pode conectar ou desconectar um dispositivo, mudar o controle de ruído, abrir ou encerrar o BlueCaster.
 - **Ao fechar a janela:** O áudio continua e o BlueCaster permanece no Dock. Para encerrar o BlueCaster, escolha **Sair do BlueCaster** ou pressione Cmd+Q.
-- **Atualizações:** No macOS, o BlueCaster não verifica se há atualizações. Para atualizar, substitua o aplicativo pela nova versão.
-- **Ainda não disponível:** Envio do som de um único aplicativo e os botões de reproduzir/pausar e de troca de faixa dos fones de ouvido.
+- **Atualizações:** O BlueCaster avisa quando há uma nova versão, mas não consegue instalá-la. Baixe a nova versão na página da versão ou, se não houver uma para macOS, [compile-a](building#macos). Depois, substitua o aplicativo antigo.
+- **Botões dos fones de ouvido:** Para controlar a reprodução com os botões de reproduzir/pausar e de troca de faixa dos fones de ouvido, ative **Desenvolvedor > Recursos > Controlar a reprodução pelos botões do dispositivo de áudio** no modo de desenvolvedor. Esse recurso ainda não foi testado em um Mac.

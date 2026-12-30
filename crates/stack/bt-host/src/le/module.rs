@@ -25,6 +25,7 @@ use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use bt_store::saver::Saver;
 use le_audio::mcp_model::MediaBackend;
 
 use super::core::{LeCtx, LePoster};
@@ -185,6 +186,8 @@ pub trait LeGroupHooks: Send + Sync {
 pub struct LeModuleSetup {
     /// Folder of le_audio_bonds.tlv and le_audio_csip.txt; None: in memory
     pub bond_dir: Option<PathBuf>,
+    /// Writes the files there; None: the BTstack thread does
+    pub saver: Option<Arc<Saver>>,
     /// MCP takes it; None: the simulated player (dry run)
     pub media: Option<Box<dyn MediaBackend>>,
     /// CCP `--ccp-sim` script

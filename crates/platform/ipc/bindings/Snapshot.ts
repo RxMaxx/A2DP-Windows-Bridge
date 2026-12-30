@@ -18,6 +18,7 @@ import type { RateTestState } from "./RateTestState";
 import type { Settings } from "./Settings";
 import type { SinkState } from "./SinkState";
 import type { StreamStatus } from "./StreamStatus";
+import type { TrayModel } from "./TrayModel";
 import type { UpdateState } from "./UpdateState";
 import type { VendorInfo } from "./VendorInfo";
 import type { VerboseState } from "./VerboseState";
@@ -153,11 +154,25 @@ service_mode: boolean,
  */
 hotkeys_failed: Array<string>, 
 /**
+ * Linux: the shortcut keys that the desktop holds, by the action's name
+ * in Settings.hotkeys, each as the desktop writes the key it is on: the
+ * user may have chosen another one there. None: the desktop has no
+ * shortcut keys for applications. It can come and go while the core
+ * runs. None on the other systems, too.
+ */
+desktop_keys?: { [key in string]: string } | null, 
+/**
  * Linux: the desktop shows the core's tray icon now. It can come and go
  * while the core runs. False on the other systems, where the window
  * knows without being told.
  */
 tray: boolean, 
+/**
+ * macOS: the menu of the window's menu bar item, which is the tray's
+ * menu of the other systems (tray.choose). None on those, where the
+ * core shows its tray itself.
+ */
+tray_menu?: TrayModel | null, 
 /**
  * The core's codecs as cards, in their default order: what the UI
  * offers for each. Does not change while the core runs (no event).

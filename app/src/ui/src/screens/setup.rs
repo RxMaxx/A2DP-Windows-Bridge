@@ -39,9 +39,9 @@ use ui_model::profile::device_key;
 use ui_model::t;
 use ui_model::view::adapter::health_line;
 use ui_model::view::setup::{
-    DEVICE_STEP, LAST, after_assign, can_next, chosen_adapter, classic_entries, driver_plan, firmware_to_download,
-    heading_key, heading_shown, losing_devices, paired_label, scan_resumes, step_keys, stream_running, supported_first,
-    turns_startup_on,
+    DEVICE_STEP, LAST, adapter_to_save, after_assign, can_next, classic_entries, driver_plan, firmware_to_download,
+    heading_key, heading_shown, losing_devices, paired_label, scan_resumes, setup_adapter, step_keys, stream_running,
+    supported_first, turns_startup_on,
 };
 
 use crate::app::{self, RouteName};
@@ -113,6 +113,9 @@ struct DeviceStep {
     /// failure none by itself either: a scan would clear the error on the
     /// row, and the core refuses one until the session has cleaned up
     paused: bool,
+    /// The adapter is being saved as the one to use: the scan starts after
+    /// it, on that adapter
+    saving: bool,
     was_running: bool,
     stopping: bool,
     /// What the picker was last given (connecting, disabled, no scan, continuous)
@@ -123,6 +126,7 @@ pub struct Setup {
     core: Entity<Core>,
     icon: Arc<Image>,
     step: usize,
+    /// The adapter clicked in the first step
     chosen: Option<String>,
     /// A first setup: no profile yet when it reached the devices
     first: bool,
@@ -177,7 +181,8 @@ impl Setup {
 
     /// The adapter the setup works with
     fn adapter(&self, cx: &App) -> Option<AdapterInfo> {
-        chosen_adapter(&self.snap(cx)?.adapter.adapters, self.chosen.as_deref())
+        let snap = self.snap(cx)?;
+        setup_adapter(&snap.adapter, &snap.settings.adapter_id, self.chosen.as_deref())
     }
 
     /// Finished or skipped: it does not open by itself again (issue #86), nor
@@ -217,15 +222,41 @@ impl Setup {
                 );
             }
         }
+        // The adapter is ready: from here on it is the one BlueCaster uses
+        let adapter = (n == DEVICE_STEP && self.step < n)
+            .then(|| adapter_to_save(&snap.adapter, &snap.settings.adapter_id, self.chosen.as_deref()))
+            .flatten();
         self.step = n;
         self.visit += 1;
         self.driver = DriverStep::default();
         self.device = (n == DEVICE_STEP).then(|| self.device_step(&snap, window, cx));
-        if self.device.is_some() {
+        if let Some(d) = self.device.as_mut() {
+            d.saving = adapter.is_some();
             self.load_devices(cx);
             self.sync_picker(cx);
         }
+        if let Some(id) = adapter {
+            self.save_adapter(id, cx);
+        }
         cx.notify();
+    }
+
+    /// Saves the adapter to use, then lets the device step scan
+    fn save_adapter(&mut self, id: String, cx: &mut Context<Self>) {
+        let save = app::apply_settings(|s| s.adapter_id = id, cx);
+        let visit = self.visit;
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            save.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.visit == visit
+                    && let Some(d) = this.device.as_mut()
+                {
+                    d.saving = false;
+                    this.sync_picker(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     // ---- Step 1: the adapter ----------------------------------------------------
@@ -645,6 +676,7 @@ impl Setup {
             audio_key: ui::audio_devices_key(Some(snap)),
             connecting: None,
             paused: false,
+            saving: false,
             was_running: stream_running(snap.stream.state),
             stopping: false,
             given: None,
@@ -656,7 +688,8 @@ impl Setup {
         let Some(snap) = self.snap(cx) else { return };
         let (v1, running) = (snap.v1_running, stream_running(snap.stream.state));
         let Some(d) = self.device.as_mut() else { return };
-        let now = (d.connecting.clone(), v1, running, !d.paused);
+        let scans = !d.paused && !d.saving;
+        let now = (d.connecting.clone(), v1, running, scans);
         if d.given.as_ref() == Some(&now) {
             return;
         }
@@ -670,7 +703,7 @@ impl Setup {
             scan_text: Some(t("ui.setup.scanning")),
             no_scan: running,
             children: Some(d.import.clone().into()),
-            continuous: !d.paused,
+            continuous: scans,
             ..Default::default()
         };
         d.picker.update(cx, |p, cx| p.set_props(props, cx));
@@ -883,7 +916,7 @@ impl Setup {
                         .child(battery_low_choice(s, cx)),
                 )
             })
-            .when(offers.updates, |d| {
+            .when(offers.update_check, |d| {
                 d.child(ui::toggle(
                     "setup-check-updates",
                     t("settings.check_updates_on_startup"),
@@ -997,6 +1030,8 @@ fn adapter_line(a: &AdapterInfo, dim: bool, cx: &App) -> Div {
     } else {
         adapter_ids(a)
     };
+    // Nothing is known yet of an adapter that is no USB device
+    let has_ids = !ids.is_empty();
     let ids_line = div().id(ElementId::Name(format!("ids-{}", a.instance_id).into())).text_color(p.text_2).child(ids);
     let ids_line = match adapter_ids_hint(a) {
         Some(hint) => ids_line.tooltip(tip(hint)).into_any_element(),
@@ -1017,7 +1052,7 @@ fn adapter_line(a: &AdapterInfo, dim: bool, cx: &App) -> Div {
                 .min_w_0()
                 .when(dim, |d| d.opacity(0.6))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(shown_name(a, cx)))
-                .child(ids_line),
+                .when(has_ids, |d| d.child(ids_line)),
         )
         .child(tag(
             ElementId::Name(format!("support-{}", a.instance_id).into()),
@@ -1178,12 +1213,10 @@ mod tests {
         assert_eq!(last_step_with(cx, linux, true), (true, true, 1));
     }
 
-    /// Without a release for the system, a check would find nothing
     #[gpui_kit::test]
-    fn the_update_check_is_asked_about_where_releases_are(cx: &mut TestAppContext) {
-        for (offers, there) in
-            [(Offers::WINDOWS, true), (Offers::PORTABLE, false), (Offers { updates: true, ..Offers::PORTABLE }, true)]
-        {
+    fn the_update_check_is_asked_about_where_there_is_one(cx: &mut TestAppContext) {
+        const NO_CHECK: Offers = Offers { update_check: false, ..Offers::PORTABLE };
+        for (offers, there) in [(Offers::WINDOWS, true), (Offers::PORTABLE, true), (NO_CHECK, false)] {
             let mut h = Harness::start(cx, snapshot());
             cx.update(|cx| host::set_offers(offers, cx));
             let (w, view) = h.open_sized(cx, (1000., 2400.), |window, cx| cx.new(|cx| Setup::new(window, cx)));
@@ -1258,6 +1291,43 @@ mod tests {
         }
         let other = words(cx, Offers::WINDOWS, serde_json::json!([adapter("other")]), 1);
         assert!(has(&other, "ui.setup.auto_button"), "{other:?}");
+    }
+
+    /// The adapter picked in the first step is the one to use, which the
+    /// Adapters page marks. The scan waits until that is saved: it starts
+    /// Bluetooth on the adapter.
+    #[gpui_kit::test]
+    fn the_adapter_picked_is_the_one_used(cx: &mut TestAppContext) {
+        let pairs = [
+            (Offers::WINDOWS, r"USB\VID_0001&PID_0002\00E04C000001", r"USB\VID_0001&PID_0002\00E04C000002"),
+            (LINUX, r"USB\VID_0001&PID_0002\1-4", r"HCI\serial0-0"),
+            (MACOS, r"USB\VID_0001&PID_0002\14200000", r"USB\VID_0001&PID_0002\14210000"),
+        ];
+        for (offers, first, second) in pairs {
+            let listed = |id: &str| {
+                let mut a = adapter("winusb");
+                a["instance_id"] = id.into();
+                a
+            };
+            let mut state = snapshot();
+            state["adapter"]["adapters"] = serde_json::json!([listed(first), listed(second)]);
+            let mut h = Harness::start(cx, state);
+            h.answer("settings.set", Answer::Hold);
+            cx.update(|cx| host::set_offers(offers, cx));
+            let (w, _) = h.open_sized(cx, (1000., 2400.), |window, cx| cx.new(|cx| Setup::new(window, cx)));
+            let row = SharedString::from(format!("adapter-{second}"));
+            h.on(cx, w, |window, cx| window.click(row.clone(), cx));
+            h.on(cx, w, |window, cx| window.click("setup-next", cx));
+            assert!(h.calls("settings.set").is_empty(), "not before the adapter is ready");
+            h.on(cx, w, |window, cx| window.click("setup-next", cx));
+            let saved = h.calls("settings.set");
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved[0]["settings"]["adapter_id"], second);
+            assert!(h.calls("device.scan").is_empty(), "the adapter first");
+            h.release(cx, "settings.set", Ok(serde_json::Value::Null));
+            h.settle(cx);
+            assert!(!h.calls("device.scan").is_empty());
+        }
     }
 
     /// macOS: a window at every sign-in is the user's choice

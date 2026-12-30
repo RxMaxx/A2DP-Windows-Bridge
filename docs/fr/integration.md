@@ -155,7 +155,7 @@ Un client n'a pas besoin de gérer son propre état. Le client garde le dernier 
 | `update` | `update` |
 | `capture` | `capture` |
 | `hid_check` | `hid_checks` et `hid_rolled_back` |
-| `v1_running`, `verbose`, `crashes`, `hotkeys_failed`, `tray`, `audio_endpoints`, `outputs`, `outputs_channel`, `sink`, `pc_link`, `gaia`, `rate_test`, `hid_devices`, `hid_candidates`, `hid_passkey`, `hid_health` | le champ du même nom |
+| `v1_running`, `verbose`, `crashes`, `works_report`, `hotkeys_failed`, `tray`, `tray_menu`, `audio_endpoints`, `outputs`, `outputs_channel`, `sink`, `le_sink`, `pc_link`, `gaia`, `rate_test`, `hid_devices`, `hid_candidates`, `hid_passkey`, `hid_health` | le champ du même nom |
 
 - `stream.state` vaut `idle`, `connecting`, `streaming`, `reconnecting` ou `error`.
 - `stream.message` en donne la raison, sous forme de [clé de message](#errors-and-messages).

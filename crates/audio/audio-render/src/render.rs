@@ -26,6 +26,11 @@
 #[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), path = "portable/output.rs")]
 mod output;
 
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "cable.rs"]
+mod cable;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
@@ -50,6 +55,9 @@ pub enum RenderError {
     Wasapi { context: &'static str, message: String },
     #[error("{context} failed: {message}")]
     CoreAudio { context: &'static str, message: String },
+    /// Windows: BlueCaster's own cable
+    #[error("{0}")]
+    Cable(String),
     /// Linux: PipeWire is not running, or not installed
     #[error("cannot connect to PipeWire")]
     NoAudioServer,
@@ -425,6 +433,42 @@ impl Renderer {
     /// silence on underrun; a slow drift control drops or repeats a sample when the queue drifts
     /// past the prefill by more than one device period.
     pub fn open(device_id: &str, rate: u32, prefill_ms: u32) -> Result<Renderer, RenderError> {
+        let id = device_id.to_owned();
+        Renderer::start(rate, prefill_ms, move |prefill, consumer, ready, shared| {
+            output::voice_thread(&id, rate, prefill, consumer, ready, shared);
+        })
+    }
+
+    /// If the output device `device_id` is the speaker of one of BlueCaster's
+    /// own cables: puts the PCM on that cable's microphone directly. The cable
+    /// then follows the PCM's clock, and no sample is dropped or repeated.
+    /// None: it is another device, or this system has no such cables. An
+    /// error: the cable cannot be taken (only administrators and services
+    /// can, one program at a time), and [`Renderer::open`] still works.
+    pub fn open_cable(device_id: &str, rate: u32, prefill_ms: u32) -> Option<Result<Renderer, RenderError>> {
+        #[cfg(windows)]
+        {
+            let microphone = audio_capture::CableMicrophone::of_output(device_id)?;
+            Some(microphone.map_err(|e| RenderError::Cable(e.to_string())).and_then(|microphone| {
+                Renderer::start(rate, prefill_ms, move |prefill, consumer, ready, shared| {
+                    cable::thread(microphone, rate, prefill, consumer, &ready, &shared);
+                })
+            }))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (device_id, rate, prefill_ms);
+            None
+        }
+    }
+
+    /// `run` is the render thread: it gets the prefill in frames, the queue,
+    /// where to say that the device is open, and the counters.
+    fn start(
+        rate: u32,
+        prefill_ms: u32,
+        run: impl FnOnce(usize, PcmConsumer, mpsc::SyncSender<Result<(), RenderError>>, Arc<Shared>) + Send + 'static,
+    ) -> Result<Renderer, RenderError> {
         assert!(rate > 0);
         let prefill = (rate as usize * prefill_ms as usize / 1000).max(1);
         // Room for the prefill and generous jitter on top
@@ -432,11 +476,10 @@ impl Renderer {
         let (producer, consumer) = pcm_channel(capacity);
         let shared = consumer.shared.clone();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let id = device_id.to_owned();
         let thread_shared = shared.clone();
         let thread = thread::Builder::new()
             .name("voice-render".into())
-            .spawn(move || output::voice_thread(&id, rate, prefill, consumer, ready_tx, thread_shared))
+            .spawn(move || run(prefill, consumer, ready_tx, thread_shared))
             .map_err(|e| RenderError::Thread(e.to_string()))?;
         match ready_rx.recv_timeout(OPEN_TIMEOUT) {
             Ok(Ok(())) => {}

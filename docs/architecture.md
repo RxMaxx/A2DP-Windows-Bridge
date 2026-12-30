@@ -221,9 +221,9 @@ Every other crate takes what it needs from the operating system through a hook o
 
 | Folder | Crate | Does |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | WASAPI capture (`wasapi` crate): system loopback, virtual device, one application (process loopback), BlueCaster's own virtual cable; on Linux, PipeWire capture (`pipewire` crate): default output device, BlueCaster's own output device, one application; on macOS, Core Audio capture (`cpal` crate): an output or input device; app list, test tone, reopening a source that stopped (`supervise`) |
-| `crates/audio` | `audio-render` | Playback: the headset microphone and the A2DP sink tool's music played on an output device (WASAPI, Core Audio or PipeWire), BlueCaster's own microphone device on Linux, WAV files, test signals on a second output |
-| `crates/audio` | `audio-devices` | The system's audio devices: device lists, the default device, output volume, per-app volume (Volume Mixer, Windows and Linux) |
+| `crates/audio` | `audio-capture` | WASAPI capture (`wasapi` crate): system loopback, virtual device, one application (process loopback), BlueCaster's own virtual cable; on Linux, PipeWire capture (`pipewire` crate): default output device, BlueCaster's own output device, one application; on macOS, Core Audio capture (`cpal` crate): an output or input device, one application; app list, test tone, reopening a source that stopped (`supervise`) |
+| `crates/audio` | `audio-render` | Playback: the headset microphone and the A2DP sink tool's music played on an output device (WASAPI, Core Audio or PipeWire), WAV files, test signals on a second output |
+| `crates/audio` | `audio-devices` | The system's audio devices: device lists, the default device, output volume, per-app volume (Volume Mixer, Windows and Linux), BlueCaster's own microphone on Linux |
 | `crates/audio` | `audio-driver-proto` | The messages between the app and BlueCaster's own virtual audio driver |
 | `crates/audio` | `pcm-link` | PCM between two processes: a lock-free ring in shared memory and a wake event |
 | `crates/audio` | `resample` | Converts the sample rate of streaming audio on systems whose audio API does not. Band-limited, and safe to run in an audio callback |
@@ -270,8 +270,8 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/transport` | `driver-logic` | What BlueCaster's own USB driver decides without calling Windows, so it can be tested without the driver kit. Only the driver uses it |
 | `crates/transport` | `driver-info` | What Windows says about a USB adapter and its driver, as plain data: the device with its IDs and status, driver package INFs, packages that a tool such as Zadig generated, the installed driver. `win-sys` reads it; `bt-chips` and the core use it |
 | `crates/platform` | `win-sys` | Win32 APIs without a Rust library: MMCSS, the default audio device (IPolicyConfig), the WLAN API (AFH), power notifications, the Run key, media keys, the pipe's DACL, elevation, the WinUSB driver assignment (SetupAPI), and Windows' own Bluetooth (its radios, paired devices and link keys) |
-| `crates/platform` | `mac-sys` | macOS APIs without a safe Rust library: the scheduling of the audio threads, how an audio device is connected, its volume, the default device, notifications when the devices change, the shared clock, sleep and wake, the power source, the macOS version, the CPU time and threads of the process, its App Nap opt-out, the Wi-Fi channels, the item in the menu bar, the accent color, which apps are recording, the app's notifications, and shortcut keys that work in every app. Empty on other systems |
-| `crates/platform` | `linux-sys` | Linux services without a safe Rust library: raises the priority of the audio threads (through RealtimeKit over D-Bus, or by calling the kernel directly), and uses D-Bus for sleep and wake, the devices paired with the system, media players, desktop notifications, the tray icon and the Wi-Fi frequencies (from NetworkManager). Empty on other systems |
+| `crates/platform` | `mac-sys` | macOS APIs without a safe Rust library: the scheduling of the audio threads, how an audio device is connected, its volume, the default device, notifications when the devices change, the shared clock, sleep and wake, the power source, the macOS version, the CPU time and threads of the process, its App Nap opt-out, the Wi-Fi channels, the item in the menu bar, the accent color, which apps are recording, taps that record what an app or a device plays, the app's notifications, shortcut keys that work in every app, and pressing media keys. Empty on other systems |
+| `crates/platform` | `linux-sys` | Linux services without a safe Rust library: raises the priority of the audio threads (through RealtimeKit over D-Bus, or by calling the kernel directly), and uses D-Bus for sleep and wake, the devices paired with the system, media players, desktop notifications, the tray icon, shortcut keys (from the desktop portal) and the Wi-Fi frequencies (from NetworkManager). Empty on other systems |
 | `crates/platform` | `os-api` | What the core needs from the operating system, as one trait per role (encrypted files, USB adapters, Windows' own Bluetooth, Wi-Fi, power, system information, the process, input, names), and their data types |
 | `crates/platform` | `os-host` | Implements the `os-api` traits: with `win-sys` on Windows, with `mac-sys` on macOS, and with `linux-sys`, the kernel and D-Bus on Linux |
 | `crates/platform` | `ipc` | The protocol types shared by core and window (serde; TypeScript types generated with `ts-rs`), the message framing, and the Unix domain socket for Linux and macOS |
@@ -280,7 +280,7 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/platform` | `extern-version` | Checks at build time that each library in `extern/` is at the commit listed in `extern/versions.txt` |
 | `crates/app` | `bluecaster-core` (directory `core`) | The state machine, reconnects, sleep / resume, profiles, settings and the v1 migration, volume sync, the output mute, update check, Realtek firmware download, the receiver test client, statistics |
 | `crates/app` | `ui-model` | The window's logic without the window: the core's state as the window sees it, translations, formatting and the screens' rules; plain `cargo test` covers all of it |
-| `crates/app` | `ui-host` | The window process's non-UI work: the connection to the core, in-app updates (signatures checked with `minisign-verify`), the service add-on, single-instance handling and the log. Off Windows, there is no service add-on and no update check |
+| `crates/app` | `ui-host` | The window process's non-UI work: the connection to the core, in-app updates (signatures checked with `minisign-verify`), the service add-on, single-instance handling and the log. Off Windows, there is no service add-on, and updates are announced but not installed |
 | `crates/vendored` | `nusb`, `gpui-pre-windows`, `accesskit-windows` | Third-party crates with BlueCaster's changes, used in place of their crates.io versions |
 | `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: core, tray (`tray-icon` on a `tao` event loop, D-Bus on Linux), IPC server, `--cli` |
 | `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: the screens, controls and theme, built on GPUI (`gpui-kit`), and the tray flyout window. On macOS, the window has a menu bar item (`os/macos`) and no flyout; `os/windows` and `os/portable` hold the code that differs |
@@ -517,7 +517,10 @@ On Windows, `audio-capture` uses the Windows Audio Session API:
 - **Sources**: system loopback of the default output device, loopback of a chosen (virtual) device, or process loopback of one application and its child processes (Windows 10 build 19041 or later)
 - **Format**: delivers the device's shared-mode mix format (usually float32). The pipeline converts it for the encoder.
 - **Application mode**: waits for the application to start, and resumes capturing it after a restart
-- **On macOS** (`src/macos/`), captures through Core Audio (`cpal` crate), without a single-application source. Capturing an output device requires macOS 14.6 or later.
+- **On macOS** (`src/macos/`), captures through Core Audio (`cpal` crate). Capturing an output device or an app requires macOS 14.6 or later.
+  - Application mode records the sound of the app's processes through a Core Audio tap and follows them as they start and stop. The helper programs inside the app's bundle belong to the app.
+  - An output device that also has an input is recorded through a tap from `mac-sys`, because `cpal` would record the microphone instead.
+  - Neither kind of tap has been tested on a Mac yet.
 - **On Linux** (`src/linux/`), captures through PipeWire (`pipewire` crate).
   - Application mode connects all of the app's PipeWire streams to the capture. The app keeps playing on its own output device.
   - System loopback records the default output device and follows when the default changes.
@@ -757,11 +760,11 @@ Everything is stored in the settings folder: `%APPDATA%\BlueCaster` on Windows, 
 | `pairing\link_keys.txt` | Link keys: headphones paired with v1 or 2.0.x reconnect without pairing again |
 | `pairing\le_audio_bonds.tlv`, `pairing\le_audio_csip.txt` | LE Audio: LE bonds (with the GATT server's persistent CCC values) and coordinated sets |
 | `pairing\windows_le_keys.txt`, `pairing\replaced_windows_keys.json` | LE keys taken from Windows until a stack adds them; Windows' keys that **Restore original driver** replaced |
-| `adapters\adapter_caps.json` | What the stack learned about each adapter (LE Audio support, address, HCI version, Windows' name for it) |
+| `adapters\adapter_caps.json` | What the stack learned about each adapter (LE Audio support, address, HCI version, Windows' name for it and, on Linux and macOS, its USB serial number) |
 | `adapters\driver\<instance id>.json` | The previous driver of each adapter whose driver BlueCaster changed |
 | `firmware\` | Firmware files (`*.bin`, `*.hcd`, `ibt-*`; Intel's also in `firmware\intel\`, as linux-firmware lays them out); files earlier versions kept loose in the settings folder are moved there |
 | `logs\<YYYY-MM-DD>\core.log`, `ui.log`, `driver.log` | The logs of the core, the window and the driver helper, one folder per day (UTC); not masked |
-| `hci_<date>_<time>.pklg` | HCI captures you start yourself (Diagnostics). They keep the pairing keys, so diagnostic bundles leave them out |
+| `hci_<date>_<time>.pklg` | HCI captures you start yourself (Diagnostics). Diagnostic bundles include only masked captures: no audio, addresses, names, pairing keys, or keyboard and mouse input |
 | `logs\hci\*.pklg` | HCI captures: the flight recorder's, written when a stream fails or a connection is lost (the newest 10) |
 | `logs\probe\` | Chip probe and chip script reports (the newest 10) |
 | `logs\crash\` | Crash reports: a text file per crash, on Windows also a minidump (`*.dmp`) (the newest 5 per program) |

@@ -169,6 +169,7 @@ BlueCaster/
     ├── nrf5340-hci/        Firmware que transforma um nRF5340 DK em um adaptador para Auracast
     ├── sign-update/        Assina o instalador para as atualizações no aplicativo
     ├── ui-shot/            Faz capturas das telas da janela
+    ├── check_docs.py       Verifica os links da documentação e as traduções
     ├── check_lang.py       Verifica os arquivos de idioma
     ├── check_layers.py     Verifica as dependências entre as camadas de crates
     ├── check_lproj.py      Verifica os textos de permissão do aplicativo para macOS
@@ -181,6 +182,7 @@ BlueCaster/
 cargo fmt --all --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+python tools/check_docs.py
 python tools/check_lang.py
 python tools/check_layers.py
 python tools/check_lproj.py

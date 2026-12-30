@@ -291,7 +291,7 @@ En mode développeur, **Tous les appareils audio** comporte aussi un onglet **D�
 - Les paquets sont enregistrés dans `logs\bundles\` du dossier des paramètres. Les 3 plus récents sont conservés.
 
 {: .note }
-Laissez les captures HCI désactivées, sauf si on vous les a demandées. Les captures HCI conservent les adresses Bluetooth et les noms d'appareils, mais pas les clés d'association.
+Laissez les captures HCI désactivées, sauf si on vous les a demandées. Les captures HCI du paquet ne contiennent ni audio, ni adresses Bluetooth, ni noms d'appareils, ni clés d'association. Si vous incluez les captures HCI et avez utilisé **Lire les infos de la puce** en mode développeur, le paquet contient aussi ce rapport, avec l'adresse de l'adaptateur.
 
 #### Toujours enregistré {#always-recorded}
 
@@ -338,7 +338,7 @@ Un adaptateur que BlueCaster ne peut pas utiliser (certains modèles MediaTek, Q
 | Onglet | Paramètres |
 |:--------|:-----------|
 | Général | Apparence: Langue, thème (Système / Clair / Sombre), ordre des appareils (Par nom / Par date d'ajout)<br>Démarrage: **Démarrer avec Windows** et **Démarrer dans la zone de notification** (voir [Démarrer avec Windows](#autostart)), **Réduire dans la zone de notification** et **Ouvrir la petite fenêtre depuis** (voir [Zone de notification et volet](#tray))<br>Notifications: **Notifier lorsqu'un appareil se connecte** (activé par défaut) ; **Prévenir quand la batterie est faible** : **Sous 20%** (par défaut), **Sous 10%**, **Sous 5%** ou **Jamais**, une fois par connexion<br>**Demander un rapport lorsqu'un appareil fonctionne bien** (activé par défaut) : l'accueil pose la question après 30 minutes de lecture sans problème sur au moins deux jours. Le rapport s'ouvre dans le navigateur, et rien n'est envoyé tant que vous ne l'envoyez pas |
-| Raccourcis | Raccourcis pour **Connecter ou déconnecter**, **Déconnecter**, **Passer à l’appareil suivant**, **Activer ou désactiver le micro**, **Activer ou désactiver l'égaliseur**, **Ouvrir BlueCaster**, **Ouvrir ou fermer la petite fenêtre** et **Réinitialiser le retard audio** (voir [Délai qui augmente](#growing-delay)). |
+| Raccourcis | Raccourcis pour **Connecter ou déconnecter**, **Déconnecter**, **Passer à l’appareil suivant**, **Augmenter le volume**, **Baisser le volume**, **Activer ou désactiver le micro**, **Changer le mode du micro du casque**, **Activer ou désactiver l'égaliseur**, **Ouvrir BlueCaster**, **Ouvrir ou fermer la petite fenêtre** et **Réinitialiser le retard audio** (voir [Délai qui augmente](#growing-delay)). |
 | Mises à jour | **Rechercher des mises à jour**, **Rechercher les mises à jour au démarrage**, **Inclure les préversions dans les mises à jour**, **Mettre à jour maintenant** (voir [Mises à jour](#updates)) |
 | Avancé | **Mode développeur** (voir [Options avancées et mode développeur](advanced#developer-mode)), **Ouvrir le dossier des paramètres**, **Lancer la configuration**, **Sauvegarder**, **Restaurer**, **Réinitialiser tous les paramètres** |
 
@@ -357,7 +357,7 @@ L'**Assistant de configuration** s'ouvre au premier démarrage, jusqu'à ce que 
 
 - **Clic gauche** sur l'icône pour ouvrir le volet.
 - **Clic droit** pour le menu : **Ouvrir BlueCaster**, vos appareils (cliquez sur un appareil pour le connecter ; au-delà de 10, les suivants sont sous **Autres appareils**), les modes de **Contrôle du bruit** pendant la diffusion vers des écouteurs avec contrôle du bruit, **Déconnecter** et **Quitter**.
-- Pendant la diffusion, le menu peut aussi proposer **Couper le micro** (si un micro de casque est configuré), **Égaliseur** (si un [égaliseur](#equalizer) est configuré pour l'appareil) et **Réinitialiser le retard audio** (voir [Délai qui augmente](#growing-delay)).
+- Pendant la diffusion, le menu peut aussi proposer **Volume** (si le casque indique son volume), **Micro du casque** avec ses modes (si **Micro pour les applis** est configuré), **Égaliseur** (si un [égaliseur](#equalizer) est configuré pour l'appareil) et **Réinitialiser le retard audio** (voir [Délai qui augmente](#growing-delay)).
 - En mode développeur, activez **Développeur > Fonctionnalités > Afficher le niveau de batterie sur l'icône de la zone de notification** pour afficher sous forme de nombre le niveau de batterie de l'appareil vers lequel vous diffusez. Si l'appareil n'indique pas son niveau de batterie, l'icône BlueCaster reste affichée.
 
 ### Basculer l'adaptateur depuis la zone de notification {#tray-adapter}
@@ -402,10 +402,11 @@ Sous Linux, voici ce qui change par rapport à Windows :
 - **Source de sortie :** Choisissez **Sortie par défaut du système**, une sortie audio, une application ou le périphérique virtuel **BlueCaster**. Avec le périphérique virtuel, vous n'entendez le son que dans votre casque. Vous n'avez pas besoin de câble virtuel. La capture du son nécessite [PipeWire](setup#linux-sound).
 - **Volume :** **Synchro du volume Windows** s'appelle **Synchro du volume système**.
 - **Boutons du casque :** Les boutons contrôlent le lecteur multimédia en cours de lecture, ou le dernier utilisé. Le lecteur doit prendre en charge les commandes multimédias de votre bureau.
-- **Mises à jour :** Sous Linux, BlueCaster ne recherche pas les mises à jour. Pour le mettre à jour, compilez la nouvelle version, puis [installez ses paquets](setup#linux-package).
+- **Mises à jour :** BlueCaster vous signale les nouvelles versions, mais ne peut pas les installer. Téléchargez les nouveaux paquets sur la page des versions ou, s'il n'y en a pas pour votre système, compilez-les. Ensuite, [installez les paquets](setup#linux-package).
 - **Dossier des paramètres :** BlueCaster conserve ses paramètres dans `~/.config/bluecaster`.
 - **Pilotes :** Linux n'a besoin d'aucun pilote. BlueCaster n'affiche donc pas les boutons de pilote et ne peut pas importer les associations de Windows.
-- **Pas encore disponible :** Les raccourcis clavier, ainsi que l'utilisation du micro du casque depuis la fenêtre. Pour utiliser le micro, lancez BlueCaster en [ligne de commande](setup#linux-microphone).
+- **Micro :** Choisissez **BlueCaster Microphone** comme micro dans votre application. Le micro du casque n'est activé que lorsqu'une application enregistre. BlueCaster a besoin d'un [accès direct à l'adaptateur](setup#linux-microphone).
+- **Raccourcis clavier :** Votre bureau doit permettre aux applications d'enregistrer des raccourcis, comme le font les versions actuelles de GNOME et de KDE Plasma. Sur les autres bureaux, l'onglet **Raccourcis** n'apparaît pas dans les **Paramètres**. Utilisez Super au lieu de Win. Votre bureau peut vous demander de confirmer les raccourcis. Vous pouvez aussi les modifier dans les paramètres du bureau.
 
 ## macOS (expérimental) {#macos}
 
@@ -413,18 +414,18 @@ BlueCaster pour macOS n'a pas encore été testé avec de vrais adaptateurs Blue
 
 Sur un Mac, voici ce qui change par rapport à Windows :
 
-- **Barre des menus :** BlueCaster a une icône dans la barre des menus au lieu de l'icône de zone de notification et du volet. Le menu affiche l'état de la connexion et le niveau de batterie. Il permet aussi de connecter ou déconnecter un appareil, de couper le micro, de réinitialiser le retard audio, de changer de mode de contrôle du bruit, d'ouvrir BlueCaster et de le quitter.
+- **Barre des menus :** BlueCaster a une icône dans la barre des menus au lieu de l'icône de zone de notification et du volet. Le menu affiche l'état de la connexion et le niveau de batterie. Il permet aussi de connecter ou déconnecter un appareil, de régler le volume, de changer le mode du micro du casque, de réinitialiser le retard audio, d'activer ou de désactiver l'égaliseur, de changer de mode de contrôle du bruit, d'ouvrir BlueCaster et de le quitter.
 - **Fermeture de la fenêtre :** Le son continue et BlueCaster reste dans le Dock. Cliquez sur l'icône du Dock pour rouvrir la fenêtre. Pour arrêter BlueCaster, choisissez **Quitter BlueCaster** ou appuyez sur Cmd+Q.
 - **Démarrage automatique :** Activez **Paramètres > Général > Lancer à l'ouverture de session**. La fenêtre de BlueCaster s'ouvre à chaque ouverture de session sur votre Mac.
 - **Réglages :** Vous pouvez aussi choisir **BlueCaster > Réglages…** dans la barre des menus ou appuyer sur Cmd+, (virgule).
 - **Raccourcis clavier :** Utilisez Contrôle, Option et Commande au lieu de Ctrl, Alt et Win.
 - **Notifications :** macOS vous demande l'autorisation lorsque BlueCaster doit afficher sa première notification. Si vous refusez les notifications, les options correspondantes n'apparaissent pas dans les **Paramètres**. Vous pouvez modifier votre choix dans **Réglages Système > Notifications**.
-- **Source de sortie :** Choisissez **Sortie par défaut du système**, une sortie audio ou un périphérique virtuel. BlueCaster ne peut pas envoyer le son d'une seule application, ni celui d'un périphérique de sortie qui possède aussi un micro, comme un micro-casque USB.
+- **Source de sortie :** Choisissez **Sortie par défaut du système**, une sortie audio, un périphérique virtuel ou une application. Une application apparaît dans la liste dès qu'elle a émis du son. Pour Safari, choisissez **com.apple.WebKit.GPU** pendant qu'une page web émet du son. L'envoi du son d'une application, ou d'un périphérique de sortie qui possède aussi un micro (comme un micro-casque USB), n'a pas encore été testé sur un Mac.
 - **Volume :** **Synchro du volume Windows** s'appelle **Synchro du volume système**.
-- **Mises à jour :** Sous macOS, BlueCaster ne recherche pas les mises à jour. Pour le mettre à jour, remplacez l'application par la nouvelle version.
+- **Mises à jour :** BlueCaster vous signale les nouvelles versions, mais ne peut pas les installer. Téléchargez la nouvelle version sur la page des versions ou, s'il n'y en a pas pour macOS, [compilez-la](building#macos). Ensuite, remplacez l'ancienne application.
 - **Dossier des paramètres :** BlueCaster conserve ses paramètres dans `~/Library/Application Support/BlueCaster`.
 - **Pilotes :** macOS n'a besoin d'aucun pilote. BlueCaster n'affiche donc pas les boutons de pilote et ne peut pas importer les associations de Windows.
-- **Pas encore disponible :** L'envoi du son d'une seule application, ainsi que les boutons lecture/pause et de changement de piste du casque.
+- **Boutons du casque :** Pour contrôler la lecture avec les boutons de lecture/pause et de changement de piste du casque, activez **Développeur > Fonctionnalités > Contrôler la lecture avec les boutons de l'appareil audio** en mode développeur. Cette fonctionnalité n'a pas encore été testée sur un Mac.
 
 ## Dossier des paramètres {#settings-folder}
 
@@ -900,6 +901,7 @@ BlueCaster consulte les GitHub Releases pour trouver les nouvelles versions, au 
 - **Plus tard** laisse la mise à jour dans les Paramètres jusqu'à la sortie de la version suivante.
 - **Mettre à jour maintenant** télécharge la mise à jour signée. Si un appareil audio est connecté, BlueCaster attend sa déconnexion. BlueCaster installe ensuite la nouvelle version et redémarre automatiquement.
 - Une copie portable propose **Ouvrir la page de téléchargement** à la place.
+- Sous Linux et macOS, BlueCaster vous signale les nouvelles versions, mais ne peut pas les installer.
 
 ## Dépannage
 

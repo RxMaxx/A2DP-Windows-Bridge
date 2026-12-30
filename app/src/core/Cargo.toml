@@ -90,6 +90,10 @@ tao = "0.37"
 linux-sys.workspace = true
 png = "0.18"
 
+# state.rs tests: a stream that no session runs
+[dev-dependencies]
+bluecaster-core = { workspace = true, features = ["test-support"] }
+
 # os.rs: off Windows the tests run on the stand-in
 [target.'cfg(not(windows))'.dev-dependencies]
 os-api = { workspace = true, features = ["fake"] }

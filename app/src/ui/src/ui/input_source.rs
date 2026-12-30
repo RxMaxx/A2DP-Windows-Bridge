@@ -56,10 +56,18 @@ pub use crate::screens::codecs::save_headset_mic;
 pub struct InputSourceProps {
     pub device: Device,
     pub devices: Vec<AudioDevice>,
+    /// The microphone BlueCaster adds to the system (Linux)
+    pub own_microphone: Option<AudioDevice>,
     /// The device's output source as shown (a loop is refused)
     pub capture_mode: String,
     pub audio_device_id: String,
     pub auto_switch_device: Option<bool>,
+}
+
+impl InputSourceProps {
+    fn device_with(&self, id: &str) -> Option<&AudioDevice> {
+        self.own_microphone.iter().chain(&self.devices).find(|d| d.id == id)
+    }
 }
 
 /// Which part of the input side a view shows: each goes in a line of its
@@ -116,7 +124,8 @@ impl InputSource {
         let switches = app::switchable_source(&p.capture_mode) && app::default_device_switch(p.auto_switch_device);
         let source = OutputSource { capture_mode: &p.capture_mode, audio_device_id: &p.audio_device_id, switches };
         let key = ui_model::profile::device_key(&p.device.address, p.device.le_audio);
-        input_source_view(snap, &key, &p.devices, source, app::all_audio_devices(Some(&snap.settings)))
+        let all = app::all_audio_devices(Some(&snap.settings));
+        input_source_view(snap, &key, &p.devices, p.own_microphone.as_ref(), source, all)
     }
 
     /// Saves a change; the shown device goes with the first change (a device
@@ -169,7 +178,7 @@ impl InputSource {
     }
 
     fn choose(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(d) = self.props.devices.iter().find(|x| x.id == id).cloned() else { return };
+        let Some(d) = self.props.device_with(id).cloned() else { return };
         if self.view(cx).is_some_and(|v| v.chosen == id) {
             return;
         }
@@ -256,7 +265,7 @@ impl Render for InputSource {
                     // everyone else)
                     .when(app::devices_switch_shown(Some(&settings)), |d| {
                         let on = v.shown.mic_default_input;
-                        let is_default = self.props.devices.iter().any(|x| x.id == v.chosen && x.capture_is_default);
+                        let is_default = self.props.device_with(&v.chosen).is_some_and(|x| x.capture_is_default);
                         let streaming = self.core.read(cx).snap().is_some_and(|s| streaming_here(s, &v.entry.address));
                         d.child(default_switch(
                             "mic-default-input",

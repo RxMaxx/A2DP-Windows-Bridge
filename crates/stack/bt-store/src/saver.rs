@@ -15,18 +15,31 @@
 //! virus scanner looks at a file that was just written, and a secret one is
 //! decrypted. So what was read or written stays in memory, too, until the
 //! file on the disk is another one or the stack stops. Without a [`Saver`]
-//! every read is one of the disk.
+//! every read is one of the disk, except of a file that still waits for it.
+//!
+//! A disk may hang. A stack that stops and a call of the user wait for it
+//! only so long ([`STOP_LIMIT`], [`SAVE_LIMIT`]). The changes still wait for
+//! the disk then, and the thread goes on with them. Until that is done
+//! everybody, also the next stack, reads them and not the older files.
+//! Queued changes survive only within the same process: when it exits while
+//! the disk hangs, they are lost. Their count is in the log.
+//!
+//! A device is forgotten in the files of every adapter, and only one of them
+//! is the running stack's. A stack that stops or starts waits for that, too
+//! ([`Forgetting`]): the next one may be another adapter's, and would keep
+//! the old key of a file it read too early.
 //!
 //! Another process may write a file so soon after this one that its time and
 //! size stay the same. So the thread reads a file that is that new once more
 //! a little later ([`READ_AGAIN`]).
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Writes a file, or logs why it cannot
@@ -41,6 +54,8 @@ type Content = Option<Arc<[u8]>>;
 /// What happens to a file
 #[derive(Clone)]
 struct Step {
+    /// In the order the changes were made ([`State::next_number`])
+    number: u64,
     path: PathBuf,
     content: Content,
     /// The content's file until now, which goes once this one is written
@@ -61,6 +76,13 @@ const SAME_TIME: Duration = Duration::from_secs(2);
 /// When a file is read again that was that new
 const READ_AGAIN: Duration = Duration::from_secs(5);
 
+/// How long a stack that stops waits for the disk
+pub const STOP_LIMIT: Duration = Duration::from_secs(3);
+/// How long a call that changes a pairing for the user waits for the disk
+pub const SAVE_LIMIT: Duration = Duration::from_secs(2);
+/// How long the process waits for the disk when it ends by a crash
+const CRASH_LIMIT: Duration = Duration::from_secs(1);
+
 /// A file that was read
 struct Known {
     path: PathBuf,
@@ -76,10 +98,14 @@ struct State {
     /// What is being done, by the thread or a caller of [`write`]. Never two
     /// of the same file.
     writing: Vec<Step>,
+    /// The newest change's
+    number: u64,
     /// The files that are read under [`alone`]
     reading: Vec<PathBuf>,
     /// The thread runs
     started: bool,
+    /// How many [`Forgetting`]s there are
+    forgetting: usize,
     /// How many [`Saver`]s there are
     savers: usize,
     /// How many of them belong to a running stack. 0: nothing is kept.
@@ -103,6 +129,16 @@ impl State {
 
     fn can_begin(&self, step: &Step) -> bool {
         !self.is_busy(&step.path) && !step.from.as_deref().is_some_and(|f| self.is_busy(f))
+    }
+
+    fn next_number(&mut self) -> u64 {
+        self.number += 1;
+        self.number
+    }
+
+    /// How many changes up to this one are not on the disk
+    fn waiting(&self, number: u64) -> usize {
+        self.changes.iter().map(|c| &c.0).chain(&self.writing).filter(|s| s.number <= number).count()
     }
 
     fn next_generation(&mut self) -> u64 {
@@ -153,8 +189,10 @@ static SHARED: Shared = Shared {
     state: Mutex::new(State {
         changes: VecDeque::new(),
         writing: Vec::new(),
+        number: 0,
         reading: Vec::new(),
         started: false,
+        forgetting: 0,
         savers: 0,
         keepers: 0,
         known: Vec::new(),
@@ -174,15 +212,47 @@ impl Shared {
     }
 }
 
+/// A device is being forgotten in files that the running stack does not hold.
+/// Dropped before anything waits for the disk, and never held by a stack that
+/// stops: that waits for it.
+#[must_use]
+pub struct Forgetting(());
+
+impl Forgetting {
+    pub fn begin() -> Forgetting {
+        SHARED.lock().forgetting += 1;
+        Forgetting(())
+    }
+}
+
+impl Drop for Forgetting {
+    fn drop(&mut self) {
+        SHARED.lock().forgetting -= 1;
+        SHARED.moved.notify_all();
+    }
+}
+
+fn wait_for_the_forgotten(limit: Duration) {
+    let s = SHARED.moved.wait_timeout_while(SHARED.lock(), limit, |s| s.forgetting > 0);
+    let left = s.unwrap_or_else(|e| e.into_inner()).0.forgetting;
+    if left > 0 {
+        tracing::error!("pairing files: {left} forget request(s) still running, the disk is slow");
+    }
+}
+
 /// The right to hand files over: the thread runs. Everything handed over is
-/// on the disk once this is dropped.
+/// on the disk once this is dropped, unless the disk took too long.
 pub struct Saver {
     /// The files stay in memory for this one ([`State::keepers`])
     keeps: AtomicBool,
+    /// How long the last one waits, once
+    waits: Mutex<Option<Duration>>,
 }
 
 impl Saver {
+    /// For a stack that starts, before it reads its files
     pub fn start() -> io::Result<Saver> {
+        wait_for_the_forgotten(SAVE_LIMIT);
         let mut s = SHARED.lock();
         if !s.started {
             std::thread::Builder::new().name("pairing-saver".into()).spawn(run)?;
@@ -190,29 +260,38 @@ impl Saver {
         }
         s.savers += 1;
         s.keepers += 1;
-        Ok(Saver { keeps: AtomicBool::new(true) })
+        Ok(Saver { keeps: AtomicBool::new(true), waits: Mutex::new(Some(STOP_LIMIT)) })
     }
 
-    /// For a caller without one: if there is any, the disk is waited for when
-    /// this is dropped, and not under the caller's locks
+    /// For a caller without one: if there is any, or a stopped stack left
+    /// changes behind, the disk is waited for when this is dropped
+    /// ([`SAVE_LIMIT`] at most), and not under the caller's locks
     pub(crate) fn running() -> Option<Arc<Saver>> {
         let mut s = SHARED.lock();
-        (s.savers > 0).then(|| {
+        (s.savers > 0 || (s.started && s.waiting(u64::MAX) > 0)).then(|| {
             s.savers += 1;
-            Arc::new(Saver { keeps: AtomicBool::new(false) })
+            Arc::new(Saver { keeps: AtomicBool::new(false), waits: Mutex::new(Some(SAVE_LIMIT)) })
         })
     }
 
-    /// Waits until everything handed over is on the disk. Not for a thread
-    /// that paces audio.
-    pub fn wait(&self) {
-        settle();
+    /// Waits until everything handed over so far is on the disk, until
+    /// `deadline` at most. Not for a thread that paces audio.
+    pub fn wait_until(&self, deadline: Instant) {
+        settle_or_log(deadline.saturating_duration_since(Instant::now()));
     }
 
-    /// [`wait`](Self::wait), and nothing of the files is kept in memory for
-    /// this one any more: the stack stops
+    /// Waits for the devices that are being forgotten and then for the disk,
+    /// [`STOP_LIMIT`] at most and only the first time, and nothing of the files
+    /// is kept in memory for this one any more: the stack stops
     pub fn finish(&self) {
-        settle();
+        let limit = self.waits.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(limit) = limit {
+            let until = Instant::now() + limit;
+            if self.keeps.load(Ordering::Relaxed) {
+                wait_for_the_forgotten(limit);
+            }
+            self.wait_until(until);
+        }
         let mut s = SHARED.lock();
         if self.keeps.swap(false, Ordering::Relaxed) {
             s.keepers -= 1;
@@ -223,14 +302,19 @@ impl Saver {
     }
 
     /// Never waits for the disk
-    fn hand_over(&self, step: Step, write: Write) {
+    fn hand_over(&self, path: &Path, content: Content, from: Option<&Path>, write: Write) {
         let mut s = SHARED.lock();
         match s.changes.back_mut() {
-            // Only the newest change: another file's may rely on an older one
-            Some((last, w)) if last.path == step.path && last.from.is_none() && step.from.is_none() => {
-                (*last, *w) = (step, write);
+            // Only the newest change: another file's may rely on an older
+            // one. It keeps its number: somebody may wait for that.
+            Some((last, w)) if last.path == path && last.from.is_none() && from.is_none() => {
+                (last.content, *w) = (content, write);
             }
-            _ => s.changes.push_back((step, write)),
+            _ => {
+                let number = s.next_number();
+                let step = Step { number, path: path.to_path_buf(), content, from: from.map(Path::to_path_buf) };
+                s.changes.push_back((step, write));
+            }
         }
         SHARED.moved.notify_all();
     }
@@ -238,8 +322,7 @@ impl Saver {
     /// The file `from` gets the name `to` and the content `data`, which is
     /// its own. If that cannot be written, `from` stays.
     pub(crate) fn rename(&self, from: &Path, to: &Path, data: Vec<u8>, write: Write) {
-        let step = Step { path: to.to_path_buf(), content: Some(data.into()), from: Some(from.to_path_buf()) };
-        self.hand_over(step, write);
+        self.hand_over(to, Some(data.into()), Some(from), write);
     }
 }
 
@@ -266,7 +349,7 @@ impl Doing {
 
 impl Drop for Doing {
     fn drop(&mut self) {
-        let Step { path, content, from } = &self.step;
+        let Step { path, content, from, .. } = &self.step;
         let on_disk = content.clone().filter(|_| self.done).and_then(|data| Some((version(path)?, data)));
         let mut s = SHARED.lock();
         s.changed(path, on_disk);
@@ -278,10 +361,16 @@ impl Drop for Doing {
     }
 }
 
+thread_local! {
+    /// This is the thread that saves
+    static SAVES: Cell<bool> = const { Cell::new(false) };
+}
+
 fn run() {
+    SAVES.set(true);
     loop {
         let (mut doing, write) = next();
-        let Step { path, content, from } = &doing.step;
+        let Step { path, content, from, .. } = &doing.step;
         let done = catch_unwind(AssertUnwindSafe(|| match content {
             Some(data) => {
                 let done = write(path, data).is_ok();
@@ -290,7 +379,13 @@ fn run() {
                 }
                 done
             }
-            None => std::fs::remove_file(path).is_ok(),
+            None => match std::fs::remove_file(path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    tracing::warn!("pairing files: one cannot be removed ({})", e.kind());
+                    false
+                }
+                _ => true,
+            },
         }));
         doing.done = done.unwrap_or_else(|_| {
             tracing::error!("pairing files: the write of one failed inside the program");
@@ -327,17 +422,84 @@ fn next() -> (Doing, Write) {
     }
 }
 
-/// Waits until nothing waits for the disk: before the files are listed, or
-/// read without this crate
+/// Waits until every change made before this call is on the disk, however
+/// long that takes: before the files are listed, or read without this crate
 pub fn settle() {
-    drop(SHARED.wait_while(|s| !s.changes.is_empty() || !s.writing.is_empty()));
+    let s = SHARED.lock();
+    let number = s.number;
+    drop(SHARED.moved.wait_while(s, |s| s.waiting(number) > 0).unwrap_or_else(|e| e.into_inner()));
+}
+
+/// [`settle`], but not for longer than this. How many of the changes still
+/// wait for the disk then.
+pub fn settle_within(limit: Duration) -> usize {
+    let s = SHARED.lock();
+    let number = s.number;
+    let waited = SHARED.moved.wait_timeout_while(s, limit, |s| s.waiting(number) > 0);
+    waited.unwrap_or_else(|e| e.into_inner()).0.waiting(number)
+}
+
+fn settle_or_log(limit: Duration) {
+    let left = settle_within(limit);
+    if left > 0 {
+        tracing::error!("pairing files: the disk is busy, {left} change(s) are not saved yet");
+    }
+}
+
+/// Waits for the disk before the process ends by a crash, for a short time
+/// that begins with the first call: another thread that crashes meanwhile
+/// waits for the rest of it, and does not end the process too early. False:
+/// not everything was written in that time.
+///
+/// It may be called by the thread that crashed, whatever that held: nothing
+/// here allocates, logs or waits for a lock.
+pub fn settle_in_a_crash() -> bool {
+    /// In milliseconds since 1970; 0: not yet
+    static BEGAN: AtomicU64 = AtomicU64::new(0);
+    settle_without_a_lock(rest_of(CRASH_LIMIT, &BEGAN, SystemTime::now()))
+}
+
+/// What is left of `limit` since the first call. A clock set back gives the
+/// whole limit again, never more.
+fn rest_of(limit: Duration, began: &AtomicU64, now: SystemTime) -> Duration {
+    let now = now.duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64);
+    let began = began.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed).unwrap_or_else(|b| b);
+    let began = if began == 0 { now } else { began };
+    limit.saturating_sub(Duration::from_millis(now.saturating_sub(began)))
+}
+
+fn settle_without_a_lock(limit: Duration) -> bool {
+    // It is this thread that would write
+    if SAVES.try_with(Cell::get).unwrap_or(true) {
+        return false;
+    }
+    let began = Instant::now();
+    loop {
+        let done = match SHARED.state.try_lock() {
+            Ok(s) => s.waiting(u64::MAX) == 0,
+            Err(TryLockError::Poisoned(s)) => s.into_inner().waiting(u64::MAX) == 0,
+            Err(TryLockError::WouldBlock) => false,
+        };
+        if done || began.elapsed() >= limit {
+            return done;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The files that get a content and wait for the disk: they may not be in
+/// their folder yet
+pub(crate) fn not_written_yet() -> Vec<PathBuf> {
+    let s = SHARED.lock();
+    s.changes.iter().map(|c| &c.0).chain(&s.writing).filter(|s| s.content.is_some()).map(|s| s.path.clone()).collect()
 }
 
 /// Begins a change on the caller's thread, after the ones that wait for the
 /// disk or are being made
 fn begin(path: &Path, content: Content) -> Doing {
     let mut s = SHARED.wait_while(|s| s.change_of(path).is_some() || s.is_busy(path));
-    Doing::begin(&mut s, Step { path: path.to_path_buf(), content, from: None })
+    let number = s.next_number();
+    Doing::begin(&mut s, Step { number, path: path.to_path_buf(), content, from: None })
 }
 
 /// Here and now
@@ -356,17 +518,39 @@ pub fn delete(path: &Path) -> io::Result<()> {
 pub(crate) fn save(saver: Option<&Arc<Saver>>, path: &Path, data: Vec<u8>, by: Write) {
     match saver {
         Some(saver) => {
-            saver.hand_over(Step { path: path.to_path_buf(), content: Some(data.into()), from: None }, by);
+            saver.hand_over(path, Some(data.into()), None, by);
         }
         None => drop(write(path, &data, by)),
     }
 }
 
-/// What waits for the disk; None: nothing of this file, or there is no
-/// [`Saver`]
+/// Removes the file through the thread, after the changes so far
+pub(crate) fn delete_later(saver: &Saver, path: &Path) {
+    saver.hand_over(path, None, None, |_, _| Ok(()));
+}
+
+/// Writes a file that is not secret: a temporary one that gets its name, so
+/// that no end of the process leaves half of it
+pub(crate) fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = temporary(path);
+    std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// The temporary file of [`replace`]
+pub(crate) fn temporary(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    name.into()
+}
+
+/// What waits for the disk; None: nothing of this file
 fn waiting(path: &Path) -> Option<Content> {
-    let s = SHARED.lock();
-    s.change_of(path).filter(|_| s.savers > 0)
+    SHARED.lock().change_of(path)
 }
 
 fn version(path: &Path) -> Option<Version> {
@@ -387,9 +571,6 @@ pub(crate) fn read(path: &Path, disk: Disk) -> io::Result<Vec<u8>> {
     loop {
         let version = version(path);
         let mut s = SHARED.lock();
-        if s.savers == 0 {
-            break;
-        }
         if let Some(content) = s.change_of(path) {
             return content.map(|data| data.to_vec()).ok_or_else(|| io::ErrorKind::NotFound.into());
         }
@@ -423,8 +604,10 @@ fn read_disk(path: &Path, disk: Disk, generation: u64) -> io::Result<Vec<u8>> {
     data
 }
 
-/// Reads the file while nobody writes it: `read` may write it itself
-pub(crate) fn alone<R>(path: &Path, read: impl FnOnce() -> R) -> R {
+/// Reads the file while nobody writes it: `read` may write it itself, but
+/// not through this crate, which would wait for itself. What waits for the
+/// disk is written after it.
+pub fn alone<R>(path: &Path, read: impl FnOnce() -> R) -> R {
     struct Reading<'a>(&'a Path);
     impl Drop for Reading<'_> {
         fn drop(&mut self) {
@@ -584,7 +767,7 @@ mod tests {
         let get = || read(&file, |path| std::fs::read(path)).ok();
         assert_eq!(get(), None);
         save(Some(&saver), &file, vec![1], to_disk);
-        saver.wait();
+        settle();
         let time = std::fs::metadata(&file).unwrap().modified().unwrap();
         std::fs::write(&file, [2]).unwrap();
         dated(&file, time);
@@ -593,6 +776,119 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(get(), Some(vec![2]));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_program_that_must_end_waits_for_the_disk_only_so_long() {
+        let (file, saver) = (temp("within"), started());
+        let busy = BusyDisk::new(&saver);
+        save(Some(&saver), &file, vec![1], to_disk);
+        // The one the disk is busy with, and this one
+        assert!(settle_within(Duration::from_millis(20)) >= 2);
+        assert!(!settle_without_a_lock(Duration::from_millis(20)));
+        drop(busy);
+        assert_eq!(settle_within(Duration::from_secs(10)), 0);
+        assert!(settle_without_a_lock(Duration::from_secs(10)));
+        assert_eq!(std::fs::read(&file).unwrap(), [1]);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// The thread that crashed may hold the lock, or be the one that saves
+    #[test]
+    fn a_crash_waits_for_no_lock_and_not_for_itself() {
+        static BY_THE_THREAD: Mutex<Option<bool>> = Mutex::new(None);
+        let (file, saver) = (temp("crash"), started());
+        let locked = SHARED.lock();
+        let began = Instant::now();
+        assert!(!settle_without_a_lock(Duration::from_millis(50)));
+        assert!(began.elapsed() < Duration::from_secs(5));
+        drop(locked);
+        save(Some(&saver), &file, vec![1], |_, _| {
+            *BY_THE_THREAD.lock().unwrap() = Some(settle_without_a_lock(Duration::from_secs(3600)));
+            Ok(())
+        });
+        assert_eq!(settle_within(Duration::from_secs(10)), 0);
+        assert_eq!(*BY_THE_THREAD.lock().unwrap(), Some(false));
+    }
+
+    /// A stack that stops, and the next one that starts, but no other saver
+    #[test]
+    fn a_stack_waits_for_a_device_that_is_being_forgotten() {
+        let stops = started();
+        let other = Saver::running().unwrap();
+        let forgetting = Forgetting::begin();
+        std::thread::scope(|s| {
+            let stops = s.spawn(|| stops.finish());
+            let starts = s.spawn(started);
+            other.finish();
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!stops.is_finished() && !starts.is_finished());
+            drop(forgetting);
+            stops.join().unwrap();
+            starts.join().unwrap();
+        });
+        // Not for longer than its limit
+        let _forgetting = Forgetting::begin();
+        let stops = {
+            let mut s = SHARED.lock();
+            s.savers += 1;
+            s.keepers += 1;
+            Saver { keeps: AtomicBool::new(true), waits: Mutex::new(Some(Duration::from_millis(20))) }
+        };
+        let began = Instant::now();
+        drop(stops);
+        assert!(began.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_second_crash_waits_for_the_rest_of_the_time() {
+        let (began, limit) = (AtomicU64::new(0), Duration::from_secs(1));
+        let at = |ms| SystemTime::UNIX_EPOCH + Duration::from_millis(ms);
+        let rest = |ms| rest_of(limit, &began, at(ms)).as_millis();
+        assert_eq!([rest(5000), rest(5300), rest(6000), rest(9000), rest(4000)], [1000, 700, 0, 0, 1000]);
+    }
+
+    /// Changes that go on being made hold nobody up
+    #[test]
+    fn whoever_waits_gets_the_changes_so_far_and_no_later_ones() {
+        static LATER: Mutex<()> = Mutex::new(());
+        let ([first, later], saver) = (["so-far", "later"].map(temp), started());
+        let held = LATER.lock().unwrap();
+        let busy = BusyDisk::new(&saver);
+        save(Some(&saver), &first, vec![1], to_disk);
+        std::thread::scope(|s| {
+            let waits = s.spawn(|| settle_within(Duration::from_secs(10)));
+            std::thread::sleep(Duration::from_millis(100));
+            save(Some(&saver), &later, vec![2], |_, _| {
+                drop(LATER.lock());
+                Ok(())
+            });
+            drop(busy);
+            assert_eq!(waits.join().unwrap(), 0);
+        });
+        assert_eq!(std::fs::read(&first).unwrap(), [1]);
+        assert!(settle_within(Duration::ZERO) > 0);
+        drop(held);
+        settle();
+        let _ = std::fs::remove_file(&first);
+    }
+
+    /// The stack gave up on the disk. The next one reads what still waits.
+    #[test]
+    fn a_change_the_stack_did_not_wait_for_is_not_lost() {
+        let (file, saver) = (temp("gave-up"), started());
+        std::fs::write(&file, [1]).unwrap();
+        let busy = BusyDisk::new(&saver);
+        save(Some(&saver), &file, vec![2], to_disk);
+        *saver.waits.lock().unwrap() = Some(Duration::from_millis(20));
+        drop(saver);
+        assert_eq!(std::fs::read(&file).unwrap(), [1]);
+        assert_eq!(read(&file, |path| std::fs::read(path)).unwrap(), [2]);
+        assert_eq!(not_written_yet().iter().filter(|p| **p == file).count(), 1);
+        drop(busy);
+        settle();
+        assert_eq!(std::fs::read(&file).unwrap(), [2]);
         let _ = std::fs::remove_file(&file);
     }
 
@@ -621,7 +917,7 @@ mod tests {
         assert_eq!((latest(a), latest(b), latest(c)), (Some(vec![4]), None, Some(vec![5])));
         assert!(exists(a) && !exists(b));
         drop(busy);
-        saver.wait();
+        settle();
         let file = |path: &Path, data: u8| (path.to_path_buf(), vec![data]);
         assert_eq!(*WRITTEN.lock().unwrap(), [file(a, 1), file(b, 2), file(a, 4), file(c, 5)]);
     }
@@ -635,10 +931,10 @@ mod tests {
         saver.rename(&old, &new, vec![1], |_, _| Err(()));
         assert_eq!((get(&old), get(&new)), (None, Some(vec![1])));
         drop(busy);
-        saver.wait();
+        settle();
         assert_eq!((get(&old), get(&new)), (Some(vec![1]), None));
         saver.rename(&old, &new, vec![1], to_disk);
-        saver.wait();
+        settle();
         assert_eq!((get(&old), get(&new)), (None, Some(vec![1])));
         let _ = std::fs::remove_file(&new);
     }
@@ -648,10 +944,10 @@ mod tests {
     fn a_write_that_panics_ends_too() {
         let (file, saver) = (temp("panics"), started());
         save(Some(&saver), &file, vec![1], |_, _| panic!("on purpose"));
-        saver.wait();
+        settle();
         assert!(catch_unwind(|| write(&file, &[1], |_, _| -> Result<(), ()> { panic!("on purpose") })).is_err());
         save(Some(&saver), &file, vec![2], to_disk);
-        saver.wait();
+        settle();
         assert_eq!(std::fs::read(&file).unwrap(), [2]);
         delete(&file).unwrap();
     }
@@ -677,7 +973,7 @@ mod tests {
             .unwrap();
             assert_eq!(read(&file, |path| std::fs::read(path)).unwrap(), [round, 1]);
             write(&file, &[round, 2], alone).unwrap();
-            saver.wait();
+            settle();
             assert_eq!(std::fs::read(&file).unwrap(), [round, 2]);
         }
         assert_eq!(WRITERS.load(Ordering::SeqCst), 0);

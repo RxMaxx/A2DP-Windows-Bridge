@@ -28,6 +28,7 @@ use crate::l2cap::{self, ChannelEvent, Client, L2cap};
 use crate::le::att::Operation;
 use crate::le::{self, ConnectionParams, CrossFailure, Le, LeAddr, ScanTiming};
 use crate::link::{self, Links};
+use crate::note::Whose;
 use crate::sdp::{self, QueryError, SdpClient, SdpServer};
 use crate::sink::{self, Sink, SinkEvent};
 use crate::smp::Passkey;
@@ -184,6 +185,10 @@ pub enum Event {
     CommandMissing {
         opcode: u16,
         status: Option<u8>,
+    },
+    /// The controller answered [`Engine::set_afh_channels`] (HCI status)
+    ChannelsAnswered {
+        status: u8,
     },
     /// The end of [`Engine::send_command`]: the HCI status, or None without
     /// an answer
@@ -432,6 +437,9 @@ impl Engine {
     }
 
     fn command_ended(&mut self, command: &Command, status: Option<u8>) {
+        if let (Command::SetAfhHostChannelClassification { .. }, Some(status)) = (command, status) {
+            self.events.push_back(Event::ChannelsAnswered { status });
+        }
         let Command::Raw { opcode, .. } = *command else { return };
         if let Some(i) = self.asked.iter().position(|&o| o == opcode) {
             self.asked.remove(i);
@@ -440,7 +448,8 @@ impl Engine {
     }
 
     /// Tells the controller which of the 79 channels may be used (bit n:
-    /// channel n); the others are avoided on every link this side leads
+    /// channel n); the others are avoided on every link this side leads.
+    /// [`Event::ChannelsAnswered`] follows.
     pub fn set_afh_channels(&mut self, map: [u8; 10]) {
         self.hci.send(Command::SetAfhHostChannelClassification { map });
     }
@@ -450,6 +459,15 @@ impl Engine {
     pub fn read_channels(&mut self, now: Time, addr: BdAddr) {
         if let Some(handle) = self.core.links.handle(addr) {
             self.details.read_channels(handle);
+            self.settle(now);
+        }
+    }
+
+    /// Reads the clock of the piconet a device's link belongs to:
+    /// [`Detail::Clock`] follows
+    pub fn read_clock(&mut self, now: Time, addr: BdAddr) {
+        if let Some(handle) = self.core.links.handle(addr) {
+            self.details.read_clock(handle);
             self.settle(now);
         }
     }
@@ -955,6 +973,13 @@ impl Engine {
             self.malformed += 1;
             return;
         };
+        if let Some((whose, note)) = Note::of(&event) {
+            let addr = match whose {
+                Whose::Device(addr) => Some(addr),
+                Whose::Handle(handle) => self.core.links.addr(handle),
+            };
+            self.events.extend(addr.map(|addr| Event::Note { addr, note }));
+        }
         match event {
             HciEvent::CommandComplete { credits, opcode, params } => {
                 self.hci.on_command_complete(opcode, credits, &params);

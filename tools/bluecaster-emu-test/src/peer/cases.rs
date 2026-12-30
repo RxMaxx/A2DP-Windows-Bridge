@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
+use bluecaster_emu_host::control::Control;
 use serde_json::{Value, json};
 
 use super::client::Client;
@@ -91,6 +92,12 @@ pub struct ShareCase {
     /// BlueCaster wants voice, too, from time to time, and its music pauses
     /// then
     conflict: bool,
+    /// Windows lets the virtual controller go after the scenario. It is
+    /// offered again, and a new stand-in with the keys of the first one plays
+    /// this scenario
+    again: Option<&'static str>,
+    /// BlueCaster's adapter leaves this command unanswered once
+    unanswered: Option<u16>,
 }
 
 /// What a scenario of the shared adapter is about
@@ -130,6 +137,8 @@ impl ShareCase {
             voice: false,
             over_usb: false,
             conflict: false,
+            again: None,
+            unanswered: None,
         }
     }
 
@@ -141,6 +150,19 @@ impl ShareCase {
     /// that it is Windows'
     pub const fn pairs(self) -> ShareCase {
         ShareCase { pairs: true, ..self }
+    }
+
+    pub const fn unanswered(self, opcode: u16) -> ShareCase {
+        ShareCase { unanswered: Some(opcode), ..self }
+    }
+
+    /// The case plays this scenario
+    pub fn plays(&self, scenario: &str) -> bool {
+        self.scenario == scenario || self.again == Some(scenario)
+    }
+
+    pub const fn then_attached_again(self, scenario: &'static str) -> ShareCase {
+        ShareCase { again: Some(scenario), ..self }
     }
 
     /// Beside a stream to a headset
@@ -188,6 +210,8 @@ pub(crate) struct Device {
     pub(crate) programs: Vec<Running>,
     pub(crate) client: Client,
     pub(crate) port: u16,
+    /// The control channel of the adapters
+    pub(crate) control: String,
 }
 
 pub fn run(stage: &Stage, case: PeerCase) -> Result<Outcome, String> {
@@ -224,9 +248,9 @@ pub(crate) fn local(port: u16) -> String {
 /// A debug peer with an adapter in reach of BlueCaster's
 fn device_beside(stage: &Stage, name: &str) -> Result<Device, String> {
     let adapters = [format!("{BLUECASTER_ADDRESS} --le"), format!("{PEER_ADDRESS} --le")];
-    let (controllers, ports) = stage.controllers(&adapters.each_ref().map(String::as_str))?;
+    let (controllers, ports, control) = stage.controlled(&adapters.each_ref().map(String::as_str))?;
     let (running, client) = start(stage, name, &local(ports[1]), &["--pc", BLUECASTER_ADDRESS])?;
-    Ok(Device { programs: vec![running, controllers], client, port: ports[0] })
+    Ok(Device { programs: vec![running, controllers], client, port: ports[0], control })
 }
 
 /// The same beside emulated headphones with these options
@@ -236,7 +260,7 @@ pub(crate) fn device_and_headset(stage: &Stage, name: &str, options: &[&str]) ->
     let (controllers, ports, control) = stage.controlled(&adapters.each_ref().map(String::as_str))?;
     let headset = stage.headset("headset", &format!("tcp:{}", local(ports[2])), &control, &describe(&options)?)?;
     let (running, client) = start(stage, name, &local(ports[1]), &[])?;
-    Ok(Device { programs: vec![running, headset, controllers], client, port: ports[0] })
+    Ok(Device { programs: vec![running, headset, controllers], client, port: ports[0], control })
 }
 
 /// The device of a case with voice, beside a hands-free headset for the
@@ -260,15 +284,19 @@ fn devices_with_voice(stage: &Stage, case: &ShareCase) -> Result<Device, String>
     let (running, client) = start(stage, "device", &local(ports[1]), &[])?;
     programs.insert(0, running);
     programs.push(controllers);
-    Ok(Device { programs, client, port: ports[0] })
+    Ok(Device { programs, client, port: ports[0], control })
 }
 
 /// Runs a scenario of `tools/emu/peer/scenarios`; its steps go to
 /// `scenario.log`
 fn play(stage: &Stage, name: &str, clients: &BTreeMap<&str, &Client>) -> Result<(), String> {
+    play_to("scenario.log", stage, name, clients)
+}
+
+fn play_to(log: &str, stage: &Stage, name: &str, clients: &BTreeMap<&str, &Client>) -> Result<(), String> {
     let folder = &stage.options.scenarios;
     let scenario = Scenario::load(&folder.join(format!("{name}.json")))?;
-    let mut log = std::fs::File::create(stage.out.join("scenario.log")).map_err(|e| format!("scenario.log: {e}"))?;
+    let mut log = std::fs::File::create(stage.out.join(log)).map_err(|e| format!("{log}: {e}"))?;
     scenario.run(clients, |line| {
         let _ = writeln!(log, "{line}");
     })
@@ -312,7 +340,7 @@ pub(crate) fn push_over(
     way: impl FnOnce(u16) -> Result<String, String>,
 ) -> Result<Outcome, String> {
     // The sender has BlueCaster's place
-    let Device { mut programs, client: to_receiver, port } = device_beside(stage, "receiver")?;
+    let Device { mut programs, client: to_receiver, port, .. } = device_beside(stage, "receiver")?;
     let (sender, to_sender) = start(stage, "sender", &way(port)?, more)?;
     programs.insert(0, sender);
     let mut failures = Vec::new();
@@ -350,7 +378,7 @@ pub(crate) fn push_over(
 
 /// Every report of the gamepad arrives as it was sent
 fn gamepad(stage: &Stage) -> Result<Outcome, String> {
-    let Device { mut programs, client: gamepad, port } = device_beside(stage, "gamepad")?;
+    let Device { mut programs, client: gamepad, port, .. } = device_beside(stage, "gamepad")?;
     let (running, pc) = start(stage, "pc", &local(port), &[])?;
     programs.insert(0, running);
     let mut failures = Vec::new();
@@ -368,7 +396,7 @@ fn dry_run(stage: &Stage) -> Result<Outcome, String> {
     let config = stage.out.join("config");
     write(&config.join("settings.json"), r#"{"debug_mode": true, "hid_host": true}"#)?;
     write(&config.join("devices").join("hid_devices.txt"), &format!("{PEER_ADDRESS}|Debug peer\n"))?;
-    let Device { mut programs, client: _client, port } = device_beside(stage, "peer")?;
+    let Device { mut programs, client: _client, port, .. } = device_beside(stage, "peer")?;
     let args = ["--cli", "--hci-tcp", &format!("127.0.0.1:{port}"), "--scan", "3"].map(String::from);
     let mut core = stage.core("bluecaster", &config, &args, &[("BLUECASTER_LOG", "debug")])?;
     let exit = core.finish(Duration::from_secs(60));
@@ -407,7 +435,7 @@ pub(crate) fn exited(exit: Exit) -> String {
 
 fn input(stage: &Stage, scenario: &str, seconds: u32, device: &str, recorded: bool) -> Result<Outcome, String> {
     let record = stage.out.join("record.txt");
-    let Device { mut programs, client, port } = device_beside(stage, "peer")?;
+    let Device { mut programs, client, port, .. } = device_beside(stage, "peer")?;
     let path = |path: &Path| path.to_string_lossy().into_owned();
     let mut args = ["--cli", "--hci-capture-keep", "audio", "--hid-test"].map(String::from).to_vec();
     args.extend([seconds.to_string(), "--hci-tcp".into(), format!("127.0.0.1:{port}")]);
@@ -498,7 +526,11 @@ fn share(stage: &Stage, case: &ShareCase) -> Result<Outcome, String> {
         Some([headset, _]) => device_and_headset(stage, "device", headset)?,
         None => device_beside(stage, "device")?,
     };
-    let Device { mut programs, client: device, port } = device;
+    let Device { mut programs, client: device, port, control } = device;
+    if let Some(opcode) = case.unanswered {
+        let fault = json!({"cmd": "install", "controller": 0, "kind": "no_answer", "opcode": opcode, "times": 1});
+        Control::connect(&control, |_| ())?.ask(&fault)?;
+    }
     let mut args = ["--cli", "--hci-tcp"].map(String::from).to_vec();
     let packets = case.voice && !case.over_usb;
     // BlueCaster picks the port itself. One picked here would be free until
@@ -536,13 +568,18 @@ fn share(stage: &Stage, case: &ShareCase) -> Result<Outcome, String> {
         tap = stand_in_port(&read_text(&log));
         (ended || tap.is_some()).then_some(())
     });
-    let windows = tap.ok_or("BlueCaster did not share its adapter (see bluecaster.log)".to_string()).and_then(|tap| {
+    let windows = tap.ok_or("BlueCaster did not share its adapter (see bluecaster.log)".to_string()).map(|tap| {
         let link = format!("{}:127.0.0.1:{tap}", if packets { "packets" } else { "usbip" });
-        start(stage, "windows", &link, &["--broker-trace", &trace])
+        let keys = stage.out.join("windows-keys.json").to_string_lossy().into_owned();
+        move |name: &str| start(stage, name, &link, &["--broker-trace", &trace, "--keys", &keys])
     });
-    let played = windows.and_then(|(running, windows)| {
-        programs.insert(0, running);
-        share_input(stage, case, &device, &windows, &mut outcome)
+    let played = windows.and_then(|attach| {
+        let mut attach = |name: &str| {
+            let (running, windows) = attach(name)?;
+            programs.insert(0, running);
+            Ok(windows)
+        };
+        share_input(stage, case, &device, &mut attach, &mut outcome)
     });
     if played.is_ok() && case.pairs {
         let remembered = read_text(&config.join("devices").join("shared_radio_paired.txt"));
@@ -733,20 +770,29 @@ fn judge_crowd(trace: &[Value]) -> (String, Option<String>) {
 }
 
 /// Every report the device sends must arrive at the stand-in for Windows, as
-/// it was sent
+/// it was sent. `attach` starts one, with this name
 fn share_input(
     stage: &Stage,
     case: &ShareCase,
     device: &Client,
-    windows: &Client,
+    attach: &mut dyn FnMut(&str) -> Result<Client, String>,
     outcome: &mut Outcome,
 ) -> Result<(), String> {
-    let count = |filter: Value| windows.run("broker", filter);
+    let mut windows = attach("windows")?;
     let audio = case.audio.is_some();
-    let started = if audio { count(json!({"count_only": true}))?["last_seq"].clone() } else { Value::Null };
-    play(stage, case.scenario, &BTreeMap::from([("device", device), ("windows", windows)]))?;
+    let started =
+        if audio { windows.run("broker", json!({"count_only": true}))?["last_seq"].clone() } else { Value::Null };
+    play(stage, case.scenario, &BTreeMap::from([("device", device), ("windows", &windows)]))?;
+    let mut got = reports(&windows, json!({"kind": "input_report"}))?;
+    if let Some(scenario) = case.again {
+        windows.run("quit", json!({}))?;
+        windows = attach("windows-again")?;
+        let clients = BTreeMap::from([("device", device), ("windows", &windows)]);
+        play_to("scenario-again.log", stage, scenario, &clients)?;
+        got.extend(reports(&windows, json!({"kind": "input_report"}))?);
+    }
+    let count = |filter: Value| windows.run("broker", filter);
     let sent = reports(device, json!({"dir": "sent", "kind": "input_report"}))?;
-    let got = reports(windows, json!({"kind": "input_report"}))?;
     let packets = &count(json!({"count_only": true}))?["packets"];
     outcome.detail = format!("{} reports, {} arrived, {packets} packets traced", sent.len(), got.len());
     if let Some((at, got, sent)) = difference(&got, &sent) {

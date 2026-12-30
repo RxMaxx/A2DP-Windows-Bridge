@@ -6,13 +6,7 @@ use crate::case::{Case, Steps};
 use crate::window::WindowCase;
 
 pub fn suite(options: &Options) -> Suite {
-    let skip = if cfg!(windows) {
-        Some("the window would open on this PC's desktop")
-    } else if options.window.is_none() {
-        Some("needs --window")
-    } else {
-        None
-    };
+    let skip = options.window.is_none().then_some("needs --window");
     let case = |name: &'static str, case| Case { name, folder: name.to_string(), skip, steps: Steps::Window(case) };
     Suite {
         name: "window",

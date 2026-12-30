@@ -58,6 +58,14 @@ pub(crate) fn list() -> Result<Vec<Listed>, nusb::Error> {
     Ok(nusb::list_devices().wait()?.map(|d| Listed::from(&d)).collect())
 }
 
+/// Each device's instance ID with the serial number it tells
+#[cfg(target_os = "macos")]
+pub(crate) fn serials() -> Result<Vec<(String, String)>, nusb::Error> {
+    use nusb::MaybeFuture as _;
+    let of = |d: nusb::DeviceInfo| Some((instance_id(&Listed::from(&d)), d.serial_number()?.trim().to_owned()));
+    Ok(nusb::list_devices().wait()?.filter_map(of).filter(|(_, serial)| !serial.is_empty()).collect())
+}
+
 /// The bits of a location ID that name ports
 const PORTS: u32 = 0x00FF_FFFF;
 

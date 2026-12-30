@@ -349,4 +349,58 @@ mod tests {
         (0..=255).for_each(|n| survey(&mut found, &report(n, &[])));
         assert_eq!(found.len(), MAX_SURVEYED);
     }
+
+    mod fuzz {
+        use proptest::collection::vec;
+        use proptest::prelude::*;
+        use proptest::sample::select;
+
+        use super::*;
+
+        /// Advertising data: structures of the types looked at, and bytes
+        fn data() -> impl Strategy<Value = Vec<u8>> {
+            let kinds = vec![UUID16_SOME, UUID16_ALL, NAME_SHORT, NAME, SERVICE_DATA, APPEARANCE, RSI];
+            let service = select(vec![[0x4E, 0x18], [0x53, 0x18], [0xF0, 0xFD], [0x50, 0x18]]);
+            let item = (select(kinds), service, vec(any::<u8>(), 0..12), 0u8..8).prop_map(|(kind, uuid, rest, off)| {
+                let v = [&[kind][..], &uuid, &rest].concat();
+                // The length is wrong now and then
+                let len = if off == 0 { v.len() as u8 + 3 } else { v.len() as u8 };
+                [&[len][..], &v].concat()
+            });
+            prop_oneof![5 => vec(item, 0..6).prop_map(|i| i.concat()), 1 => vec(any::<u8>(), 0..256)]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+            #[test]
+            fn any_advertisers(
+                reports in vec((0u8..4, data(), any::<[bool; 4]>(), any::<i8>()), 0..30),
+            ) {
+                let (mut found, mut near) = (Vec::new(), Vec::new());
+                for (n, data, [connectable, scan_response, more, extended], rssi) in &reports {
+                    let r = AdvReport {
+                        connectable: *connectable,
+                        scan_response: *scan_response,
+                        more: *more,
+                        extended: *extended,
+                        rssi: *rssi,
+                        ..report(*n, data)
+                    };
+                    if let Some(i) = list(&mut found, &r, |_| None) {
+                        prop_assert!(found[i].le_audio);
+                    }
+                    survey(&mut near, &r);
+                }
+                prop_assert!(found.len() <= 4 && near.len() == found.len());
+                for e in &found {
+                    prop_assert!(e.adv.len() <= MAX_DATA && e.scan_rsp.len() <= MAX_DATA);
+                    find(&found, &e.addr.addr, None, &[]);
+                    if let Some(h) = e.hearing_aid {
+                        prop_assert_eq!(find_hearing_aid(&found, h).is_some(), found.iter().any(|f| f.connectable && f.hearing_aid == Some(h)));
+                    }
+                }
+            }
+        }
+    }
 }

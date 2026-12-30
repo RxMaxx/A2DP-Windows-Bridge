@@ -1,4 +1,5 @@
-//! The processes that use Core Audio, and what they record from.
+//! The processes that use Core Audio, whether they play, and what they record
+//! from.
 //!
 //! Core Audio has an object for each of its client processes since macOS
 //! 14.2; before, [`processes`] fails. Reading them opens no stream, so macOS
@@ -12,7 +13,7 @@ use std::ptr::{self, NonNull};
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
     kAudioHardwarePropertyProcessObjectList, kAudioProcessPropertyDevices, kAudioProcessPropertyIsRunningInput,
-    kAudioProcessPropertyPID,
+    kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
 };
 
 use crate::Error;
@@ -20,8 +21,8 @@ use crate::audio::{Device, SYSTEM, Side, check, global, on, read};
 
 /// A client process of Core Audio. Its number is good until the process ends;
 /// every call then fails.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AudioProcess(AudioObjectID);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AudioProcess(pub(crate) AudioObjectID);
 
 /// Every client process of Core Audio, this one too
 pub fn processes() -> Result<Vec<AudioProcess>, Error> {
@@ -37,6 +38,11 @@ impl AudioProcess {
     /// Whether it does audio IO with an input stream in use
     pub fn runs_input(self) -> Result<bool, Error> {
         read::<u32>(self.0, &global(kAudioProcessPropertyIsRunningInput)).map(|runs| runs != 0)
+    }
+
+    /// Whether it does audio IO with an output stream in use
+    pub fn runs_output(self) -> Result<bool, Error> {
+        read::<u32>(self.0, &global(kAudioProcessPropertyIsRunningOutput)).map(|runs| runs != 0)
     }
 
     /// The devices it uses for input
@@ -90,14 +96,14 @@ mod tests {
             // One may end meanwhile
             let Ok(pid) = process.pid() else { continue };
             assert!(pid > 0);
-            let _ = (process.runs_input(), process.input_devices());
+            let _ = (process.runs_input(), process.runs_output(), process.input_devices());
         }
     }
 
     #[test]
     fn a_process_that_is_gone_is_refused() {
         let gone = AudioProcess(0);
-        assert!(gone.pid().is_err() && gone.runs_input().is_err());
+        assert!(gone.pid().is_err() && gone.runs_input().is_err() && gone.runs_output().is_err());
         assert!(gone.input_devices().is_err());
     }
 }

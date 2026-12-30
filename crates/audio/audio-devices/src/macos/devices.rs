@@ -13,6 +13,7 @@ use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::{Device, Host};
 use mac_sys::audio::{self, Side, Transport};
 use mac_sys::audio_process::{self, AudioProcess};
+use mac_sys::audio_tap::DEVICE_UID;
 
 use crate::recorders::{self, Client};
 pub use crate::volume::EndpointVolume;
@@ -214,10 +215,15 @@ fn find_cpal(host: &Host, id: &str) -> Result<Device, CaptureError> {
         .ok_or_else(|| CaptureError::DeviceNotFound(id.to_owned()))
 }
 
+/// Whether the device `uid` exists only for a recording of this process
+fn is_for_recording(uid: &str) -> bool {
+    uid.starts_with(CPAL_LOOPBACK_UID) || uid.starts_with(DEVICE_UID)
+}
+
 /// The list entry of a device, without its recording side, and how the device
-/// is connected. None for a device that is gone and for cpal's own
+/// is connected. None for a device that is gone and for a recording's own
 fn listed(device: &Device, default_id: Option<&str>) -> Option<(DeviceInfo, Transport)> {
-    let id = device_id(device).filter(|id| !id.is_empty() && !id.starts_with(CPAL_LOOPBACK_UID))?;
+    let id = device_id(device).filter(|id| !id.is_empty() && !is_for_recording(id))?;
     let transport = find(&id).ok().and_then(|d| d.transport().ok()).unwrap_or(Transport::Other);
     let info = DeviceInfo {
         is_default: default_id == Some(id.as_str()),

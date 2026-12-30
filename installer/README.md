@@ -73,6 +73,27 @@ flowchart LR
    `BLUECASTER_UPDATER_PUBKEY` (the `.pub` file's content). Without the variable, the build's
    in-app update stays off, and the Updater step stops.
 
+The workflow also runs every night to find packaging problems before a release. Do not release
+the files from these nightly runs. GitHub deletes them after 3 days.
+
+### Installer test
+
+After each build, the `release` workflow runs `installer/test-installer.ps1` on a fresh x64 and a
+fresh ARM64 machine. The script checks these steps without showing any Setup pages:
+
+1. **New installation**: the files match the portable zip, and the Apps entry, the shortcuts and the
+   language are correct.
+2. **In-app update while the core runs**: the core exits, the files are replaced, the settings are kept,
+   and the window opens and connects to a new core.
+3. **Uninstall while BlueCaster runs**: everything is removed except the settings.
+4. **Uninstall with the keyboard and mouse service**: the service and its folder are removed.
+
+The script does not test the uninstall page and its options, updates from A2DP Windows Bridge, or
+the BlueCaster driver. Test those by hand.
+
+Run the script only on a virtual machine that you can discard. The script stops if it finds
+BlueCaster or its settings on the machine.
+
 ### Alphas
 
 An alpha (for example a chip loader that wants testers soon) is a version with an `alpha`
@@ -142,11 +163,13 @@ problems. The app opens after the usual "downloaded from the Internet" question,
 carry over to new versions. These steps have not been tested with BlueCaster yet:
 
 ```bash
-sh packaging/macos/build-bundle.sh --identity "Developer ID Application: <name> (<team ID>)"
 xcrun notarytool store-credentials <profile>   # once: saves the notarization login
-xcrun notarytool submit target/dist/BlueCaster-<ver>-macos-<arch>.dmg --keychain-profile <profile> --wait
-xcrun stapler staple target/dist/BlueCaster-<ver>-macos-<arch>.dmg
+sh packaging/macos/build-bundle.sh --identity "Developer ID Application: <name> (<team ID>)" --notary-profile <profile>
 ```
+
+`--notary-profile` signs the `.dmg`, sends it to Apple, waits for the result and attaches the
+notarization ticket. If Apple refuses the app, the script stops and shows the command that prints the
+reasons. The login stays in the keychain, so the script never sees the password.
 
 With `--identity`, the script turns on the hardened runtime, which notarization requires, and adds
 `packaging/macos/entitlements.plist`. That file allows audio input. USB access needs no entitlement

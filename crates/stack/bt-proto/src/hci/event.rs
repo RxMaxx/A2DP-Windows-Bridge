@@ -137,6 +137,13 @@ pub enum Event {
     IoCapabilityRequest {
         addr: BdAddr,
     },
+    /// What the device can show and type, and what it asks of the pairing
+    IoCapabilityResponse {
+        addr: BdAddr,
+        io_capability: u8,
+        oob_present: u8,
+        auth_requirements: u8,
+    },
     UserConfirmationRequest {
         addr: BdAddr,
     },
@@ -233,6 +240,7 @@ impl std::fmt::Debug for Event {
             Event::LinkKeyRequest { .. } => f.write_str("LinkKeyRequest"),
             Event::LinkKeyNotification { key_type, .. } => write!(f, "LinkKeyNotification(type {key_type})"),
             Event::IoCapabilityRequest { .. } => f.write_str("IoCapabilityRequest"),
+            Event::IoCapabilityResponse { .. } => f.write_str("IoCapabilityResponse"),
             Event::UserConfirmationRequest { .. } => f.write_str("UserConfirmationRequest"),
             Event::UserPasskeyRequest { .. } => f.write_str("UserPasskeyRequest"),
             Event::UserPasskeyNotification { .. } => f.write_str("UserPasskeyNotification"),
@@ -317,6 +325,12 @@ impl Event {
             0x17 => Event::LinkKeyRequest { addr: p.addr()? },
             0x18 => Event::LinkKeyNotification { addr: p.addr()?, key: p.array()?, key_type: p.u8()? },
             0x31 => Event::IoCapabilityRequest { addr: p.addr()? },
+            0x32 => Event::IoCapabilityResponse {
+                addr: p.addr()?,
+                io_capability: p.u8()?,
+                oob_present: p.u8()?,
+                auth_requirements: p.u8()?,
+            },
             0x33 => Event::UserConfirmationRequest { addr: p.addr()? },
             0x34 => Event::UserPasskeyRequest { addr: p.addr()? },
             0x3B => Event::UserPasskeyNotification { addr: p.addr()?, passkey: p.u32_le()? },

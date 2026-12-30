@@ -607,6 +607,25 @@ uint8_t bluecaster_hfp_ag_audio_release(uint16_t acl_handle) {
     return hfp_ag_release_audio_connection(acl_handle);
 }
 
+/* Codec tester: present a virtual active call so the headset enters call
+ * mode and routes the SCO downlink to its speaker. Opening the audio
+ * connection alone (bluecaster_hfp_ag_audio_connect) leaves the "call"
+ * indicator at 0, so many HFs keep their speaker idle (no +CIEV call,1) and
+ * show no call. This drives the AG's outgoing-call state machine to an
+ * established (active) call, raising "call" to 1. Paired with
+ * bluecaster_hfp_ag_call_end. */
+void bluecaster_hfp_ag_call_start(void) {
+    hfp_ag_set_registration_status(1);
+    hfp_ag_outgoing_call_initiated();
+    hfp_ag_outgoing_call_ringing();
+    hfp_ag_outgoing_call_established();
+}
+
+/* End the virtual call started by bluecaster_hfp_ag_call_start ("call" -> 0). */
+void bluecaster_hfp_ag_call_end(void) {
+    hfp_ag_terminate_call();
+}
+
 /* The voice codecs the headphones listed (AT+BAC: 1 CVSD, 2 mSBC, 3
  * LC3-SWB) on the service level connection of `acl_handle`, at most `max`
  * into `out`; CVSD alone without codec negotiation, which every HF has.

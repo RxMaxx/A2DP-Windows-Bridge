@@ -44,7 +44,10 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # The nightly run and a run started by hand have a group of their own: a
+  # push to the branch cancelled them, and the nightly cases ran on no day
+  # with a late merge
+  group: ci-${{ github.ref }}-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.event_name || 'change' }}
   cancel-in-progress: true
 
 env:
@@ -86,10 +89,11 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Unit tests
-        # About 5 minutes; a hung test fails here instead of after 6 hours.
-        # .config/nextest.toml: a failed test is run again, and one that
-        # then passes is listed as FLAKY
-        timeout-minutes: 20
+        # About 10 minutes of tests, after up to 11 of compiling when a
+        # change rebuilds BTstack; a hung test fails here instead of after
+        # 6 hours. .config/nextest.toml: a failed test is run again, and one
+        # that then passes is listed as FLAKY
+        timeout-minutes: 35
         run: cargo nextest run --workspace --locked --profile ci
       - name: Documentation tests
         # nextest does not run them
@@ -116,6 +120,34 @@ jobs:
             } |
             Select-String -Pattern '\bunsafe\s*(\{|fn|impl|extern)' -List
           if ($bad) { $bad | ForEach-Object { Write-Host $_ }; exit 1 }
+      # The window on the runner's desktop, beside a core that streams. The
+      # runner has no graphics card: Windows draws with the CPU (WARP)
+      - name: bluecaster-core, the emulated headphones and the window
+        if: matrix.arch == 'x64'
+        shell: bash
+        run: |
+          cargo build --locked -p bluecaster-core-exe -p bluecaster-emu -p bluecaster-emu-headset -p bluecaster-emu-test
+          # ui-shot: the case window-picture needs it
+          cargo build --locked -p bluecaster-ui --features ui-shot
+          # Away from bluecaster-core, or the window would start that one
+          mkdir window
+          cp target/debug/bluecaster.exe window/
+      - name: bluecaster-emu-test window
+        if: matrix.arch == 'x64'
+        timeout-minutes: 10
+        shell: bash
+        run: >
+          target/debug/bluecaster-emu-test.exe "window/*"
+          --bluecaster target/debug/bluecaster-core.exe
+          --window window/bluecaster.exe
+          --out emu-out-window
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && matrix.arch == 'x64' }}
+        with:
+          name: emu-out-windows-window
+          path: emu-out-window
+          if-no-files-found: ignore
+          retention-days: 7
 
   licenses:
     # cargo-deny-action is a container action: Linux runners only
@@ -249,6 +281,8 @@ jobs:
             cargo test --locked -p audio-capture -p audio-render --test pipewire -- --test-threads 1
           target/release/bluecaster-emu-pipewire \
             cargo test --locked -p audio-devices --test pipewire -- --test-threads 1
+          target/release/bluecaster-emu-pipewire \
+            cargo test --locked -p session-host --test pipewire -- --test-threads 1
           target/release/bluecaster-emu-pipewire \
             cargo test --locked -p bluecaster-core --test pipewire_volume -- --test-threads 1
       - name: bluecaster_decode (decoder tool)
@@ -398,6 +432,69 @@ jobs:
           name: emu-out-linux-window
           path: emu-out-window
 
+  # What uses Linux's own Bluetooth: voice over USB, an adapter that the
+  # system's driver has, and sharing it with BlueZ. In a virtual machine
+  # with Ubuntu's own kernel, because the runner's has no Bluetooth drivers;
+  # its files are the runner's, which it only reads
+  linux-system:
+    name: Linux's own Bluetooth
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The cache of the job linux, only read
+          shared-key: linux
+          add-job-id-key: false
+          save-if: false
+      - name: Tags of extern/opus
+        run: git -C extern/opus fetch --depth 1 --tags origin
+      - name: QEMU, a kernel with Bluetooth, and BlueZ
+        # Not the package linux-image-generic itself: it brings 500 MB of
+        # firmware. linux-modules-extra has the Bluetooth drivers
+        run: |
+          sudo apt-get update
+          version=$(apt-cache depends linux-image-generic | sed -n 's/.*Depends: linux-image-\([0-9].*\)/\1/p')
+          sudo apt-get install -y --no-install-recommends \
+            libpipewire-0.3-dev libclang-dev qemu-system-x86 bluez dbus libcap2-bin cpio file kmod \
+            "linux-image-$version" "linux-modules-extra-$version"
+          echo "KERNEL=/boot/vmlinuz-$version" >> "$GITHUB_ENV"
+          ls -l /dev/kvm
+      - name: bluecaster_decode (decoder tool)
+        run: |
+          cmake -S tools/a2dp_decode -B build/a2dp_decode -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/a2dp_decode --parallel
+      - name: bluecaster-core, its helper and the emulated devices
+        run: |
+          cargo build --locked -p bluecaster-core-exe -p bluecaster-hci-open
+          cargo build --release --locked -p bluecaster-emu -p bluecaster-emu-headset -p bluecaster-emu-peer -p bluecaster-sink -p bluecaster-lea-probe -p bluecaster-emu-test
+      - name: bluecaster-emu-test usb, hci-socket
+        run: >
+          sudo env KERNEL="$KERNEL" OUT="$PWD/emu-out-system" LIMIT=1800
+          bash tools/emu/share_linux_test.sh 'usb/*' 'hci-socket/*'
+      - name: bluecaster-emu-test share-linux
+        if: ${{ !cancelled() }}
+        run: >
+          sudo env KERNEL="$KERNEL" OUT="$PWD/emu-out-share" LIMIT=1800
+          bash tools/emu/share_linux_test.sh
+      - name: Files of a failed run
+        if: failure()
+        # The machine wrote them as root
+        run: sudo chown -R "$USER" emu-out-*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: emu-out-linux-system
+          path: emu-out-*
+
   # A few cases on every pull request, so a change that breaks the basic
   # stream, the session agent or the voice link fails at the PR, not after
   # the merge. The full set runs in the next job
@@ -447,6 +544,50 @@ jobs:
           path: |
             emu-out
             emu-out-*
+
+  # The other roles on BTstack, which only Windows uses: links, several
+  # headphones, the receivers, LE Audio, broadcasts and hearing aids. Beside
+  # the short set, so that neither takes as long as the Linux job. Left to the
+  # next job: the rest of codecs and voice, stack, and the cases of hid and
+  # peer that need a debug build
+  emulator-pr-roles:
+    name: Emulator links and LE
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The cache the full job saves after a merge; a PR only reads it
+          shared-key: emulator
+          add-job-id-key: false
+          save-if: false
+      - name: bluecaster_decode (decoder tool)
+        run: |
+          cmake -S tools/a2dp_decode -B build/a2dp_decode -A x64
+          cmake --build build/a2dp_decode --config Release
+      - name: bluecaster-core.exe
+        run: cargo build --release --locked -p bluecaster-core-exe
+      # The programs and suites as in the full job
+      - name: bluecaster-emu-test link, scan, multi, sink, receiver
+        run: |
+          cargo build --release --locked -p bluecaster-emu -p bluecaster-emu-headset -p bluecaster-emu-broadcast-sink -p bluecaster-sink -p bluecaster-emu-test
+          target/release/bluecaster-emu-test.exe "link/*" "scan/*" "multi/*" "sink/*" "receiver/*" --jobs 4 --decoder build/a2dp_decode/Release/bluecaster_decode.exe --out emu-out-rust
+      - name: bluecaster-emu-test le-audio, le-probe, auracast, le-pairing, asha
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build --release --locked -p bluecaster-emu -p bluecaster-emu-headset -p bluecaster-emu-hearing-aid -p bluecaster-emu-le-headset -p bluecaster-emu-broadcast-sink -p bluecaster-lea-probe -p bluecaster-emu-test
+          target/release/bluecaster-emu-test.exe "le-audio/*" "le-probe/*" "auracast/*" "le-pairing/*" "asha/*" --jobs 4 --decoder build/a2dp_decode/Release/bluecaster_decode.exe --out emu-out-low-energy
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: emu-out-roles
+          path: emu-out-*
 
   emulator:
     name: Emulator end to end
@@ -504,6 +645,12 @@ jobs:
           cargo build --locked -p bluecaster-core-exe
           target/release/bluecaster-emu-test.exe "hid/*" "peer/*" --bluecaster target/debug/bluecaster-core.exe --out emu-out-devices
           target/release/bluecaster-emu-test.exe "stack/*" --decoder build/a2dp_decode/Release/bluecaster_decode.exe --out emu-out-stack
+      - name: The checks find mistakes (broken_cases)
+        # Breaks cases on purpose, with the programs built above. Not after
+        # every merge: it tests the test runner, not BlueCaster
+        if: ${{ !cancelled() && github.event_name != 'push' }}
+        timeout-minutes: 20
+        run: cargo test --release --locked -p bluecaster-emu-test --test broken_cases -- --ignored --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

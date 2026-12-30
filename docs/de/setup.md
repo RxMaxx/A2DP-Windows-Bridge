@@ -270,7 +270,7 @@ Dateien aus linux-firmware oder aus dem Protokoll gehören in den Firmware-Ordne
 
 ### Zwischen mehreren Adaptern wählen {#choosing-between-several-adapters}
 
-BlueCaster verwendet den ersten Adapter mit WinUSB, den es findet. Um einen anderen zu verwenden, klicken Sie auf der Seite **Adapter** auf seiner Karte auf **Diesen Adapter verwenden**.
+Haben Sie im **Einrichtungsassistenten** einen von mehreren Adaptern ausgewählt, verwendet BlueCaster diesen. Andernfalls verwendet BlueCaster den ersten Adapter mit WinUSB, den es findet. Um einen anderen zu verwenden, klicken Sie auf der Seite **Adapter** auf seiner Karte auf **Diesen Adapter verwenden**.
 
 ### Details zu Broadcom {#broadcom-details}
 
@@ -452,13 +452,15 @@ Um Ton aufzunehmen, braucht BlueCaster [PipeWire](https://pipewire.org) mit dem 
 
 ### Das Mikrofon der Kopfhörer verwenden {#linux-microphone}
 
-Für das Mikrofon der Kopfhörer braucht BlueCaster [direkten Zugriff auf den Adapter](#linux-direct). Fügen Sie `--headset-mic` hinzu:
+Für das Mikrofon der Kopfhörer braucht BlueCaster [direkten Zugriff auf den Adapter](#linux-direct).
+
+Solange Ihre Kopfhörer verbunden sind, hat Ihr System ein Eingabegerät namens **BlueCaster Microphone**. Wählen Sie dieses Gerät in Ihrer App oder in den Soundeinstellungen des Systems als Mikrofon aus. Das Mikrofon der Kopfhörer schaltet sich ein, sobald eine App aufnimmt, und danach wieder aus. Ein virtuelles Kabel brauchen Sie nicht.
+
+Im BlueCaster-Fenster ist das für neue Kopfhörer bereits so eingestellt. Fügen Sie in der Befehlszeile `--headset-mic auto` hinzu:
 
 ```bash
-target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic
+target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic auto
 ```
-
-Solange das Mikrofon eingeschaltet ist, hat Ihr System ein Eingabegerät namens **BlueCaster Microphone**. Wählen Sie dieses Gerät in Ihrer App oder in den Soundeinstellungen des Systems als Mikrofon aus. Ein virtuelles Kabel brauchen Sie nicht.
 
 | Option | Wohin der Ton des Mikrofons geht |
 |:-------|:------|
@@ -466,7 +468,7 @@ Solange das Mikrofon eingeschaltet ist, hat Ihr System ein Eingabegerät namens 
 | `--mic-output <name>` | An das Ausgabegerät mit diesem Namen |
 | `--mic-output <file>.wav` | In eine WAV-Datei |
 
-- `--headset-mic auto` funktioniert unter Linux noch nicht. Diese Option schaltet das Mikrofon nur ein, während eine App aufnimmt.
+- Soll das Mikrofon während der gesamten Verbindung eingeschaltet bleiben, verwenden Sie `--headset-mic` ohne `auto`.
 - Das Mikrofon wurde mit BlueCaster unter Linux noch nicht mit echten Kopfhörern getestet.
 
 ### Den Schlüsselbund entsperren {#linux-keyring}
@@ -534,5 +536,5 @@ Wenn Sie Bluetooth ausschalten, werden alle Bluetooth-Geräte von Ihrem Mac getr
 
 - **Menüleiste:** Statt eines Symbols im Infobereich hat BlueCaster ein Symbol in der Menüleiste. Das Menü zeigt den Verbindungsstatus und den Akkustand. Über das Menü können Sie außerdem ein Gerät verbinden oder trennen, die Geräuschkontrolle ändern sowie BlueCaster öffnen und beenden.
 - **Fenster schließen:** Der Ton läuft weiter, und BlueCaster bleibt im Dock. Um BlueCaster zu beenden, wählen Sie **BlueCaster beenden** oder drücken Sie Cmd+Q.
-- **Updates:** Unter macOS sucht BlueCaster nicht nach Updates. Ersetzen Sie zum Aktualisieren die App durch die neue Version.
-- **Noch nicht verfügbar:** Senden des Tons einer einzelnen App sowie die Wiedergabe- und Titeltasten der Kopfhörer.
+- **Updates:** BlueCaster weist auf eine neue Version hin, kann sie aber nicht installieren. Laden Sie die neue Version von der Release-Seite herunter. Gibt es dort keine für macOS, [bauen Sie die App selbst](building#macos). Ersetzen Sie anschließend die vorhandene App.
+- **Kopfhörertasten:** Um die Wiedergabe mit den Wiedergabe- und Titeltasten der Kopfhörer zu steuern, schalten Sie im Entwicklermodus **Entwickler > Funktionen > Wiedergabe über die Tasten des Audiogeräts steuern** ein. Das wurde noch nicht auf einem Mac getestet.

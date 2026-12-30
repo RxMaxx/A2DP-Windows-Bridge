@@ -13,8 +13,9 @@
 //! next betas (3.0.1-alpha.1 < 3.0.1-beta.1). Copies before the alpha channel
 //! (3.0.0-beta.2 and older) take alphas on their beta channel.
 //!
-//! Off Windows only a release with a file for this system counts
-//! ([`built_for`]): the app cannot be updated to one without.
+//! Every release counts, whichever files it has. Off Windows, where the app
+//! does not install it, [`Release::has_build`] says whether the user can
+//! download it or has to build it.
 //!
 //! Blocking (ureq with rustls; the system proxy as v1's WinHTTP): call from a
 //! worker thread. The automatic check runs at most once a day
@@ -65,7 +66,7 @@ pub struct Release {
     /// What the app shows of its notes ([`in_app_notes`]); empty without
     pub notes: String,
     /// It has a file for this system ([`built_for`])
-    pub for_this_system: bool,
+    pub has_build: bool,
 }
 
 /// A system a release may have a file for
@@ -75,29 +76,33 @@ struct System {
     os: &'static str,
     /// As std::env::consts::ARCH ("aarch64")
     arch: &'static str,
+    /// It installs Debian packages: Debian, Ubuntu and what is made from them
+    debian: bool,
 }
 
-const THIS_SYSTEM: System = System { os: std::env::consts::OS, arch: std::env::consts::ARCH };
+fn this_system() -> System {
+    System {
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        debian: cfg!(target_os = "linux") && std::path::Path::new("/etc/debian_version").exists(),
+    }
+}
 
 /// Whether one of a release's `files` (their names) is for `system`:
-/// "BlueCaster-3.2.0-macos-arm64.dmg" (packaging/macos/build-bundle.sh), and
-/// on Linux, which has no package yet, a name built the same way. Every
-/// release has its files for Windows, so none is looked for there.
+/// "BlueCaster-3.2.0-macos-arm64.dmg" (packaging/macos/build-bundle.sh) or
+/// the window's package "bluecaster_3.2.0-1_amd64.deb"
+/// (packaging/linux/build-deb.sh), which comes with the core's. Every release
+/// has its files for Windows, so none is looked for there.
 fn built_for<'a>(system: System, files: impl IntoIterator<Item = &'a str>) -> bool {
-    if system.os == "windows" {
-        return true;
-    }
-    let arch: &[&str] = match system.arch {
-        "x86_64" => &["x64", "x86_64", "amd64", "universal"],
-        "aarch64" => &["arm64", "aarch64", "universal"],
-        _ => &[],
+    let (start, ends): (_, &[&str]) = match (system.os, system.arch) {
+        ("windows", _) => return true,
+        ("macos", "aarch64") => ("BlueCaster-", &["-macos-arm64.dmg", "-macos-universal.dmg"]),
+        ("macos", "x86_64") => ("BlueCaster-", &["-macos-x64.dmg", "-macos-universal.dmg"]),
+        ("linux", "aarch64") if system.debian => ("bluecaster_", &["_arm64.deb"]),
+        ("linux", "x86_64") if system.debian => ("bluecaster_", &["_amd64.deb"]),
+        _ => return false,
     };
-    files.into_iter().any(|name| {
-        let name = name.to_ascii_lowercase();
-        // The rest of the name after the system: "arm64.dmg"
-        name.split_once(&format!("-{}-", system.os))
-            .is_some_and(|(_, rest)| arch.iter().any(|a| rest.strip_prefix(a).is_some_and(|r| r.starts_with('.'))))
-    })
+    files.into_iter().any(|name| name.starts_with(start) && ends.iter().any(|end| name.ends_with(end)))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -171,8 +176,8 @@ fn release_of(j: &Value, system: System) -> Option<Release> {
         .unwrap_or_else(|| parse_version(&version).is_some_and(|v| !v.pre.is_empty()));
     let notes = in_app_notes(j.get("body").and_then(Value::as_str).unwrap_or_default());
     let assets = j.get("assets").and_then(Value::as_array).into_iter().flatten();
-    let for_this_system = built_for(system, assets.filter_map(|a| a.get("name")?.as_str()));
-    Some(Release { version, tag: tag.to_string(), url, prerelease, notes, for_this_system })
+    let has_build = built_for(system, assets.filter_map(|a| a.get("name")?.as_str()));
+    Some(Release { version, tag: tag.to_string(), url, prerelease, notes, has_build })
 }
 
 /// Marks the part of a release's notes the app shows with its update
@@ -207,7 +212,7 @@ pub fn manifest_url(tag: &str) -> String {
 
 /// The answer of `/releases/latest`
 pub fn parse_latest(json: &str) -> Result<Release, UpdateError> {
-    latest_for(json, THIS_SYSTEM)
+    latest_for(json, this_system())
 }
 
 fn latest_for(json: &str, system: System) -> Result<Release, UpdateError> {
@@ -217,10 +222,9 @@ fn latest_for(json: &str, system: System) -> Result<Release, UpdateError> {
 
 /// The answer of `/releases?per_page=n`: the highest version among the
 /// published releases, pre-release or not, alphas only with `alphas` (drafts
-/// are listed only to maintainers; tags that are no version are skipped).
-/// Those with a file for this system go before all others.
+/// are listed only to maintainers; tags that are no version are skipped)
 pub fn parse_list(json: &str, alphas: bool) -> Result<Release, UpdateError> {
-    list_for(json, alphas, THIS_SYSTEM)
+    list_for(json, alphas, this_system())
 }
 
 fn list_for(json: &str, alphas: bool, system: System) -> Result<Release, UpdateError> {
@@ -231,7 +235,7 @@ fn list_for(json: &str, alphas: bool, system: System) -> Result<Release, UpdateE
         .filter_map(|r| release_of(r, system))
         .filter(|r| alphas || !is_alpha(&r.version))
         .filter_map(|r| parse_version(&r.version).map(|v| (v, r)))
-        .max_by(|(a, x), (b, y)| x.for_this_system.cmp(&y.for_this_system).then_with(|| a.cmp_precedence(b)))
+        .max_by(|(a, _), (b, _)| a.cmp_precedence(b))
         .map(|(_, r)| r)
         .ok_or_else(|| UpdateError::Response("no releases".into()))
 }
@@ -269,24 +273,31 @@ fn get(url: &str) -> Result<String, UpdateError> {
 
 /// The newest release of the channel (blocking)
 pub fn latest_release(channel: Channel) -> Result<Release, UpdateError> {
+    latest_release_at(API, channel)
+}
+
+fn latest_release_at(api: &str, channel: Channel) -> Result<Release, UpdateError> {
     match channel {
-        Channel::Stable => parse_latest(&get(&format!("{API}/latest"))?),
+        Channel::Stable => parse_latest(&get(&format!("{api}/latest"))?),
         Channel::Beta | Channel::Alpha => {
-            parse_list(&get(&format!("{API}?per_page={LIST_PER_PAGE}"))?, channel == Channel::Alpha)
+            parse_list(&get(&format!("{api}?per_page={LIST_PER_PAGE}"))?, channel == Channel::Alpha)
         }
     }
 }
 
-/// A release newer than `current_version` with a file for this system, if
-/// there is one (blocking)
+/// A release newer than `current_version`, if there is one (blocking)
 pub fn check(current_version: &str, channel: Channel) -> Result<Option<Release>, UpdateError> {
+    check_at(API, current_version, channel)
+}
+
+fn check_at(api: &str, current_version: &str, channel: Channel) -> Result<Option<Release>, UpdateError> {
     tracing::debug!("update check: running {current_version}, channel {channel:?}");
-    let latest = latest_release(channel)?;
+    let latest = latest_release_at(api, channel)?;
     tracing::info!(
         "update check: latest {}{}{} (running {current_version})",
         latest.version,
         if latest.prerelease { " (pre-release)" } else { "" },
-        if latest.for_this_system { "" } else { ", not for this system" }
+        if latest.has_build { "" } else { ", no file for this system" }
     );
     tracing::debug!(
         "update check: {} ({}) vs {current_version}: {:?}, newer {}",
@@ -295,7 +306,7 @@ pub fn check(current_version: &str, channel: Channel) -> Result<Option<Release>,
         compare_versions(&latest.version, current_version),
         is_newer(&latest.version, current_version)
     );
-    Ok((latest.for_this_system && is_newer(&latest.version, current_version)).then_some(latest))
+    Ok(is_newer(&latest.version, current_version).then_some(latest))
 }
 
 /// The running version (the workspace's)
@@ -375,7 +386,7 @@ mod tests {
                 url: "https://github.com/SeiyaFunaokaJP/BlueCaster/releases/tag/v1.1.0".into(),
                 prerelease: false,
                 notes: String::new(),
-                for_this_system: cfg!(windows),
+                has_build: cfg!(windows),
             }
         );
         assert_eq!(
@@ -436,39 +447,86 @@ mod tests {
         assert!(parse_list(r#"[{"tag_name":"v3.0.1-alpha.1","prerelease":true}]"#, false).is_err());
     }
 
-    const MAC: System = System { os: "macos", arch: "aarch64" };
-    const LINUX: System = System { os: "linux", arch: "x86_64" };
-    const WINDOWS: System = System { os: "windows", arch: "x86_64" };
+    const MAC: System = System { os: "macos", arch: "aarch64", debian: false };
+    const DEBIAN: System = System { os: "linux", arch: "x86_64", debian: true };
+    const WINDOWS: System = System { os: "windows", arch: "x86_64", debian: false };
 
     #[test]
     fn a_file_for_this_system() {
         let windows = ["BlueCaster-3.2.0-arm64-setup.exe", "BlueCaster-3.2.0-win64-portable.zip", "latest.json"];
         assert!(built_for(WINDOWS, windows) && built_for(WINDOWS, []));
-        assert!(!built_for(MAC, windows) && !built_for(LINUX, windows));
+        assert!(!built_for(MAC, windows) && !built_for(DEBIAN, windows));
         assert!(built_for(MAC, ["latest.json", "BlueCaster-3.2.0-beta.1-macos-arm64.dmg"]));
         assert!(built_for(MAC, ["BlueCaster-3.2.0-macos-universal.dmg"]));
         // Another processor's
         assert!(!built_for(MAC, ["BlueCaster-3.2.0-macos-x64.dmg"]));
         assert!(built_for(System { arch: "x86_64", ..MAC }, ["BlueCaster-3.2.0-macos-x64.dmg"]));
-        assert!(!built_for(LINUX, ["BlueCaster-3.2.0-macos-x64.dmg"]));
-        assert!(built_for(LINUX, ["BlueCaster-3.2.0-linux-x86_64.tar.gz"]));
+        assert!(!built_for(DEBIAN, ["BlueCaster-3.2.0-macos-x64.dmg"]));
+        // GitHub turns the "~" of a pre-release's package into a "."
+        for package in ["bluecaster_3.2.0-1_amd64.deb", "bluecaster_3.2.0.beta.1-1_amd64.deb"] {
+            assert!(built_for(DEBIAN, ["bluecaster-core_3.2.0-1_amd64.deb", package]));
+            assert!(!built_for(System { arch: "aarch64", ..DEBIAN }, [package]));
+            // A Linux that installs no Debian packages
+            assert!(!built_for(System { debian: false, ..DEBIAN }, [package]));
+            assert!(!built_for(MAC, [package]));
+        }
+        // Without the window's package
+        assert!(!built_for(DEBIAN, ["bluecaster-core_3.2.0-1_amd64.deb"]));
     }
 
     #[test]
-    fn releases_with_a_file_for_this_system_go_first() {
+    fn the_newest_release_counts_whichever_files_it_has() {
         let json = r#"[
             {"tag_name":"v3.3.0","prerelease":false,"assets":[{"name":"BlueCaster-3.3.0-win64-setup.exe"}]},
             {"tag_name":"v3.2.1","prerelease":false,"assets":[{"name":"BlueCaster-3.2.1-macos-arm64.dmg"}]},
             {"tag_name":"v3.2.0","prerelease":false,"assets":[{"name":"BlueCaster-3.2.0-macos-arm64.dmg"}]}
         ]"#;
-        let newest = |system| list_for(json, false, system).map(|r| (r.version, r.for_this_system)).unwrap();
+        let newest = |system| list_for(json, false, system).map(|r| (r.version, r.has_build)).unwrap();
         assert_eq!(newest(WINDOWS), ("3.3.0".into(), true));
-        assert_eq!(newest(MAC), ("3.2.1".into(), true));
-        // None at all: an answer, not a failed check
-        assert_eq!(newest(LINUX), ("3.3.0".into(), false));
+        assert_eq!(newest(MAC), ("3.3.0".into(), false));
+        assert_eq!(newest(DEBIAN), ("3.3.0".into(), false));
         let json = r#"{"tag_name":"v3.3.0","assets":[{"name":"BlueCaster-3.3.0-win64-setup.exe"}]}"#;
-        assert!(latest_for(json, WINDOWS).unwrap().for_this_system);
-        assert!(!latest_for(json, MAC).unwrap().for_this_system);
+        assert!(latest_for(json, WINDOWS).unwrap().has_build);
+        assert!(!latest_for(json, MAC).unwrap().has_build);
+        let json = r#"{"tag_name":"v3.3.0","assets":[{"name":"BlueCaster-3.3.0-macos-arm64.dmg"}]}"#;
+        assert!(latest_for(json, MAC).unwrap().has_build);
+    }
+
+    /// Answers each request with `body`; the address, and what was asked for
+    fn release_list(body: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}/releases", server.local_addr().unwrap());
+        let (tx, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut stream in server.incoming().flatten() {
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+                let first = lines.next().unwrap_or_default();
+                // To the end of the request's head
+                lines.find(String::is_empty);
+                let length = body.len();
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(format!("{head}{body}").as_bytes());
+                if tx.send(first).is_err() {
+                    return;
+                }
+            }
+        });
+        (api, asked)
+    }
+
+    #[test]
+    fn a_check_asks_the_channels_list() {
+        let (api, asked) = release_list(r#"{"tag_name":"v3.3.0","html_url":"page","assets":[]}"#);
+        let found = check_at(&api, "3.2.0", Channel::Stable).unwrap().expect("a newer release");
+        assert_eq!((found.version.as_str(), found.url.as_str(), found.has_build), ("3.3.0", "page", cfg!(windows)));
+        assert_eq!(asked.recv().unwrap(), "GET /releases/latest HTTP/1.1");
+        assert_eq!(check_at(&api, "3.3.0", Channel::Stable).unwrap(), None, "up to date");
+
+        let (api, asked) = release_list(r#"[{"tag_name":"v3.4.0-beta.1"},{"tag_name":"v3.4.0-alpha.2"}]"#);
+        let found = check_at(&api, "3.3.0", Channel::Beta).unwrap().expect("a newer release");
+        assert_eq!(found.version, "3.4.0-beta.1");
+        assert_eq!(asked.recv().unwrap(), "GET /releases?per_page=100 HTTP/1.1");
     }
 
     #[test]

@@ -85,6 +85,60 @@ fn a_device_chosen_while_live_goes_out_with_its_id_and_name(cx: &mut TestAppCont
     assert!(h.calls("auracast.set_follow_volume").is_empty());
 }
 
+/// auracast.last_start's answer with this output as its source
+fn last_start(id: &str) -> Answer {
+    Answer::Ok(json!({"method": "stream.start_broadcast", "params": {
+        "name": "Room", "quality": "hq", "source": "output", "source_id": id, "source_name": "Speakers"}}))
+}
+
+/// A driver update while the form is open: the device has a new ID, and the
+/// core's last broadcast has followed it
+fn driver_update(h: &mut Harness, cx: &mut TestAppContext, id: &str) {
+    h.answer("audio.devices", Answer::Ok(json!([audio_device(id, "Speakers (2)")])));
+    h.answer("auracast.last_start", last_start(id));
+    h.edit(cx, |s| s["audio_endpoints"] = json!(s["audio_endpoints"].as_u64().unwrap_or(0) + 1));
+    h.settle(cx);
+}
+
+#[gpui_kit::test]
+fn an_open_form_follows_its_source_over_a_driver_update(cx: &mut TestAppContext) {
+    let (mut h, w, view) = open(cx, false);
+    choose(&mut h, cx, w, &view, Source::Output(SPEAKERS.into()));
+    // Never broadcast: the core knows nothing of this choice
+    driver_update(&mut h, cx, "{other}");
+    assert_eq!(choices(&view, cx).source, Source::Output(SPEAKERS.into()));
+    h.on(cx, w, |window, cx| window.click("auracast-start", cx));
+    h.settle(cx);
+    driver_update(&mut h, cx, "{second}");
+    assert_eq!(choices(&view, cx).source, Source::Output("{second}".into()));
+    driver_update(&mut h, cx, "{third}");
+    assert_eq!(choices(&view, cx).source, Source::Output("{third}".into()));
+    // The next start names the device by the ID it has now
+    h.on(cx, w, |window, cx| window.click("auracast-start", cx));
+    let start = h.calls("stream.start_broadcast");
+    let last = start.last().unwrap();
+    assert_eq!((&last["source_id"], &last["source_name"]), (&json!("{third}"), &json!("Speakers (2)")));
+}
+
+#[gpui_kit::test]
+fn a_form_restored_from_the_last_broadcast_follows_its_source(cx: &mut TestAppContext) {
+    let mut s = snapshot();
+    s["settings"]["developer_mode"] = json!(true);
+    let mut h = Harness::start(cx, s);
+    h.answer("audio.devices", Answer::Ok(json!([audio_device(SPEAKERS, "Speakers")])));
+    h.answer("audio.input_devices", Answer::Ok(json!([])));
+    h.answer("auracast.last_start", last_start(SPEAKERS));
+    let (w, view) = h.open_sized(cx, (1000., 1400.), |window, cx| cx.new(|cx| Auracast::new(window, cx)));
+    h.settle(cx);
+    assert_eq!(choices(&view, cx).source, Source::Output(SPEAKERS.into()));
+    driver_update(&mut h, cx, "{new}");
+    assert_eq!(choices(&view, cx).source, Source::Output("{new}".into()));
+    // Another choice stays
+    choose(&mut h, cx, w, &view, Source::Tone);
+    driver_update(&mut h, cx, "{newer}");
+    assert_eq!(choices(&view, cx).source, Source::Tone);
+}
+
 #[gpui_kit::test]
 fn a_quality_or_latency_chosen_while_live_goes_out_in_place(cx: &mut TestAppContext) {
     let (mut h, w, view) = open(cx, false);

@@ -31,6 +31,8 @@ rustix = { version = "1", features = ["event", "fs", "net", "process"] }
 win-sys.workspace = true
 
 [dev-dependencies]
+# Any bytes: tests named fuzz
+proptest = "1"
 # Upstream::for_test (usb_link::fake)
 bt-hci = { workspace = true, features = ["test-util"] }
 # The in-memory driver ends its reads as the driver does (usb_link::fake_driver)

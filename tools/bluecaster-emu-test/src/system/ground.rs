@@ -84,6 +84,23 @@ impl<'a> Ground<'a> {
             .user(NOBODY)
     }
 
+    /// The core that keeps running asks GitHub for a newer release when it
+    /// starts. A test's does not.
+    pub fn no_update_check(&self) -> Result<(), String> {
+        let folder = self.user.join("config");
+        let file = folder.join("settings.json");
+        if file.exists() {
+            return Ok(());
+        }
+        let failed = |e: std::io::Error| format!("{}: {e}", folder.display());
+        std::fs::create_dir_all(&folder).map_err(failed)?;
+        std::fs::write(&file, r#"{"check_updates_on_startup": false}"#).map_err(failed)?;
+        for path in [&folder, &file] {
+            std::os::unix::fs::chown(path, Some(NOBODY), Some(NOBODY)).map_err(failed)?;
+        }
+        Ok(())
+    }
+
     /// Where that core has its socket
     pub fn socket(&self, instance: &str) -> PathBuf {
         os::socket(instance, &self.user, &self.user.join("config"))

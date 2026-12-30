@@ -98,7 +98,7 @@ if(MSVC)
     target_compile_definitions(ssc_decoder PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
-add_executable(bluecaster_decode a2dp_decode.cpp le_audio_decode.cpp)
+add_executable(bluecaster_decode a2dp_decode.cpp le_audio_decode.cpp broadcast_decode.cpp)
 
 # Game Mode (vendor codec, experimental): its decoder (le_game_codec.h, a
 # port of crates/codecs/le-game-codec), on by default like the app's

@@ -399,7 +399,7 @@ impl Broker {
         }
         let owner = match origin {
             Origin::Primary => Owner::BlueCaster,
-            Origin::Guest => Owner::Windows,
+            Origin::Guest | Origin::Gone => Owner::Windows,
             _ => return,
         };
         if !is_setup(op) && !is_accept(op) {

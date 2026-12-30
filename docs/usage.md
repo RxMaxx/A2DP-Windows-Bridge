@@ -290,7 +290,7 @@ In developer mode, **All audio devices** also has a **Developer** tab, where you
 - Bundles are saved in `logs\bundles\` of the settings folder. The newest 3 are kept.
 
 {: .note }
-Leave HCI captures off unless you were asked for them. HCI captures keep Bluetooth addresses and device names, but not the pairing keys.
+Leave HCI captures off unless you were asked for them. HCI captures in the bundle contain no audio, Bluetooth addresses, device names or pairing keys. If you include HCI captures and have used **Read chip info** in developer mode, the bundle also contains that report, with the adapter's address.
 
 #### Always recorded {#always-recorded}
 
@@ -337,7 +337,7 @@ An adapter BlueCaster cannot use (some MediaTek, Qualcomm and Realtek models) ke
 | Tab | Settings |
 |:--------|:---------|
 | General | Appearance: Language, theme (System / Light / Dark), device order (By name / By date added)<br>Startup: **Start with Windows** and **Start in the tray** (see [Start with Windows](#autostart)), **Minimize to System Tray** and **Open the tray window from** (see [Tray and Flyout](#tray))<br>Notifications: **Notify when a device connects** (on by default); **Notify when the battery is low**: **Below 20%** (the default), **Below 10%**, **Below 5%** or **Never**, once per connection<br>**Ask me to report when a device works well** (on by default): Home asks after 30 minutes of trouble-free playback over at least two days. The report opens in your browser, and nothing is sent until you submit it |
-| Shortcuts | Shortcuts for **Connect or disconnect**, **Disconnect**, **Switch to the next device**, **Mute or unmute the microphone**, **Turn the equalizer on or off**, **Open BlueCaster**, **Open or close the tray window** and **Reset audio delay** (see [Delay that grows](#growing-delay)). |
+| Shortcuts | Shortcuts for **Connect or disconnect**, **Disconnect**, **Switch to the next device**, **Volume up**, **Volume down**, **Mute or unmute the microphone**, **Switch the headset microphone mode**, **Turn the equalizer on or off**, **Open BlueCaster**, **Open or close the tray window** and **Reset audio delay** (see [Delay that grows](#growing-delay)). |
 | Updates | **Check for Updates**, **Check for Updates on Startup**, **Include Pre-releases in Update Checks**, **Update now** (see [Updates](#updates)) |
 | Advanced | **Developer mode** (see [Advanced and Developer Mode](advanced#developer-mode)), **Open Settings Folder**, **Run setup**, **Back up**, **Restore**, **Reset all settings** |
 
@@ -356,7 +356,7 @@ The **Setup Wizard** opens on the first start, until you finish or skip it once.
 
 - **Left-click** the tray icon to open the flyout.
 - **Right-click** for the menu: **Open BlueCaster**, your devices (click one to connect it; if you have more than 10, the rest are under **More devices**), the **Noise control** modes while streaming to earbuds with noise control, **Disconnect** and **Exit**.
-- While you're streaming, the menu can also show **Mute microphone** (if a headset microphone is set up), **Equalizer** (if the device has an [equalizer](#equalizer) set up) and **Reset audio delay** (see [Delay that grows](#growing-delay)).
+- While you're streaming, the menu can also show **Volume** (if the headphones report their volume), **Headset microphone** with its modes (if **Microphone for apps** is set up), **Equalizer** (if the device has an [equalizer](#equalizer) set up) and **Reset audio delay** (see [Delay that grows](#growing-delay)).
 - To see the battery level of the device you're streaming to as a number on the tray icon, turn on **Developer > Features > Show battery level on the tray icon** in developer mode. If the device doesn't report a battery level, the tray icon keeps the BlueCaster logo.
 
 ### Switching the adapter from the tray {#tray-adapter}
@@ -401,10 +401,11 @@ On Linux, the following is different from Windows:
 - **Output Source:** Choose **System default**, a sound device, an app or the virtual device **BlueCaster**. With the virtual device, you hear the sound only in your headphones. You do not need a virtual cable. Capturing sound requires [PipeWire](setup#linux-sound).
 - **Volume:** **Windows Volume Sync** is called **System Volume Sync**.
 - **Headphone buttons:** The buttons control the media player that is playing, or the one you used last. The player must support your desktop's media controls.
-- **Updates:** BlueCaster does not check for updates on Linux. To update, build the new version, then [install its packages](setup#linux-package).
+- **Updates:** BlueCaster tells you about new versions but cannot install them. Download the new packages from the release page, or build them if there are none for your system. Then [install the packages](setup#linux-package).
 - **Settings folder:** BlueCaster keeps its settings in `~/.config/bluecaster`.
 - **Drivers:** Linux needs no driver, so BlueCaster has no driver buttons and cannot import pairings from Windows.
-- **Not available yet:** Shortcut keys, and using the headphones' microphone from the window. To use the microphone, run BlueCaster from the [command line](setup#linux-microphone).
+- **Microphone:** Choose **BlueCaster Microphone** as the microphone in your app. The headphones' microphone turns on only while an app is recording. BlueCaster needs [direct access to the adapter](setup#linux-microphone).
+- **Shortcut keys:** Your desktop must let apps register shortcuts, as current versions of GNOME and KDE Plasma do. On other desktops, **Settings** has no **Shortcuts** tab. Use Super instead of Win. Your desktop may ask you to confirm the shortcuts. You can also change them in your desktop's settings.
 
 ## macOS (Experimental) {#macos}
 
@@ -412,18 +413,18 @@ BlueCaster for macOS has not been tested with real Bluetooth adapters or headpho
 
 On a Mac, the following is different from Windows:
 
-- **Menu bar:** BlueCaster has a menu bar item instead of a tray icon and flyout. The menu shows the connection status and the battery level. From the menu you can also connect or disconnect a device, mute the microphone, reset the audio delay, change noise control, open BlueCaster and quit.
+- **Menu bar:** BlueCaster has a menu bar item instead of a tray icon and flyout. The menu shows the connection status and the battery level. From the menu you can also connect or disconnect a device, change the volume, switch the headset microphone mode, reset the audio delay, turn the equalizer on or off, change noise control, open BlueCaster and quit.
 - **Closing the window:** The audio continues and BlueCaster stays in the Dock. Click the Dock icon to open the window again. To stop BlueCaster, choose **Quit BlueCaster** or press Cmd+Q.
 - **Starting automatically:** Turn on **Settings > General > Start at sign-in**. The BlueCaster window opens each time you sign in to your Mac.
 - **Settings:** You can also choose **BlueCaster > Settings…** in the menu bar or press Cmd+, (comma).
 - **Shortcut keys:** Use Control, Option and Command instead of Ctrl, Alt and Win.
 - **Notifications:** macOS asks for your permission the first time BlueCaster needs to show a notification. If you do not allow notifications, the notification options do not appear in **Settings**. You can change your choice in **System Settings > Notifications**.
-- **Output Source:** Choose **System default**, a sound device or a virtual device. BlueCaster cannot send the sound of a single app, or of an output device that also has a microphone, such as a USB headset.
+- **Output Source:** Choose **System default**, a sound device, a virtual device or an app. An app appears in the list once it has played sound. For Safari, choose **com.apple.WebKit.GPU** while a web page is playing sound. Sending the sound of an app, or of an output device that also has a microphone (such as a USB headset), has not been tested on a Mac yet.
 - **Volume:** **Windows Volume Sync** is called **System Volume Sync**.
-- **Updates:** BlueCaster does not check for updates on macOS. To update, replace the app with the new version.
+- **Updates:** BlueCaster tells you about new versions but cannot install them. Download the new version from the release page, or [build it](building#macos) if there is none for macOS. Then replace the app.
 - **Settings folder:** BlueCaster keeps its settings in `~/Library/Application Support/BlueCaster`.
 - **Drivers:** macOS needs no driver, so BlueCaster has no driver buttons and cannot import pairings from Windows.
-- **Not available yet:** Sending the sound of a single app, and the headphones' play/pause and track buttons.
+- **Headphone buttons:** To control playback with the headphones' play/pause and track buttons, turn on **Developer > Features > Control playback with the audio device's buttons** in developer mode. This has not been tested on a Mac yet.
 
 ## Settings Folder {#settings-folder}
 
@@ -899,6 +900,7 @@ BlueCaster checks GitHub Releases for new versions, at most once a day (**Settin
 - **Later** keeps the update in Settings until the next version comes out.
 - **Update now** downloads the signed update. If an audio device is connected, BlueCaster waits until the device disconnects. BlueCaster then installs the new version and restarts automatically.
 - A portable copy has **Open download page** instead.
+- On Linux and macOS, BlueCaster tells you about new versions but cannot install them.
 
 ## Troubleshooting
 

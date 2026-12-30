@@ -72,6 +72,17 @@ media_keys: boolean,
  */
 auto_reconnect: boolean, 
 /**
+ * Reset a stuck LE Audio device over classic Bluetooth, then retry LE
+ * (on by default). Off: a device that stops answering over LE after a
+ * failed stream is not kicked over classic.
+ */
+le_relink_via_classic: boolean, 
+/**
+ * Codec tester: seconds a forced stream must stay up before the sweep
+ * calls it stable; a drop within this window marks the preset Unstable.
+ */
+codec_test_stability_secs: number, 
+/**
  * Developer mode: pages for headphones out of range after the quick
  * attempts, "repeat" (`away_reconnect_count` of them), "unlimited" or
  * "off", `away_reconnect_minutes` apart. Outside developer mode: about

@@ -72,6 +72,11 @@ pub fn parse_sdus(data: &[u8]) -> Result<Vec<Sdu>, String> {
     Ok(out)
 }
 
+/// Steps of the grid per SDU of the channel with the fewest. With more, the
+/// replay would be repeated frames only, and a damaged timestamp could ask
+/// for gigabytes of them.
+const MOST_STEPS_PER_SDU: usize = 10;
+
 /// The channels' SDUs on one grid of `interval_us`, from the latest first
 /// frame to the earliest last one; `frame_len` bytes each (other lengths
 /// count as lost)
@@ -94,6 +99,10 @@ pub fn align(files: &[Vec<Sdu>], interval_us: u32, frame_len: usize) -> Result<V
     }
     // No step is later than `end`
     let steps = ((end - start) / interval_us) as usize + 1;
+    let fewest = frames.iter().map(Vec::len).min().unwrap_or(0);
+    if steps / MOST_STEPS_PER_SDU > fewest {
+        return Err(format!("{fewest} SDUs for {steps} intervals: most are missing or a timestamp is wrong"));
+    }
     let half = interval_us / 2;
     let mut channels = Vec::with_capacity(frames.len());
     for f in &frames {
@@ -187,6 +196,15 @@ mod tests {
         let rep = align(&[l], 6250, 4).unwrap();
         let firsts: Vec<u8> = rep.channels[0].iter().map(|f| f[0]).collect();
         assert_eq!(firsts, [1, 2, 3, 2, 5]);
+    }
+
+    /// Two SDUs over an hour apart became millions of repeated frames
+    #[test]
+    fn a_damaged_timestamp_is_refused() {
+        let l = parse_sdus(&file(&[(0, 1, 4), (u32::MAX, 2, 4)])).unwrap();
+        for interval in [1, 6250] {
+            assert!(align(std::slice::from_ref(&l), interval, 4).is_err());
+        }
     }
 
     #[test]

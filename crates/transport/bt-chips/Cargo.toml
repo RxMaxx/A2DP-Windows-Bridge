@@ -20,6 +20,10 @@ serde_json.workspace = true
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
 ruzstd = { version = "0.9.1", default-features = false, features = ["hash", "std"] }
 
+[dev-dependencies]
+# fuzz.rs: every firmware file and every answer of a chip
+proptest = "1"
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 lzma-rust2 = { version = "0.27", default-features = false, features = ["encoder"] }
 

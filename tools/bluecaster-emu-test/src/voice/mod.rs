@@ -10,6 +10,7 @@ use std::time::Duration;
 use bluecaster_emu_headset::description::{Description, HandsFree, Pc, VoiceCodec};
 
 use crate::case::Headset;
+use crate::pipewire::Session;
 use crate::process::{Running, kill, wait_for};
 use crate::sink::judge::exited;
 use crate::sink::{pc_link, start_core, words};
@@ -48,6 +49,9 @@ pub struct VoiceCase {
     pub chosen: Option<VoiceCodec>,
     pub mode: Mode,
     pub gain_db: u32,
+    /// The headphones have speech and a steady noise, and BlueCaster
+    /// suppresses the noise
+    pub speech: bool,
     pub agent: Option<Agent>,
     /// The sound comes from a second core over the PC audio link, which asks
     /// for the microphone
@@ -55,7 +59,13 @@ pub struct VoiceCase {
     /// BlueCaster's adapter answers a link policy this many seconds late, and
     /// takes no other command until then
     pub link_policy_late: Option<f32>,
+    /// A program records from BlueCaster's own microphone (Linux), in a
+    /// PipeWire session of the case's
+    pub own_microphone: bool,
 }
+
+/// The name of that microphone in PipeWire
+const OWN_MICROPHONE: &str = "bluecaster-microphone";
 
 impl VoiceCase {
     /// The codec of the voice link
@@ -79,6 +89,9 @@ impl VoiceCase {
         if self.gain_db > 0 {
             args.extend(words(&["--mic-gain", &self.gain_db.to_string()]));
         }
+        if self.speech {
+            args.extend(words(&["--mic-noise-suppression"]));
+        }
         if self.agent.is_some() {
             args.extend(words(&["--session-agent"]));
         }
@@ -87,7 +100,7 @@ impl VoiceCase {
 
     fn headphones(&self) -> Headset {
         let what = Description {
-            hands_free: Some(HandsFree { codec: self.offered, ..HandsFree::default() }),
+            hands_free: Some(HandsFree { codec: self.offered, speech: self.speech, ..HandsFree::default() }),
             pc: Pc { link_policy_late: self.link_policy_late, ..Pc::default() },
             ..Description::default()
         };
@@ -96,9 +109,13 @@ impl VoiceCase {
 
     /// A stream long enough for what happens in it
     fn seconds(&self) -> u32 {
+        if self.speech {
+            return 10;
+        }
         match (self.mode, self.agent) {
             (Mode::Toggled(seconds), _) if seconds.len() > 2 => 15,
             (Mode::Toggled(_), _) | (_, Some(Agent::KilledAfter(_))) => 10,
+            _ if self.own_microphone => 10,
             _ => 6,
         }
     }
@@ -126,7 +143,10 @@ pub fn run_over(
         Some((udp, key)) => args.extend(words(&["-m", "pc_link", "--pc-link-port", udp, "--pc-link-key", key])),
     }
     args.extend(words(&["--duration", &seconds.to_string(), "--hci-capture-keep", "audio"]));
-    args.extend(words(&["--hci-capture", "{out}/bluecaster.pklg", "--mic-output", "{out}/mic.wav"]));
+    args.extend(words(&["--hci-capture", "{out}/bluecaster.pklg"]));
+    if !case.own_microphone {
+        args.extend(words(&["--mic-output", "{out}/mic.wav"]));
+    }
     args.extend(case.arguments());
     let instance = format!("emu-voice-{port}");
     let mut env = vec![("BLUECASTER_LOG", logged)];
@@ -138,7 +158,23 @@ pub fn run_over(
         env.push(LOOPBACK);
     }
     let mut outcome = Outcome::default();
-    let mut core = start_core(stage, "bluecaster", "config", &args, &env)?;
+    let session = case.own_microphone.then(|| Session::start(&stage.out)).transpose()?;
+    let mut core = match &session {
+        None => start_core(stage, "bluecaster", "config", &args, &env)?,
+        Some(session) => {
+            let out = stage.out.to_string_lossy();
+            let args: Vec<String> = args.iter().map(|a| a.replace("{out}", &out)).collect();
+            let command = session.command(stage.core_command(&stage.out.join("config"), &args, &env));
+            stage.programs.start(&command, &stage.out.join("bluecaster.log"))?
+        }
+    };
+    let mut recorder = None;
+    if let Some(session) = &session {
+        // Auto: the microphone is there before the headphones' is on
+        let there = || (session.has_node(OWN_MICROPHONE) || core.ended().is_some()).then_some(());
+        wait_for(MICROPHONE_START, there);
+        recorder = Some(session.record(OWN_MICROPHONE, &stage.out.join("mic.wav"))?);
+    }
     let mut sender = None;
     if let Some((udp, key)) = &link {
         sender = start_sender(stage, case, &mut core, port, udp, key)?;
@@ -149,6 +185,9 @@ pub fn run_over(
         outcome.failures.push("the session agent was not killed".into());
     }
     exited(core.finish(Duration::from_secs(u64::from(seconds) + 90)), &mut outcome);
+    if let Some(recorder) = &mut recorder {
+        recorder.stop();
+    }
     if let Some(sender) = &mut sender {
         // The microphone's file is complete a second after its last packet
         const FILE_CLOSES: Duration = Duration::from_secs(3);
@@ -159,6 +198,9 @@ pub fn run_over(
     judge::run(stage, case, &mut outcome);
     Ok(outcome)
 }
+
+/// How long the headphones may take to connect
+const MICROPHONE_START: Duration = Duration::from_secs(30);
 
 /// A build that listens on the network gets a question of Windows' firewall
 const LOOPBACK: (&str, &str) = ("BLUECASTER_PC_LINK_LOOPBACK", "1");

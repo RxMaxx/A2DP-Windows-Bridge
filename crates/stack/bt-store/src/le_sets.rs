@@ -10,11 +10,11 @@
 //! ([`crate::secret_files`]).
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bt_api::le::LeAddr;
 
-use crate::saver::{self, Saver};
+use crate::saver::{self, Forgetting, Saver};
 
 /// The target of this module's log lines: its path from when it was in
 /// bt-host, which the diagnostics match on
@@ -121,11 +121,21 @@ fn group_by_sirk(stored: impl Iterator<Item = Stored>) -> Vec<Vec<[u8; 6]>> {
 /// Drops `addr`'s line from `<bond_dir>\le_audio_csip.txt` while no stack
 /// holds it (a forgotten device). True when a line was dropped.
 pub fn forget(bond_dir: &Path, addr: [u8; 6]) -> bool {
+    /// One at a time: each begins with a read
+    static ONE: Mutex<()> = Mutex::new(());
+    // Dropped after the lock, which waits for the disk
+    let saver = Saver::running();
+    let _forgetting = Forgetting::begin();
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let path = bond_dir.join(FILE_NAME);
     let Ok(stored) = read_file(&path) else { return false };
     let kept: Vec<Stored> = stored.iter().filter(|s| s.addr.addr != addr).cloned().collect();
     if kept.len() == stored.len() {
         return false;
+    }
+    if saver.is_some() {
+        save(&path, &kept, saver.as_ref());
+        return true;
     }
     if let Err(e) = write_file(&path, &kept) {
         tracing::warn!(target: LOG_TARGET, "CSIP: cannot write the SIRK file: {e}");
@@ -224,11 +234,33 @@ mod tests {
         assert_eq!(stored_sets(&dir), now);
         assert_eq!(for_tests::read_secret(&dir.join(FILE_NAME)).unwrap(), format_stored(&[line(2)]).as_bytes());
         drop(busy);
-        saver.wait();
+        crate::saver::settle();
         assert_eq!(for_tests::read_secret(&dir.join(FILE_NAME)).unwrap(), format_stored(&[line(3)]).as_bytes());
         assert_eq!(stored_sets(&dir), now);
         // No file: no sets
         assert!(stored_sets(&dir.join("missing")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    mod fuzz {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+            /// Any line; what is taken is written so that it is read the same
+            #[test]
+            fn any_line(line in prop_oneof![
+                "([0-9A-F]{2}[:-]){5}[0-9A-F]{2} [0-2] [0-9a-fé]{31,33} [0-9]{1,3} [0-9]{1,3}",
+                "[ -~é#]{0,80}",
+            ]) {
+                if let Some(s) = parse_stored_line(&line) {
+                    let text = format_stored(std::slice::from_ref(&s));
+                    prop_assert_eq!(text.lines().filter_map(parse_stored_line).collect::<Vec<_>>(), vec![s]);
+                }
+            }
+        }
     }
 }

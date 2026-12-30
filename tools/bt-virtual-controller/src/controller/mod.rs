@@ -53,6 +53,8 @@ pub struct Controller {
     faults: Vec<Installed>,
     /// The outcome of this command comes late: its Command Status was sent
     status_sent: bool,
+    /// Commands that wait for the first one's answer; None: it is through
+    waiting: Option<Vec<Vec<u8>>>,
     to_host: VecDeque<Vec<u8>>,
     outgoing: VecDeque<Outgoing>,
     notes: Vec<Note>,
@@ -110,6 +112,8 @@ pub struct LinkState {
 
 #[derive(Debug, Clone)]
 enum Timer {
+    /// The first command is answered, with those that wait
+    FirstAnswer,
     /// A command a rule held back
     Command {
         opcode: u16,
@@ -154,6 +158,7 @@ impl Controller {
             count: 0,
             faults: Vec::new(),
             status_sent: false,
+            waiting: None,
             to_host: VecDeque::new(),
             outgoing: VecDeque::new(),
             notes: Vec::new(),
@@ -243,6 +248,7 @@ impl Controller {
 
     fn run_timer(&mut self, timer: Timer) {
         match timer {
+            Timer::FirstAnswer => self.answer_first(),
             Timer::Command { opcode, params, status_sent } => {
                 self.status_sent = status_sent;
                 self.run(opcode, &params);
@@ -326,6 +332,7 @@ impl Controller {
     pub(crate) fn host_arrived(&mut self) {
         self.clear();
         self.has_host = true;
+        self.waiting = (!self.config.first_answer_after.is_zero()).then(Vec::new);
     }
 
     /// The adapter is pulled out: its links are gone
@@ -355,7 +362,25 @@ impl Controller {
         (slots != 0).then(|| SLOT * u32::from(slots))
     }
 
+    /// Carries out what waited, in order. The answers given so far stay, also
+    /// when an HCI Reset is among the rest: they are on their way
+    fn answer_first(&mut self) {
+        for packet in self.waiting.take().unwrap_or_default() {
+            let mut told = std::mem::take(&mut self.to_host);
+            self.on_command(&packet);
+            told.append(&mut self.to_host);
+            self.to_host = told;
+        }
+    }
+
     pub(crate) fn on_command(&mut self, packet: &[u8]) {
+        if let Some(waiting) = &mut self.waiting {
+            waiting.push(packet.to_vec());
+            if waiting.len() == 1 {
+                self.start_timer(self.config.first_answer_after, Timer::FirstAnswer);
+            }
+            return;
+        }
         let mut r = Reader(packet);
         let (Some(opcode), Some(length)) = (r.u16(), r.u8()) else { return };
         let Some(params) = r.bytes(length.into()) else { return };

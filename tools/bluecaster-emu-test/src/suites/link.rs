@@ -26,7 +26,7 @@ fn headphones(row: &Row) -> Counterpart {
     let mut counterpart = counterpart(row.name, strings(&[row.sink]));
     if let Counterpart::Headset(headset) = &mut counterpart {
         headset.address = row.address.unwrap_or(SINK_ADDRESS);
-        headset.adapter = "--link-quality 230";
+        headset.adapter = row.adapter;
         // Airoha
         headset.own_adapter = "--company 0x0094";
         headset.what.pc.no_contact_counter = true;

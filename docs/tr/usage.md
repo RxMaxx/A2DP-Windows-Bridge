@@ -291,7 +291,7 @@ Geliştirici modunda **Tüm ses cihazları** bölümünde bir de **Geliştirici*
 - Paketler ayarlar klasöründeki `logs\bundles\` klasörüne kaydedilir. En yeni 3 paket saklanır.
 
 {: .note }
-Sizden istenmedikçe HCI yakalamalarını kapalı bırakın. HCI yakalamaları Bluetooth adreslerini ve cihaz adlarını içerir, ancak eşleştirme anahtarlarını içermez.
+Sizden istenmedikçe HCI yakalamalarını kapalı bırakın. Paketteki HCI yakalamaları ses, Bluetooth adresi, cihaz adı veya eşleştirme anahtarı içermez. HCI yakalamalarını eklerseniz ve geliştirici modunda **Yonga bilgilerini oku** seçeneğini kullandıysanız pakette bağdaştırıcının adresini içeren bu rapor da bulunur.
 
 #### Her zaman kaydedilenler {#always-recorded}
 
@@ -338,7 +338,7 @@ BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek, Qualcomm 
 | Sekme | Ayarlar |
 |:------|:--------|
 | Genel | Görünüm: Dil, tema (Sistem / Açık / Koyu), cihaz sırası (Ada göre / Eklenme tarihine göre)<br>Başlangıç: **Windows ile başlat** ve **Bildirim alanında başlat** (bkz. [Windows ile başlatma](#autostart)), **Bildirim alanına küçült** ve **Bildirim alanı penceresini açan yer** (bkz. [Bildirim alanı ve pencere](#tray))<br>Bildirimler: **Bir cihaz bağlandığında bildir** (varsayılan olarak açık); **Pil azaldığında bildir**: **%20 altında** (varsayılan), **%10 altında**, **%5 altında** veya **Hiçbir zaman**, her bağlantıda bir kez<br>**Bir cihaz iyi çalıştığında rapor iste** (varsayılan olarak açık): En az iki güne yayılan 30 dakikalık sorunsuz oynatmadan sonra **Giriş** sayfasında sorulur. Rapor tarayıcınızda açılır ve siz göndermeden hiçbir şey gönderilmez |
-| Kısayollar | **Bağlan veya bağlantıyı kes**, **Bağlantıyı kes**, **Sonraki cihaza geç**, **Mikrofonu sessize al veya sesini aç**, **Ekolayzeri aç veya kapat**, **BlueCaster'ı aç**, **Bildirim alanı penceresini aç veya kapat** ve **Ses gecikmesini sıfırla** (bkz. [Artan gecikme](#growing-delay)) için kısayollar. |
+| Kısayollar | **Bağlan veya bağlantıyı kes**, **Bağlantıyı kes**, **Sonraki cihaza geç**, **Ses düzeyini artır**, **Ses düzeyini azalt**, **Mikrofonu sessize al veya sesini aç**, **Kulaklık seti mikrofonunun modunu değiştir**, **Ekolayzeri aç veya kapat**, **BlueCaster'ı aç**, **Bildirim alanı penceresini aç veya kapat** ve **Ses gecikmesini sıfırla** (bkz. [Artan gecikme](#growing-delay)) için kısayollar. |
 | Güncelleştirmeler | **Güncelleştirmeleri denetle**, **Başlangıçta güncelleştirmeleri denetle**, **Güncelleştirme denetimine ön sürümleri dahil et**, **Şimdi güncelleştir** (bkz. [Güncelleştirmeler](#updates)) |
 | Gelişmiş | **Geliştirici modu** (bkz. [Gelişmiş özellikler ve geliştirici modu](advanced#developer-mode)), **Ayarlar klasörünü aç**, **Kurulumu başlat**, **Yedekle**, **Geri yükle**, **Tüm ayarları sıfırla** |
 
@@ -357,7 +357,7 @@ BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek, Qualcomm 
 
 - Bildirim alanı penceresini açmak için bildirim alanı simgesine **sol tıklayın**.
 - Menü için **sağ tıklayın**: **BlueCaster'ı aç**, cihazlarınız (bağlamak için bir cihaza tıklayın; 10'dan fazlaysa kalanlar **Diğer cihazlar** altındadır), gürültü denetimi olan kulaklıklara akış yapılırken **Gürültü denetimi** modları, **Bağlantıyı kes** ve **Çıkış**.
-- Akış sırasında menüde **Mikrofonu sessize al** (kulaklık mikrofonu ayarlandıysa), **Ekolayzer** (cihaz için bir [ekolayzer](#equalizer) ayarlandıysa) ve **Ses gecikmesini sıfırla** (bkz. [Artan gecikme](#growing-delay)) seçenekleri de görünebilir.
+- Akış sırasında menüde **Ses düzeyi** (kulaklık kendi ses düzeyini bildiriyorsa), modlarıyla birlikte **Kulaklık seti mikrofonu** (**Uygulamalar için mikrofon** ayarlandıysa), **Ekolayzer** (cihaz için bir [ekolayzer](#equalizer) ayarlandıysa) ve **Ses gecikmesini sıfırla** (bkz. [Artan gecikme](#growing-delay)) seçenekleri de görünebilir.
 - Geliştirici modunda **Geliştirici > Özellikler > Bildirim alanı simgesinde pil düzeyini göster** ayarını açarsanız, bildirim alanı simgesi akış yapılan cihazın pil düzeyini sayı olarak gösterir. Pil düzeyini bildirmeyen cihazlarda BlueCaster simgesi değişmez.
 
 ### Bağdaştırıcıyı bildirim alanından değiştirme {#tray-adapter}
@@ -402,10 +402,11 @@ Linux'ta Windows'a göre şunlar farklıdır:
 - **Çıkış kaynağı:** **Sistem varsayılanı**'nı, bir ses cihazını, bir uygulamayı veya **BlueCaster** sanal cihazını seçin. Sanal cihazı seçerseniz sesi yalnızca kulaklığınızdan duyarsınız. Sanal kablo gerekmez. Ses yakalamak için [PipeWire](setup#linux-sound) gerekir.
 - **Ses düzeyi:** **Windows ses düzeyi eşitleme** seçeneğinin adı **Sistem ses düzeyi eşitleme** olarak görünür.
 - **Kulaklık düğmeleri:** Düğmeler, o anda çalan medya oynatıcıyı veya en son kullandığınız oynatıcıyı denetler. Oynatıcının, masaüstünüzün medya denetimlerini desteklemesi gerekir.
-- **Güncelleştirmeler:** BlueCaster, Linux'ta güncelleştirmeleri denetlemez. Güncelleştirmek için yeni sürümü derleyin, ardından [paketlerini yükleyin](setup#linux-package).
+- **Güncelleştirmeler:** BlueCaster yeni sürümleri bildirir ancak yükleyemez. Yeni paketleri sürüm sayfasından indirin. Sisteminiz için paket yoksa paketleri kendiniz derleyin. Ardından [paketleri yükleyin](setup#linux-package).
 - **Ayarlar klasörü:** BlueCaster ayarlarını `~/.config/bluecaster` klasöründe saklar.
 - **Sürücüler:** Linux'ta sürücü gerekmez. Bu nedenle BlueCaster'da sürücü düğmeleri bulunmaz ve Windows'taki eşleştirmeler içe aktarılamaz.
-- **Henüz kullanılamayanlar:** Kısayol tuşları ve kulaklık mikrofonunun pencereden kullanılması. Mikrofonu kullanmak için BlueCaster'ı [komut satırından](setup#linux-microphone) çalıştırın.
+- **Mikrofon:** Uygulamanızda mikrofon olarak **BlueCaster Microphone** cihazını seçin. Kulaklığın mikrofonu yalnızca bir uygulama kayıt yaparken açılır. BlueCaster'ın [bağdaştırıcıya doğrudan erişmesi](setup#linux-microphone) gerekir.
+- **Kısayol tuşları:** Masaüstünüzün, uygulamaların kısayol kaydetmesine izin vermesi gerekir. GNOME ve KDE Plasma'nın güncel sürümleri buna izin verir. Diğer masaüstlerinde **Ayarlar** bölümünde **Kısayollar** sekmesi bulunmaz. Win yerine Super kullanılır. Masaüstünüz kısayolları onaylamanızı isteyebilir. Kısayolları masaüstünüzün ayarlarından da değiştirebilirsiniz.
 
 ## macOS (Deneysel) {#macos}
 
@@ -413,18 +414,18 @@ macOS için BlueCaster henüz gerçek Bluetooth bağdaştırıcıları veya kula
 
 Mac'te Windows'a göre şunlar farklıdır:
 
-- **Menü çubuğu:** BlueCaster'ın bildirim alanı simgesi ve penceresi yerine menü çubuğunda bir simgesi vardır. Menüde bağlantı durumu ve pil düzeyi gösterilir. Menüden bir cihazı bağlayabilir veya bağlantısını kesebilir, mikrofonu sessize alabilir, ses gecikmesini sıfırlayabilir, gürültü denetimini değiştirebilir, BlueCaster'ı açabilir ve uygulamadan çıkabilirsiniz.
+- **Menü çubuğu:** BlueCaster'ın bildirim alanı simgesi ve penceresi yerine menü çubuğunda bir simgesi vardır. Menüde bağlantı durumu ve pil düzeyi gösterilir. Menüden bir cihazı bağlayabilir veya bağlantısını kesebilir, ses düzeyini değiştirebilir, kulaklık seti mikrofonunun modunu değiştirebilir, ses gecikmesini sıfırlayabilir, ekolayzeri açıp kapatabilir, gürültü denetimini değiştirebilir, BlueCaster'ı açabilir ve uygulamadan çıkabilirsiniz.
 - **Pencereyi kapatma:** Ses çalmaya devam eder ve BlueCaster Dock'ta kalır. Pencereyi yeniden açmak için Dock'taki simgeye tıklayın. BlueCaster'ı durdurmak için **BlueCaster'dan çık**'ı seçin veya Cmd+Q tuşlarına basın.
 - **Otomatik başlatma:** **Ayarlar > Genel > Oturum açıldığında başlat** seçeneğini açın. Mac'inizde her oturum açtığınızda BlueCaster penceresi açılır.
 - **Ayarlar:** Ayarları, menü çubuğundaki **BlueCaster > Ayarlar…** seçeneğiyle veya Cmd+, (virgül) tuşlarına basarak da açabilirsiniz.
 - **Kısayol tuşları:** Ctrl, Alt ve Win yerine Control, Option ve Command kullanılır.
 - **Bildirimler:** BlueCaster ilk kez bildirim göstereceğinde macOS izninizi ister. Bildirimlere izin vermezseniz **Ayarlar** bölümünde bildirim seçenekleri görünmez. Seçiminizi **Sistem Ayarları > Bildirimler** bölümünde değiştirebilirsiniz.
-- **Çıkış kaynağı:** **Sistem varsayılanı**'nı, bir ses cihazını veya bir sanal cihazı seçin. BlueCaster tek bir uygulamanın sesini gönderemez. USB kulaklık seti gibi mikrofonu da olan bir çıkış cihazının sesini de gönderemez.
+- **Çıkış kaynağı:** **Sistem varsayılanı**'nı, bir ses cihazını, bir sanal cihazı veya bir uygulamayı seçin. Bir uygulama, ses çaldıktan sonra listede görünür. Safari için, bir web sayfası ses çalarken **com.apple.WebKit.GPU** öğesini seçin. Bir uygulamanın veya mikrofonu da olan bir çıkış cihazının (ör. USB kulaklık seti) sesini gönderme henüz bir Mac'te test edilmedi.
 - **Ses düzeyi:** **Windows ses düzeyi eşitleme** seçeneğinin adı **Sistem ses düzeyi eşitleme** olarak görünür.
-- **Güncelleştirmeler:** BlueCaster, macOS'ta güncelleştirmeleri denetlemez. Güncelleştirmek için uygulamayı yeni sürümle değiştirin.
+- **Güncelleştirmeler:** BlueCaster yeni sürümleri bildirir ancak yükleyemez. Yeni sürümü sürüm sayfasından indirin. macOS için bir sürüm yoksa [uygulamayı kendiniz derleyin](building#macos). Ardından eski uygulamayı yenisiyle değiştirin.
 - **Ayarlar klasörü:** BlueCaster ayarlarını `~/Library/Application Support/BlueCaster` klasöründe saklar.
 - **Sürücüler:** macOS'ta sürücü gerekmez. Bu nedenle BlueCaster'da sürücü düğmeleri bulunmaz ve Windows'taki eşleştirmeler içe aktarılamaz.
-- **Henüz kullanılamayanlar:** Tek bir uygulamanın sesini gönderme, kulaklığın oynat/duraklat ve parça düğmeleri.
+- **Kulaklık düğmeleri:** Çalmayı kulaklığın oynat/duraklat ve parça düğmeleriyle denetlemek için geliştirici modunda **Geliştirici > Özellikler > Çalmayı ses cihazının düğmeleriyle denetle** seçeneğini açın. Bu özellik henüz bir Mac'te test edilmedi.
 
 ## Ayarlar klasörü {#settings-folder}
 
@@ -900,6 +901,7 @@ BlueCaster, yeni sürümleri en fazla günde bir kez GitHub Releases'ta denetler
 - **Daha sonra**, güncelleştirmeyi bir sonraki sürüm çıkana kadar Ayarlar'da tutar.
 - **Şimdi güncelleştir** imzalı güncelleştirmeyi indirir. Bir ses cihazı bağlıysa BlueCaster cihazın bağlantısı kesilene kadar bekler. BlueCaster ardından yeni sürümü yükler ve otomatik olarak yeniden başlar.
 - Taşınabilir kopyada bunun yerine **İndirme sayfasını aç** bulunur.
+- Linux ve macOS'ta BlueCaster yeni sürümleri bildirir ancak yükleyemez.
 
 ## Sorun giderme
 

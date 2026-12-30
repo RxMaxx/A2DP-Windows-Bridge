@@ -17,7 +17,7 @@ use bluecaster_emu_host::runtime::Runtime;
 use bluecaster_emu_host::{Host, transport};
 use serde_json::json;
 
-use aid::{Aid, Description, Side};
+use aid::{Aid, Description, Leave, Side};
 
 const USAGE: &str = "\
 bluecaster-emu-hearing-aid --transport tcp:HOST:PORT [options]
@@ -31,6 +31,9 @@ bluecaster-emu-hearing-aid --transport tcp:HOST:PORT [options]
   --new-address              takes a new private address when the PC's first scan ends (needs --control and --privacy)
   --late-new-address         the same soon after the PC's second scan started, which heard the old address by then
   --drop-first N             the PC's first N links end while they are being encrypted (needs --control)
+  --leave-after SECONDS      how long after its start it goes away, once
+  --away SECONDS             how long it cannot be found then (default: 3)
+  --off-after-stop           it cannot be found any more after it played once
   --render-delay MS          how late it plays, as it says (default: 160)
   --out FILE                 writes the audio it gets, as G.722 without the sequence counters
   --capture FILE             writes its HCI traffic to a .pklg file, including addresses and keys
@@ -42,6 +45,8 @@ const NEVER_WORKED: u8 = 0x3E;
 /// Longer than the 30 ms between two advertisements, and shorter than
 /// BlueCaster takes to look at what its scan heard (100 ms)
 const HEARD_ONCE: Duration = Duration::from_millis(40);
+/// How often it looks whether something is due
+const TICK: Duration = Duration::from_millis(20);
 /// The PC's adapter is the first one of `bluecaster-emu`
 const PC: u64 = 0;
 
@@ -54,6 +59,9 @@ struct Args {
     late_new_address: bool,
     drop_first: u32,
     appears_after: Option<u64>,
+    leave_after: Option<u64>,
+    away: u64,
+    off_after_stop: bool,
     out: Option<PathBuf>,
     capture: Option<PathBuf>,
 }
@@ -69,6 +77,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
         late_new_address: false,
         drop_first: 0,
         appears_after: None,
+        leave_after: None,
+        away: 3,
+        off_after_stop: false,
         out: None,
         capture: None,
     };
@@ -95,6 +106,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             "--late-new-address" => parsed.late_new_address = true,
             "--drop-first" => parsed.drop_first = number(&value()?)?,
             "--appears-after" => parsed.appears_after = Some(number(&value()?)?),
+            "--leave-after" => parsed.leave_after = Some(number(&value()?)?),
+            "--away" => parsed.away = number(&value()?)?,
+            "--off-after-stop" => parsed.off_after_stop = true,
             "--render-delay" => parsed.description.render_delay_ms = number(&value()?)?,
             "--out" => parsed.out = Some(value()?.into()),
             "--capture" => parsed.capture = Some(value()?.into()),
@@ -127,7 +141,9 @@ fn run(args: Args) -> Result<(), String> {
     let capture = args.capture.as_ref().map(|path| Capture::create(path).map_err(|e| failed(path, e))).transpose()?;
     let link = transport::tcp(&args.transport).map_err(|e| format!("{}: {e}", args.transport))?;
     let host = Host::new(aid::config(&args.description), KeyStore::in_memory());
-    let runtime = Runtime::start(link, host, Aid::new(args.description, audio), capture)?;
+    let leave =
+        args.leave_after.map(|after| Leave { after: Duration::from_secs(after), away: Duration::from_secs(args.away) });
+    let runtime = Runtime::start(link, host, Aid::new(args.description, audio, leave, args.off_after_stop), capture)?;
     // Kept: the control channel ends with it
     let mut _control = None;
     if let Some(address) = &args.control {
@@ -171,7 +187,8 @@ fn run(args: Args) -> Result<(), String> {
     }
     loop {
         // Its threads do the rest, until it is stopped
-        std::thread::park();
+        std::thread::sleep(TICK);
+        runtime.with(Aid::on_time);
     }
 }
 
@@ -199,7 +216,9 @@ mod tests {
     #[test]
     fn options_are_read() {
         let of = |text: &str| parse(text.split_whitespace().map(str::to_owned));
-        let args = of("--transport tcp:127.0.0.1:1 --side right --pair --drop-first 2 --control c").unwrap().unwrap();
+        let text = "--transport tcp:127.0.0.1:1 --side right --pair --drop-first 2 --control c --leave-after 4";
+        let args = of(text).unwrap().unwrap();
+        assert_eq!((args.leave_after, args.away), (Some(4), 3));
         assert_eq!((args.transport.as_str(), args.drop_first), ("127.0.0.1:1", 2));
         assert_eq!((args.description.side, args.description.pair), (Side::Right, true));
         assert_eq!(of("--help"), Ok(None));

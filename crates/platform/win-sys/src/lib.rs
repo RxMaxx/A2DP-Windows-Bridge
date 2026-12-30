@@ -32,6 +32,7 @@ pub mod hid_guard;
 pub mod hotkey;
 pub mod input_desktop;
 pub mod input_inject;
+pub mod job;
 pub mod locale;
 pub mod media_keys;
 pub mod mmcss;

@@ -3,11 +3,11 @@
 //! does, and when the device step's scan resumes. The window draws them
 //! (app/src/ui: screens/setup.rs).
 
-use ipc::{AdapterInfo, DriverKind, Profile, Snapshot, StreamState, StreamStatus, WindowsPairedDevice};
+use ipc::{AdapterInfo, AdapterState, DriverKind, Profile, Snapshot, StreamState, StreamStatus, WindowsPairedDevice};
 
 use crate::i18n::t;
 use crate::profile::{AudioEntry, audio_entries};
-use crate::view::adapter::{adapter_supported, usable_first};
+use crate::view::adapter::{adapter_supported, is_chosen_adapter, usable_first};
 use crate::view::stream::status_text;
 
 /// No profile yet, or no adapter with the WinUSB driver
@@ -66,11 +66,42 @@ pub fn supported_first(list: &[AdapterInfo]) -> Vec<AdapterInfo> {
 pub fn chosen_adapter(list: &[AdapterInfo], chosen: Option<&str>) -> Option<AdapterInfo> {
     let list = supported_first(list);
     list.iter()
-        .find(|a| Some(a.instance_id.as_str()) == chosen)
+        .find(|a| chosen.is_some_and(|c| is_chosen_adapter(a, c)))
         .or_else(|| list.iter().find(|a| a.usable() && adapter_supported(a)))
         .or_else(|| list.iter().find(|a| adapter_supported(a)))
         .or(list.first())
         .cloned()
+}
+
+/// The adapter the setup works with, by its instance ID: the one `clicked`
+/// in it, else the one chosen on the Adapters page (`setting`:
+/// Settings::adapter_id), else the one in use, else [`chosen_adapter`]'s own
+pub fn setup_adapter(state: &AdapterState, setting: &str, clicked: Option<&str>) -> Option<AdapterInfo> {
+    let listed = |id: &&str| state.adapters.iter().any(|a| is_chosen_adapter(a, id));
+    let before = Some(setting).filter(listed).or(state.active_instance.as_deref());
+    chosen_adapter(&state.adapters, clicked.filter(listed).or(before))
+}
+
+/// Settings::adapter_id as the setup leaves it, None to leave it as it is.
+/// The core uses the first adapter it finds while none is chosen, so the
+/// setup's is saved where that can be another one, and where the user picked
+/// it among several. A single adapter stays Automatic: chosen, it would
+/// count as missing once it is plugged in elsewhere.
+pub fn adapter_to_save(state: &AdapterState, setting: &str, clicked: Option<&str>) -> Option<String> {
+    let a = setup_adapter(state, setting, clicked)?;
+    let mut others = state
+        .adapters
+        .iter()
+        .filter(|o| !is_chosen_adapter(o, &a.instance_id) && adapter_supported(o) && !o.not_bluetooth());
+    let save = if !setting.trim().is_empty() {
+        !is_chosen_adapter(&a, setting)
+    } else if clicked.is_some_and(|id| is_chosen_adapter(&a, id)) {
+        others.next().is_some()
+    } else {
+        let in_use = state.active_instance.as_deref().is_some_and(|id| is_chosen_adapter(&a, id));
+        !in_use && others.any(|o| o.usable())
+    };
+    save.then_some(a.instance_id)
 }
 
 /// Next can be pressed. Another BlueCaster (v1, or another v2) holds the
@@ -317,6 +348,60 @@ mod tests {
         // Only unsupported ones: listed, the first one shown
         assert_eq!(chosen_adapter(&[mediatek()], None).unwrap().instance_id, "mtk");
         assert_eq!(chosen_adapter(&[], None), None);
+    }
+
+    // ---- the setup's adapter is the one BlueCaster uses ----
+
+    fn listed(adapters: &[AdapterInfo]) -> AdapterState {
+        serde_json::from_value(serde_json::json!({"status": "stopped", "adapters": adapters})).unwrap()
+    }
+
+    fn at(id: &str) -> AdapterInfo {
+        winusb(adapter(id))
+    }
+
+    /// Two adapters as each system names them; the core finds the first one
+    /// first. The Adapters page then marks the one picked.
+    #[test]
+    fn saves_the_adapter_picked_among_several() {
+        for (first, second) in [
+            (r"USB\VID_0BDA&PID_8771\00E04C000001", r"USB\VID_8087&PID_0033\5&1A2B3C&0&14"),
+            (r"USB\VID_0BDA&PID_8771\1-4", r"HCI\serial0-0"),
+            (r"HCI\0000:00:14.7", r"HCI\serial0-0"),
+            (r"USB\VID_0BDA&PID_8771\14200000", r"USB\VID_0BDA&PID_8771\14210000"),
+        ] {
+            let state = listed(&[at(first), at(second)]);
+            let saved = adapter_to_save(&state, "", Some(second)).unwrap();
+            assert_eq!(saved, second);
+            assert!(is_chosen_adapter(&state.adapters[1], &saved) && !is_chosen_adapter(&state.adapters[0], &saved));
+            // Run again: it is the one shown, and nothing changes
+            assert_eq!(setup_adapter(&state, &saved, None).unwrap().instance_id, second);
+            assert_eq!(adapter_to_save(&state, &saved, None), None);
+            // Another one picked then
+            assert_eq!(adapter_to_save(&state, &saved, Some(first)).as_deref(), Some(first));
+        }
+    }
+
+    #[test]
+    fn saves_the_suggested_adapter_where_the_core_may_find_another() {
+        // The setup puts the Realtek dongle first, the core the Intel card
+        let both = [winusb(intel()), winusb(rtl())];
+        assert_eq!(adapter_to_save(&listed(&both), "", None).as_deref(), Some("rtl"));
+        // The card is still on Windows' driver: only the dongle can be used
+        assert_eq!(adapter_to_save(&listed(&[intel(), winusb(rtl())]), "", None), None);
+        // The only one, clicked or not
+        assert_eq!(adapter_to_save(&listed(&[winusb(rtl())]), "", None), None);
+        assert_eq!(adapter_to_save(&listed(&[winusb(rtl()), mediatek()]), "", Some("rtl")), None);
+        assert_eq!(adapter_to_save(&listed(&[]), "", None), None);
+        // Run again while Automatic uses the card: that one is shown, and it
+        // stays Automatic unless the user clicks one
+        let mut running = listed(&both);
+        running.active_instance = Some("INTEL".into());
+        assert_eq!(setup_adapter(&running, "", None).unwrap().instance_id, "intel");
+        assert_eq!(adapter_to_save(&running, "", None), None);
+        assert_eq!(adapter_to_save(&running, "", Some("intel")).as_deref(), Some("intel"));
+        // The one chosen before is gone: the one set up now takes its place
+        assert_eq!(adapter_to_save(&listed(&[winusb(rtl())]), "gone", None).as_deref(), Some("rtl"));
     }
 
     // ---- the setup names the devices Windows loses ----

@@ -15,6 +15,9 @@ pub const VALUE: u16 = 3;
 const ATT: u16 = 4;
 const SMP: u16 = 6;
 
+/// Answers a request with any number of frames
+pub type Answers = Box<dyn FnMut(&[u8]) -> Vec<Vec<u8>> + Send>;
+
 #[derive(Default)]
 pub struct Earbud {
     /// The PC is to take the link down first
@@ -36,6 +39,8 @@ pub struct Earbud {
     pub pairings: u32,
     /// The commands of a phone's link and streams, with their parameters
     pub commands: Vec<(u16, Vec<u8>)>,
+    /// What it answers instead, and says beside that: ATT PDUs
+    pub gatt: Option<Answers>,
 }
 
 fn wire() -> Vec<u8> {
@@ -56,6 +61,11 @@ impl World {
     /// It asks the PC's GATT server
     pub fn earbud_asks(&mut self, request: &[u8]) {
         self.send_to(HANDLE, ATT, request);
+    }
+
+    /// It says this on any channel
+    pub fn earbud_sends(&mut self, cid: u16, payload: &[u8]) {
+        self.send_to(HANDLE, cid, payload);
     }
 
     /// It connects to the PC, as a central
@@ -174,6 +184,12 @@ impl World {
             return;
         }
         match cid {
+            ATT if self.earbud.gatt.is_some() => {
+                let said = self.earbud.gatt.as_mut().map(|gatt| gatt(payload)).unwrap_or_default();
+                for pdu in said {
+                    self.send_to(HANDLE, ATT, &pdu);
+                }
+            }
             ATT if self.how.keyboard => self.on_keyboard_att(payload),
             ATT => self.on_att(payload),
             // Pairing Request: not supported

@@ -92,6 +92,11 @@ No other process or runtime takes part, apart from usbip-win2.
   loopback port (`shared/usbip.rs`). Once the adapter's public address
   is known and the adapter has passed the sharing check, BlueCaster runs
   `usbip.exe attach` to attach the controller in low-latency receive mode.
+- **After a detach** (`shared/presenter/keep.rs`). Windows can detach the controller, for
+  example when its driver restarts or when you run `usbip detach`. BlueCaster then attaches
+  the controller again after 1 second. If Windows keeps detaching it, the pause doubles each time, up to 1 minute.
+  Audio keeps playing in the meantime. To keep the controller detached, turn off sharing in
+  BlueCaster.
 - **Windows' commands.** The virtual controller answers Windows' initialization and
   settings itself (`shared/vhci.rs`). The broker sends everything that goes to the air to the adapter.
 - **ACL buffers.** The broker keeps some of the adapter's data buffers for Windows (see
@@ -102,6 +107,16 @@ No other process or runtime takes part, apart from usbip-win2.
   broker pauses the scan and has the adapter connect to the address it just heard. If
   that takes longer than 10 seconds (`ATTEMPT_MAX`), the broker cancels it and scans
   again. Windows sees one connection attempt.
+- **When Windows resets or detaches the controller**, the broker ends Windows' links and
+  connection attempts. Windows gets no further events about them, because a controller has no
+  links after a reset. A new connection to the same device waits until the old link has ended.
+- **Commands without an answer.** The broker sends the adapter only one command
+  at a time, whether it comes from Windows or BlueCaster.
+  - If an adapter does not answer a command within 3 seconds, the broker logs a warning and
+    sends the next one. If the unanswered command came from Windows,
+    Windows gets an error.
+  - If BlueCaster's own stack repeats its HCI Reset, the broker sends the repeat to the
+    adapter at once.
 
 ### Status
 
@@ -412,8 +427,7 @@ Windows is told of four classic buffers of the adapter's own size, up to 1021 by
 - The headset microphone and calls work while sharing only if **Allow calls and headset microphones** is on. This option has not been tested with a real adapter yet (see [Voice links](#voice-links)).
 - Sharing starts only when an LE peripheral is listed or Windows may see all of them, even if only classic devices are used.
 - Any program on this PC can connect to the USB/IP port and see that a virtual controller is there. Only the usbip-win2 driver can attach the controller. BlueCaster refuses all other programs.
-- The virtual controller is attached to Windows once per stack start. After Windows detaches it (`usbip detach`), sharing resumes only at the next stack start.
-- Both Bluetooth stacks repeat the first HCI Reset if the adapter does not answer. While sharing, the repeat waits in the broker behind the first one and never reaches the adapter. An adapter that misses the first command still starts for ordinary audio, but not for sharing.
+- On Windows, BlueCaster attaches the virtual controller again after Windows detaches it. This has been tested only in the emulator, not with usbip-win2. On Linux, the controller comes back only when BlueCaster restarts its Bluetooth stack.
 - The virtual controller's list of LE features and commands is fixed. An older adapter may refuse a request that Windows makes because of that list. Windows then gets the adapter's error.
 - Outside the tested configuration: LE Audio sharing, and multiple physical adapters with identical USB IDs.
 

@@ -404,6 +404,30 @@ fn rejects_name_what_is_wrong() {
 }
 
 #[test]
+fn a_refusal_is_told_with_its_signal_and_side() {
+    let mut s = session();
+    s.configure(T0, config());
+    out(&mut s);
+    assert_eq!(s.take_refusal(), None);
+    answer(&mut s, MessageKind::Reject, &[7, error::UNSUPPORTED_CONFIGURATION]);
+    let refusal = |signal, code, by_us| Some(Refusal { signal, code, by_us });
+    assert_eq!(s.take_refusal(), refusal(signal::SET_CONFIGURATION, 0x29, false));
+    assert_eq!(s.take_refusal(), None);
+    command(&mut s, signal::START, &[4]);
+    assert_eq!(s.take_refusal(), refusal(signal::START, error::BAD_STATE, true));
+    command(&mut s, 0x3E, &[]);
+    assert_eq!(s.take_refusal(), refusal(0x3E, error::NOT_SUPPORTED_COMMAND, true));
+    // A device that knows only GET_CAPABILITIES is asked with that
+    s.discover(T0, true);
+    out(&mut s);
+    answer(&mut s, MessageKind::Accept, &[1 << 2, 8]);
+    assert_eq!(s.pending.as_ref().map(|p| p.signal), Some(signal::GET_ALL_CAPABILITIES));
+    answer(&mut s, MessageKind::GeneralReject, &[]);
+    assert_eq!(s.pending.as_ref().map(|p| p.signal), Some(signal::GET_CAPABILITIES));
+    assert_eq!(s.take_refusal(), None);
+}
+
+#[test]
 fn both_ask_for_the_same_at_once() {
     let mut s = open();
     s.start(T0);

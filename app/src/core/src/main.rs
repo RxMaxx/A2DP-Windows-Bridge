@@ -26,6 +26,7 @@ mod gatt;
 mod handover;
 #[cfg_attr(not(windows), path = "portable/headless.rs")]
 mod headless;
+#[cfg(not(target_os = "linux"))]
 #[cfg_attr(not(windows), path = "portable/hotkeys.rs")]
 mod hotkeys;
 mod idle_listen;
@@ -71,9 +72,11 @@ mod service_host;
 mod service_setup;
 #[cfg(windows)]
 mod tray_image;
-#[cfg(any(windows, target_os = "linux"))]
 mod tray_menu;
 
+#[cfg(target_os = "linux")]
+#[path = "portable/desktop_keys.rs"]
+mod desktop_keys;
 #[cfg(target_os = "linux")]
 #[path = "portable/tray.rs"]
 mod tray;

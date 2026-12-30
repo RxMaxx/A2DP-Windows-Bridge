@@ -270,7 +270,7 @@ linux-firmware에서 가져온 파일이나 로그에 표시된 파일은 펌웨
 
 ### 여러 어댑터 중에서 고르기 {#choosing-between-several-adapters}
 
-BlueCaster는 WinUSB가 설치된 어댑터 중 처음 찾은 어댑터를 사용합니다. 다른 어댑터를 쓰려면 **어댑터** 화면에서 그 어댑터 카드의 **이 어댑터 사용**을 누르세요.
+**설정 마법사**에서 여러 어댑터 중 하나를 선택했다면 BlueCaster는 그 어댑터를 사용합니다. 선택하지 않았다면 WinUSB가 설치된 어댑터 중 처음 찾은 어댑터를 사용합니다. 다른 어댑터를 쓰려면 **어댑터** 화면에서 그 어댑터 카드의 **이 어댑터 사용**을 누르세요.
 
 ### Broadcom 자세히 {#broadcom-details}
 
@@ -452,13 +452,15 @@ BlueCaster가 소리를 캡처하려면 WirePlumber 세션 관리자를 쓰는 [
 
 ### 헤드폰 마이크 사용 {#linux-microphone}
 
-헤드폰 마이크를 사용하려면 BlueCaster가 [어댑터를 직접 사용](#linux-direct)해야 합니다. `--headset-mic`을 추가하세요.
+헤드폰 마이크를 사용하려면 BlueCaster가 [어댑터를 직접 사용](#linux-direct)해야 합니다.
+
+헤드폰이 연결되어 있는 동안 시스템에 **BlueCaster Microphone**이라는 입력 장치가 나타납니다. 앱이나 시스템의 소리 설정에서 이 장치를 마이크로 선택하세요. 앱이 녹음을 시작하면 헤드폰 마이크가 켜지고, 녹음이 끝나면 다시 꺼집니다. 가상 케이블은 필요 없습니다.
+
+BlueCaster 창에서는 새 헤드폰에 이미 이 설정이 적용되어 있습니다. 명령줄에서는 `--headset-mic auto`를 추가하세요.
 
 ```bash
-target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic
+target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic auto
 ```
-
-마이크가 켜져 있는 동안 시스템에 **BlueCaster Microphone**이라는 입력 장치가 나타납니다. 앱이나 시스템의 소리 설정에서 이 장치를 마이크로 선택하세요. 가상 케이블은 필요 없습니다.
 
 | 옵션 | 마이크 소리를 보내는 곳 |
 |:-------|:------|
@@ -466,7 +468,7 @@ target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic
 | `--mic-output <name>` | 이 이름의 출력 장치 |
 | `--mic-output <file>.wav` | WAV 파일 |
 
-- 앱이 녹음하는 동안에만 마이크를 켜는 `--headset-mic auto`는 아직 Linux에서 작동하지 않습니다.
+- 헤드폰이 연결되어 있는 동안 마이크를 계속 켜 두려면 `auto` 없이 `--headset-mic`을 사용하세요.
 - Linux에서 BlueCaster의 마이크 기능은 아직 실제 헤드폰으로 테스트하지 않았습니다.
 
 ### 키링 잠금 해제 {#linux-keyring}
@@ -534,5 +536,5 @@ Bluetooth를 끄면 키보드와 마우스를 포함한 모든 Bluetooth 장치�
 
 - **메뉴 막대:** 트레이 아이콘 대신 메뉴 막대에 아이콘이 표시됩니다. 메뉴에는 연결 상태와 배터리 잔량이 표시됩니다. 메뉴에서 장치를 연결하거나 연결을 끊고, 소음 제어를 변경하고, BlueCaster를 열거나 종료할 수도 있습니다.
 - **창을 닫을 때:** 소리는 계속 재생되고 BlueCaster는 Dock에 남아 있습니다. BlueCaster를 종료하려면 **BlueCaster 종료**를 선택하거나 Cmd+Q를 누르세요.
-- **업데이트:** macOS에서는 BlueCaster가 업데이트를 확인하지 않습니다. 업데이트하려면 앱을 새 버전으로 교체하세요.
-- **아직 지원되지 않는 기능:** 앱 하나의 소리만 보내기, 헤드폰의 재생/일시 정지 버튼과 곡 이동 버튼.
+- **업데이트:** BlueCaster가 새 버전을 알려 주지만 설치하지는 못합니다. 릴리스 페이지에서 새 버전을 다운로드하세요. macOS용이 없으면 [직접 빌드](building#macos)하세요. 그런 다음 기존 앱을 새 버전으로 교체하세요.
+- **헤드폰 버튼:** 헤드폰의 재생/일시 정지 버튼과 곡 이동 버튼으로 재생을 제어하려면 개발자 모드에서 **개발자 > 기능 > 오디오 장치 버튼으로 재생 제어**를 켜세요. 이 기능은 아직 Mac에서 테스트하지 않았습니다.

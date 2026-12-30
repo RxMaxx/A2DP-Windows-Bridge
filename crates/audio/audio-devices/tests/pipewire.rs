@@ -1,5 +1,5 @@
-//! The device volume and the apps' volumes on Linux against a running
-//! PipeWire, in a session of its own:
+//! The device volume, the apps' volumes and BlueCaster's own microphone on
+//! Linux against a running PipeWire, in a session of its own:
 //!
 //! `bluecaster-emu-pipewire cargo test -p audio-devices --test pipewire -- --test-threads 1`
 //!
@@ -14,8 +14,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use audio_devices::{
-    CaptureError, EndpointVolume, MixerApp, SYSTEM_SOUNDS, default_render_device, mixer_apps, render_devices,
-    set_mixer_app,
+    CaptureError, EndpointVolume, MixerApp, OWN_MICROPHONE, OwnMicrophone, SYSTEM_SOUNDS, default_render_device,
+    mic_capture_active, mic_recorders, mixer_apps, render_devices, set_mixer_app,
 };
 
 /// The output device the session starts with, and the default one
@@ -225,6 +225,93 @@ fn the_apps_that_play_have_a_volume_each() {
     assert!(!set_mixer_app("pw-cat", Some(100), None));
     drop(sound);
     wait("the end of the sound", || mixer_apps().is_empty());
+}
+
+/// PipeWire's own recorder on BlueCaster's microphone, until it is dropped.
+/// It writes raw mono 16-bit samples at 48 kHz.
+struct Recorder(Child, std::path::PathBuf);
+
+impl Recorder {
+    fn start(name: &str, properties: &str) -> Recorder {
+        let path = std::env::temp_dir().join(format!("bluecaster-recorded-{}-{name}.raw", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        let mut c = Command::new("pw-cat");
+        c.args(["--record", "--format=s16", "--rate=48000", "--channels=1", "--target", OWN_MICROPHONE]);
+        Recorder(c.args(["-P", properties, "-"]).stdout(file).stderr(Stdio::null()).spawn().unwrap(), path)
+    }
+
+    fn heard(&self) -> Vec<i16> {
+        std::fs::read(&self.1).unwrap().as_chunks::<2>().0.iter().map(|&b| i16::from_le_bytes(b)).collect()
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        let _ = std::fs::remove_file(&self.1);
+    }
+}
+
+fn microphones() -> usize {
+    run("pw-cli", &["ls", "Node"]).matches(&format!("node.name = \"{OWN_MICROPHONE}\"")).count()
+}
+
+#[test]
+fn an_app_that_records_the_own_microphone_is_seen() {
+    let Some(_one) = session() else { return };
+    let active = || mic_capture_active(OWN_MICROPHONE).unwrap().unwrap();
+    assert!(!active(), "nobody records from a device that is not there");
+    let (first, second) = (OwnMicrophone::hold().unwrap(), OwnMicrophone::hold().unwrap());
+    assert_eq!(microphones(), 1, "all who hold it have the same one");
+    assert!(!active());
+
+    // The level the desktop's sound settings show
+    let meter = Recorder::start("meter", "{ stream.monitor = true }");
+    wait("the meter", || meter.heard().len() > 4800);
+    std::thread::sleep(SETTLED);
+    assert!(!active(), "{:?}", mic_recorders(OWN_MICROPHONE));
+
+    let app = Recorder::start("app", "{}");
+    wait("the app", active);
+    assert_eq!(mic_recorders(OWN_MICROPHONE), ["pw-cat"]);
+    drop(app);
+    wait("its end", || !active());
+
+    drop((first, second, meter));
+    wait("the end of the microphone", || microphones() == 0);
+    assert!(!active());
+}
+
+#[test]
+fn an_app_keeps_recording_as_the_sound_comes_and_goes() {
+    let Some(_one) = session() else { return };
+    let microphone = OwnMicrophone::hold().unwrap();
+    let app = Recorder::start("sound", "{}");
+    wait("silence", || app.heard().len() > 4800);
+    assert!(app.heard().iter().all(|&s| s == 0));
+    for level in [0.5f32, 0.25] {
+        let played = microphone.play(move |samples| samples.fill(level));
+        let wanted = (level * 32_768.0) as i16;
+        wait("the sound", || app.heard().iter().rev().take(4800).all(|s| (s - wanted).abs() <= 1));
+        drop(played);
+        wait("silence again", || app.heard().iter().rev().take(4800).all(|&s| s == 0));
+    }
+    assert!(microphone.recorded() && !microphone.ended());
+    drop(app);
+
+    // Nobody records: what plays is taken all the same, at its pace
+    let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = taken.clone();
+    let taken = || taken.load(std::sync::atomic::Ordering::Relaxed);
+    let _played = microphone.play(move |samples| {
+        count.fetch_add(samples.len(), std::sync::atomic::Ordering::Relaxed);
+    });
+    wait("the clock", || taken() > 0);
+    let (from, since) = (taken(), std::time::Instant::now());
+    std::thread::sleep(Duration::from_secs(1));
+    let rate = (taken() - from) as f64 / since.elapsed().as_secs_f64();
+    assert!((rate - 48_000.0).abs() < 4_800.0, "{rate} a second");
 }
 
 /// The last one: the session has no output device afterwards

@@ -57,4 +57,16 @@ channel_balance_mdb: number,
 /**
  * Both channels play the mix of the two (stream.set_mono)
  */
-mono: boolean, };
+mono: boolean, 
+/**
+ * The microphone (source) preset applied in a duplex, "" when there is no
+ * microphone side; its frame and octets below. 0 / "" from an older core.
+ */
+mic_preset: string, mic_frame_us: number, mic_octets: number, 
+/**
+ * The sink sampling rate (Hz) and the configured max transport latency
+ * (ms), for the FlooCast/FMA120 read-out (rate | encode + transport +
+ * decode); 0 from an older core. mic_rate_hz is the microphone side's
+ * rate (0 when there is no microphone).
+ */
+rate_hz: number, transport_ms: number, mic_rate_hz: number, };

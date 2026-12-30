@@ -95,6 +95,11 @@ pub struct StreamRequest {
     /// the best both sides have. One the headphones lack falls back to the
     /// next lower one.
     pub voice_codec: Option<voice_link::VoiceCodec>,
+    /// Present a virtual active call on the voice link so the headset enters
+    /// call mode and plays the SCO downlink (the codec tester's voice test,
+    /// which checks that the forced call codec is heard). Normal headset-mic
+    /// use leaves it false.
+    pub voice_as_call: bool,
     /// What is done to the microphone (the profile's `mic_processing`);
     /// [`crate::Service::set_mic_processing`] changes it while streaming
     pub mic_processing: ipc::MicProcessing,
@@ -650,7 +655,7 @@ impl Sink for SharedInput {
 /// What an application capture asks the session: the processes as the
 /// session host sees them, the names the log may show, and the capture
 /// options with the developer overrides in force at each attach
-struct SessionApps;
+pub(crate) struct SessionApps;
 
 impl AppHost for SessionApps {
     fn find_process(&self, exe: &str) -> Option<u32> {
@@ -728,13 +733,13 @@ impl ActiveSource {
 
 /// Application capture on a Windows too old for it
 #[cfg(windows)]
-fn app_capture_unsupported() -> Msg {
+pub(crate) fn app_capture_unsupported() -> Msg {
     Msg::with("error.app_capture_unsupported", &[&audio_capture::windows_build()])
 }
 
 /// Elsewhere the general message: the one above asks for a newer Windows
 #[cfg(not(windows))]
-fn app_capture_unsupported() -> Msg {
+pub(crate) fn app_capture_unsupported() -> Msg {
     Msg::new("error.wasapi_init")
 }
 
@@ -3507,6 +3512,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let mut health = StreamHealth::start(host.stats().clone(), format.sample_rate, active.health());
     let mut idle = pipeline::idle_suspend::IdleSuspend::new(codec::dev::overrides().idle_suspend_secs);
     let mut resync = pipeline::loss_resync::LossResync::from_env();
+    let mut link_rate = crate::link_clock_rate::LinkClockRate::default();
     if resync.pct() > 0 {
         tracing::info!(
             "stream: restarts after losing {}% of the audio over 10 s, once the link is clean",
@@ -3517,6 +3523,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     }
     // Headset mode (developer mode): the voice link instead of A2DP
     let mut headset = crate::voice::HeadsetMode::new(req.headset_mic, req.mic_output.clone(), req.voice_codec)
+        .with_call(req.voice_as_call)
         .with_waker({
             let inner = Arc::downgrade(inner);
             crate::voice::Waker::new(move || {
@@ -3528,9 +3535,10 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     headset.offer_codecs(&*host);
     // A hearing aid for the other ear (bimodal, a proof of concept): it
     // joins on its own thread and hears this stream's capture
+    crate::asha::set_beside_level(host.remote_volume());
     let beside = match req.asha {
         Some(AshaRequest::Beside { aid, delay_ms, volume }) => {
-            Some(crate::asha::Beside::start(host.clone(), aid, delay_ms, volume, inner.asha_wanted()))
+            Some(crate::asha::Beside::start(host.clone(), req.device, aid, delay_ms, volume, inner.asha_wanted()))
         }
         _ => None,
     };
@@ -3579,7 +3587,9 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             inner.set_assumed(&addr, k, true);
         }
         output_mute.tick(req.mutes_output(&current_source));
-        inner.remember_volume(&addr, host.remote_volume());
+        let level = host.remote_volume();
+        inner.remember_volume(&addr, level);
+        crate::asha::set_beside_level(level);
 
         // Another source chosen: only the capture changes, the encoder (at
         // the same rate) and the link go on. A source that cannot start ends
@@ -3807,6 +3817,15 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         let period = active.running().and_then(Running::period).map_or(0, |p| p.as_micros() as u32);
         host.stats().capture_period_us.store(period, std::sync::atomic::Ordering::Relaxed);
         health.tick(|| active.health());
+        // BlueCaster's own cable runs as fast as a stream that is timed by
+        // the link's clock. Others play at the headphones' own pace, which
+        // nothing tells: the cable stays on the PC's clock.
+        if matches!(current_source, SourceRequest::Cable { .. })
+            && let Some(running) = active.running()
+        {
+            let timed = timed_by_link_clock(kind, &encoder_config.peer);
+            running.clock().follow(link_rate.observe(host.stats().piconet_clock().filter(|_| timed)));
+        }
 
         // Sleep, or an adapter that stopped working, leaves a stack that
         // reports no disconnect: it is started anew and the device connected

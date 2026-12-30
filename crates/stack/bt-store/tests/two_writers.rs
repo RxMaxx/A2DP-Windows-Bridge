@@ -8,10 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use bt_api::store::LinkKeyStore;
+use bt_api::le::LeAddr;
+use bt_api::store::{LinkKeyStore, TlvStore};
 use bt_store::link_keys::{self, FileLinkKeyStore};
-use bt_store::saver::Saver;
+use bt_store::saver::{self, Saver};
 use bt_store::secret_files::{self, SecretFiles};
+use bt_store::{le_bond_file, le_sets};
 
 const ADAPTER: [u8; 6] = [0xA1; 6];
 const FIRST: [u8; 6] = [1; 6];
@@ -20,12 +22,15 @@ const SECOND: [u8; 6] = [2; 6];
 /// As the platform layers do it: every writer of a file has the same
 /// temporary one
 fn to_disk(path: &Path, data: &[u8]) -> io::Result<()> {
+    std::thread::sleep(Duration::from_millis(SLOW_WRITES.load(Ordering::Relaxed)));
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, data)?;
     std::thread::sleep(Duration::from_micros(300));
     std::fs::rename(&tmp, path)
 }
 
+/// How long every write takes, in milliseconds
+static SLOW_WRITES: AtomicU64 = AtomicU64::new(0);
 /// How long every read of the disk takes, in milliseconds
 static SLOW_READS: AtomicU64 = AtomicU64::new(0);
 /// How long the next read of an unencrypted file takes to encrypt it
@@ -186,13 +191,98 @@ fn forgetting_a_device_loses_no_new_key_of_another() {
         own.delete(&SECOND);
         link_keys::store(&shared, &SECOND, &[round; 16], 4);
         std::thread::scope(|s| {
-            s.spawn(|| link_keys::forget_except(&shared, Some(&held), &SECOND));
+            s.spawn(|| link_keys::forget_shared(&shared, Some(&held), &SECOND, Some(&saver)));
             s.spawn(|| own.put(&FIRST, &[round; 16], 4));
         });
-        saver.wait();
+        saver::settle();
         assert_eq!((read(&shared), on_disk(&shared)), (vec![(FIRST, round)], vec![(FIRST, round)]), "round {round}");
         assert_eq!(on_disk(&held), [(FIRST, round)], "round {round}");
     }
+}
+
+/// A device pairs again while it is being forgotten: what the stack stored
+/// after it deleted the old key stays, in every file
+#[test]
+fn a_device_that_pairs_again_while_it_is_forgotten_keeps_its_new_key() {
+    let _turn = turn();
+    let folder = Folder::new("forget-and-pair-again");
+    let shared = folder.keys();
+    let other = [0xB2; 6];
+    link_keys::store_for_adapter(&shared, Some(&other), &FIRST, &[9; 16], 4);
+    let saver = Arc::new(Saver::start().unwrap());
+    let mut own = FileLinkKeyStore::open_for_adapter(&shared, &ADAPTER).saved_by(Some(saver.clone()));
+    let held = link_keys::adapter_file(&shared, &ADAPTER);
+    own.keep_replaced(&FIRST, &[8; 16], 4);
+    own.refuse_from_le(&FIRST);
+    // The stack's thread, at once
+    own.delete(&FIRST);
+    link_keys::forget_shared(&shared, Some(&held), &FIRST, Some(&saver));
+    assert!((own.take_replaced(&FIRST), own.refuses_from_le(&FIRST)) == (None, false));
+    assert!(read(&shared).is_empty());
+    // It goes on
+    own.put(&FIRST, &[2; 16], 4);
+    own.keep_replaced(&FIRST, &[3; 16], 4);
+    own.refuse_from_le(&FIRST);
+    // The caller's thread
+    link_keys::forget_in_others(&shared, Some(&held), &FIRST, Some(&saver));
+    saver::settle();
+    assert_eq!((on_disk(&held), on_disk(&shared)), (vec![(FIRST, 2)], vec![(FIRST, 2)]));
+    assert!(on_disk(&link_keys::adapter_file(&shared, &other)).is_empty());
+    assert_eq!((own.refuses_from_le(&FIRST), own.take_replaced(&FIRST)), (true, Some(([3; 16], 4))));
+}
+
+/// le_device_db_entry_t
+fn le_bond(addr: [u8; 6]) -> [u8; 60] {
+    let mut v = [0; 60];
+    v[8..14].copy_from_slice(&addr);
+    v[30..46].fill(7);
+    v[56] = 16;
+    v
+}
+
+/// Two LE devices are forgotten at once: each change begins with a read, and
+/// the later one would put the other's bond back
+fn two_forgotten_at_once_both_go(folder: &Folder) {
+    let bonds = folder.0.join("le_audio_bonds.tlv");
+    let set = |device: [u8; 6]| le_sets::Stored {
+        addr: LeAddr { addr: device, addr_type: 0 },
+        sirk: [1; 16],
+        size: 2,
+        rank: 1,
+    };
+    SLOW_WRITES.store(3, Ordering::Relaxed);
+    for round in 0..30 {
+        let _ = std::fs::remove_file(&bonds);
+        let mut store = le_bond_file::TlvFile::open(&bonds);
+        for (i, device) in [FIRST, SECOND].into_iter().enumerate() {
+            store.store(u32::from_be_bytes([b'B', b'T', b'D', i as u8]), &le_bond(device));
+        }
+        le_sets::write_file(&folder.0.join(le_sets::FILE_NAME), &[set(FIRST), set(SECOND)]).unwrap();
+        std::thread::scope(|s| {
+            for device in [FIRST, SECOND] {
+                let bonds = &bonds;
+                s.spawn(move || assert_eq!(le_bond_file::forget(bonds, &device).unwrap(), 1));
+                s.spawn(move || assert!(le_sets::forget(&folder.0, device)));
+            }
+        });
+        let left = le_bond_file::parse(&std::fs::read(&bonds).unwrap());
+        assert_eq!(left.len(), 0, "bonds left in round {round}");
+        assert_eq!(le_sets::read_file(&folder.0.join(le_sets::FILE_NAME)).unwrap(), [], "round {round}");
+    }
+    SLOW_WRITES.store(0, Ordering::Relaxed);
+}
+
+#[test]
+fn two_le_devices_forgotten_at_once_both_go_without_a_saver() {
+    let _turn = turn();
+    two_forgotten_at_once_both_go(&Folder::new("two-forgotten"));
+}
+
+#[test]
+fn two_le_devices_forgotten_at_once_both_go_with_a_saver() {
+    let _turn = turn();
+    let _saver = Saver::start().unwrap();
+    two_forgotten_at_once_both_go(&Folder::new("two-forgotten-saver"));
 }
 
 fn time_of(call: impl FnOnce()) -> Duration {
@@ -217,7 +307,7 @@ fn a_key_right_after_another_waits_for_no_read() {
     own.keep_replaced(&FIRST, &[9; 16], 4);
     own.put(&FIRST, &[1; 16], 4);
     own.refuse_from_le(&FIRST);
-    saver.wait();
+    saver::settle();
     SLOW_READS.store(SLOW, Ordering::Relaxed);
     let took = time_of(|| {
         own.put(&SECOND, &[2; 16], 4);
@@ -226,7 +316,7 @@ fn a_key_right_after_another_waits_for_no_read() {
     });
     SLOW_READS.store(0, Ordering::Relaxed);
     assert!(took < AT_ONCE, "{took:?}");
-    saver.wait();
+    saver::settle();
     assert_eq!(on_disk(&shared), [(SECOND, 2)]);
 }
 
@@ -241,12 +331,13 @@ fn a_key_stored_while_a_device_is_forgotten_waits_for_no_read() {
     let mut own = FileLinkKeyStore::open_for_adapter(&shared, &ADAPTER).saved_by(Some(saver.clone()));
     let held = link_keys::adapter_file(&shared, &ADAPTER);
     own.delete(&SECOND);
+    link_keys::forget_shared(&shared, Some(&held), &SECOND, Some(&saver));
     own.put(&FIRST, &[1; 16], 4);
-    saver.wait();
+    saver::settle();
     SLOW_READS.store(SLOW, Ordering::Relaxed);
     let mut longest = Duration::ZERO;
     std::thread::scope(|s| {
-        let forgets = s.spawn(|| link_keys::forget_except(&shared, Some(&held), &SECOND));
+        let forgets = s.spawn(|| link_keys::forget_in_others(&shared, Some(&held), &SECOND, Some(&saver)));
         let mut key = 1;
         while !forgets.is_finished() {
             key += 1;
@@ -257,7 +348,7 @@ fn a_key_stored_while_a_device_is_forgotten_waits_for_no_read() {
     });
     SLOW_READS.store(0, Ordering::Relaxed);
     assert!(longest < AT_ONCE, "{longest:?}");
-    saver.wait();
+    saver::settle();
     assert_eq!((on_disk(&shared), on_disk(&held)), (vec![(FIRST, 0)], vec![(FIRST, 0)]));
     assert!(on_disk(&link_keys::adapter_file(&shared, &[0xB2; 6])).is_empty());
 }
@@ -282,4 +373,63 @@ fn encrypting_an_old_file_loses_no_new_key() {
         });
         assert_eq!((read(&file), on_disk(&file)), (vec![(FIRST, 1), (SECOND, 2)], vec![(FIRST, 1), (SECOND, 2)]));
     }
+}
+
+/// A backup encrypts the file of an old version while a stack stores a key
+#[test]
+fn a_backup_that_encrypts_an_old_file_loses_no_new_key() {
+    let _turn = turn();
+    let folder = Folder::new("backup-old-file");
+    let file = folder.keys();
+    let saver = Arc::new(Saver::start().unwrap());
+    std::fs::write(&file, format!("01-01-01-01-01-01 {} 4\n", "01".repeat(16))).unwrap();
+    // The stack read it as it was: it is a plain file again by now
+    let mut own = FileLinkKeyStore::open(&file).saved_by(Some(saver.clone()));
+    std::fs::write(&file, format!("01-01-01-01-01-01 {} 4\n", "01".repeat(16))).unwrap();
+    SLOW_ENCRYPTION.store(200, Ordering::Relaxed);
+    std::thread::scope(|s| {
+        s.spawn(|| saver::alone(&file, || from_disk(&file)));
+        while SLOW_ENCRYPTION.load(Ordering::Relaxed) != 0 {
+            std::thread::yield_now();
+        }
+        // The stack's thread does not wait for the backup
+        assert!(time_of(|| own.put(&SECOND, &[2; 16], 4)) < Duration::from_millis(100));
+    });
+    saver::settle();
+    assert_eq!((read(&file), on_disk(&file)), (vec![(FIRST, 1), (SECOND, 2)], vec![(FIRST, 1), (SECOND, 2)]));
+}
+
+/// Windows' keys are taken for an adapter while the stack of another one
+/// stores a key
+#[test]
+fn a_key_stored_while_others_are_imported_waits_for_no_write() {
+    let _turn = turn();
+    let folder = Folder::new("key-while-importing");
+    let shared = folder.keys();
+    let other = [0xB2; 6];
+    link_keys::store_for_adapter(&shared, Some(&other), &SECOND, &[2; 16], 4);
+    let saver = Arc::new(Saver::start().unwrap());
+    let mut own = FileLinkKeyStore::open_for_adapter(&shared, &ADAPTER).saved_by(Some(saver.clone()));
+    SLOW_WRITES.store(SLOW, Ordering::Relaxed);
+    let mut longest = Duration::ZERO;
+    std::thread::scope(|s| {
+        let imports = s.spawn(|| link_keys::store_for_adapter(&shared, Some(&other), &SECOND, &[3; 16], 4));
+        // Not until it is done: it waits for these as well
+        for key in 1..=15 {
+            longest = longest.max(time_of(|| own.put(&FIRST, &[key; 16], 4)));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        imports.join().unwrap();
+        own.put(&FIRST, &[0; 16], 4);
+        saver::settle();
+    });
+    SLOW_WRITES.store(0, Ordering::Relaxed);
+    assert!(longest < AT_ONCE, "{longest:?}");
+    let sorted = |file: &Path| {
+        let mut keys = on_disk(file);
+        keys.sort();
+        keys
+    };
+    assert_eq!(sorted(&shared), [(FIRST, 0), (SECOND, 3)]);
+    assert_eq!(sorted(&link_keys::adapter_file(&shared, &other)), [(SECOND, 3)]);
 }

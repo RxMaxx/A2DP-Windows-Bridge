@@ -65,6 +65,50 @@ fn only_ordinary_playing_counts() {
     assert_eq!(now(&snap(|s| s["settings"]["ask_device_report"] = json!(false))), Now::Off);
 }
 
+/// An adapter that is no USB device goes by its place: two of them are two
+/// combinations
+#[test]
+fn adapters_that_are_no_usb_devices_count_apart() {
+    use serde_json::json;
+    let plays = |instance: serde_json::Value| {
+        let s = snap(|s| {
+            (s["adapter"]["active"]["vid"], s["adapter"]["active"]["pid"]) = (json!(0), json!(0));
+            s["adapter"]["active_instance"] = instance;
+        });
+        match now(&s) {
+            Now::Plays { key, .. } => Some(key.adapter),
+            _ => None,
+        }
+    };
+    assert_eq!(plays(json!(r"HCI\serial0-0")).as_deref(), Some(r"HCI\SERIAL0-0"));
+    assert_eq!(plays(json!(r"HCI\0000:00:14.7")).as_deref(), Some(r"HCI\0000:00:14.7"));
+    assert_eq!(plays(json!(null)), None);
+    // A USB adapter by its model, wherever it is plugged in
+    let usb = snap(|s| s["adapter"]["active_instance"] = json!(r"USB\VID_2357&PID_0604\1-4"));
+    assert_eq!(now(&usb), Now::Plays { key: key("LDAC"), name: "Test Buds".into() });
+}
+
+/// What versions before kept for all adapters that are no USB devices: the
+/// playing goes, an answer stays
+#[test]
+fn a_record_of_adapters_that_cannot_be_told_apart_is_dropped() {
+    let dir = temp_dir("no-model");
+    let entry = |codec: &str, adapter: &str, answered| Entry {
+        key: Key { adapter: adapter.into(), ..key(codec) },
+        secs: PROVEN_SECS,
+        first_day: DAY - 1,
+        last_day: DAY,
+        answered,
+    };
+    let kept = [entry("LDAC", "2357:0604", None), entry("AAC", NO_MODEL, Some(DAY))];
+    let entries = [&kept[..], &[entry("LDAC", NO_MODEL, None)]].concat();
+    let file = paths::play_record_file(&dir);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, serde_json::to_string(&Saved { entries }).unwrap()).unwrap();
+    assert_eq!(PlayRecord::load(&dir).saved.entries, kept);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A fresh folder of its own under the system's temp folder
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bluecaster-play-record-{name}-{}", std::process::id()));

@@ -4,6 +4,8 @@
 //!   goes to an output device (a virtual cable), mono 16-bit at the voice
 //!   rate: WASAPI shared mode with Windows converting, Core Audio, or
 //!   PipeWire.
+//!   Or, on Windows, straight into the microphone of BlueCaster's own cable
+//!   ([`Renderer::open_cable`]).
 //! - [`WavSink`]: the microphone into a WAV file instead (developer CLI,
 //!   emulator tests).
 //! - [`StereoRenderer`]: the same render for stereo music (the A2DP sink

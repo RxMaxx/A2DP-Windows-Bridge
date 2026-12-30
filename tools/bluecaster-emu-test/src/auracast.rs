@@ -1,16 +1,18 @@
 //! Auracast: BlueCaster broadcasts its test tone, and emulated receivers
 //! (`bluecaster-emu-broadcast-sink`) listen, one to each broadcast.
 //!
-//! The decoder does not read broadcasts, so nothing here listens to the
-//! sound. The receivers tell a digest of one SDU of every stream instead: the
-//! same side of the tone must be the same data everywhere, the two sides must
+//! Every receiver's capture is decoded: each stream must have its part of the
+//! tone. The receivers also tell a digest of one SDU of every stream: the same
+//! side of the tone must be the same data everywhere, the two sides must
 //! differ. A case with `assisted` has more receivers. BlueCaster's assistants,
 //! on a second adapter, tell each of them which stream to play.
 //!
 //! - this file: what a case is, and how it runs
 //! - `judge.rs`: what must be true afterwards
+//! - `sound.rs`: the tone in what the receivers got
 
 pub mod judge;
+pub mod sound;
 
 use std::time::Duration;
 
@@ -181,6 +183,7 @@ fn once(stage: &Stage, case: &AuracastCase) -> Result<Outcome, String> {
         noted: watch.noted(),
     };
     let mut outcome = judge::judge(case, seconds, &left);
+    sound::judge(stage, case, &mut outcome);
     if !exit.ok() {
         outcome.failures.insert(0, format!("BlueCaster exited with {exit} (see bluecaster.log)"));
     }

@@ -83,6 +83,22 @@ impl BadChannels {
         self.rests.is_some_and(|until| Instant::now() < until)
     }
 
+    /// The media rests until then at the latest, or until [`Self::rest_over`].
+    /// The controller holds `held` packets now.
+    pub fn rest(&mut self, held: u32, until: Instant) {
+        self.held_before = Some(held);
+        self.rests = Some(until);
+    }
+
+    pub fn rest_over(&mut self) {
+        self.rests = None;
+    }
+
+    /// The link is about to get a map, and the media rests for it
+    pub fn needs_rest(&self) -> bool {
+        self.asked.is_some() || self.rests()
+    }
+
     /// How much longer than usual a packet may wait in the queue: the
     /// controller, which held `before` packets, now holds `held`. It still
     /// reaches the headphones no later than others do.
@@ -217,7 +233,7 @@ impl HostApp {
         if self.bad.asked.is_some_and(|asked| asked.since.elapsed() > Duration::from_secs(1)) {
             self.map_found_no_moment(stack);
         }
-        if !stack.can_send_command_now() || !self.policy_known() {
+        if self.lost.counting() || !stack.can_send_command_now() || !self.policy_known() {
             return false;
         }
         let allowed = self.channels_allowed();
@@ -343,8 +359,8 @@ impl HostApp {
         let now = Instant::now();
         let held = self.media_held(stack);
         tracing::debug!("AFH: the media rests, {} packets queued and {held} in the controller", self.media.slots());
-        self.bad.held_before = Some(held);
-        self.bad.rests = Some(now + REST_MOST);
+        self.lost.put_off();
+        self.bad.rest(held, now + REST_MOST);
         self.bad.asked = Some(Asked { map, since: now, step: Step::Drains });
         self.map_waits_for_the_controller(stack);
     }
@@ -415,6 +431,8 @@ impl HostApp {
     fn map_found_no_moment(&mut self, stack: &Stack) {
         let held = self.media_held(stack);
         self.media_goes_on(stack);
+        // A report may be lost
+        self.lost.suspect(Instant::now());
         self.bad.failed += 1;
         let wait = wait_after(self.bad.failed);
         self.bad.after = Some(Instant::now() + wait);
@@ -428,7 +446,7 @@ impl HostApp {
     fn media_goes_on(&mut self, stack: &Stack) {
         self.bad.asked = None;
         self.bad.after = Some(Instant::now() + AGAIN);
-        self.bad.rests = None;
+        self.bad.rest_over();
         self.kick_media(stack);
     }
 }

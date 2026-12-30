@@ -32,6 +32,9 @@ pub struct Config {
     /// Commands (opcodes) this controller does not have: not listed, and
     /// answered as unknown
     pub without_commands: Vec<u16>,
+    /// How long it takes to answer a new host's first command. What the host
+    /// sends meanwhile waits, and is then carried out in order.
+    pub first_answer_after: Time,
 }
 
 /// The LE side of a dual-mode controller
@@ -104,6 +107,7 @@ impl Config {
             seed: 0,
             le: None,
             without_commands: Vec::new(),
+            first_answer_after: Time::ZERO,
         }
     }
 

@@ -142,8 +142,8 @@ impl HostInfo for BtHost {
 }
 
 impl Voice for BtHost {
-    fn voice_start(&self, tx: Box<dyn VoiceTx>, rx: Box<dyn VoiceRx>) -> Result<(), HostError> {
-        BtHost::voice_start(self, tx, rx)
+    fn voice_start(&self, tx: Box<dyn VoiceTx>, rx: Box<dyn VoiceRx>, as_call: bool) -> Result<(), HostError> {
+        BtHost::voice_start(self, tx, rx, as_call)
     }
 
     fn voice_codec(&self, max: Option<u8>) {

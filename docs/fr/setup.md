@@ -270,7 +270,7 @@ Les fichiers issus de linux-firmware ou indiqués dans le journal vont dans le d
 
 ### Choisir parmi plusieurs adaptateurs {#choosing-between-several-adapters}
 
-BlueCaster utilise le premier adaptateur avec WinUSB qu'il trouve. Pour en utiliser un autre, cliquez sur **Utiliser cet adaptateur** sur sa carte, sur l'écran **Adaptateur**.
+Si vous avez choisi un adaptateur parmi plusieurs dans l'**Assistant de configuration**, BlueCaster l'utilise. Sinon, il utilise le premier adaptateur avec WinUSB qu'il trouve. Pour en utiliser un autre, cliquez sur **Utiliser cet adaptateur** sur sa carte, sur l'écran **Adaptateur**.
 
 ### Détails Broadcom {#broadcom-details}
 
@@ -452,13 +452,15 @@ Pour capturer le son, BlueCaster a besoin de [PipeWire](https://pipewire.org) av
 
 ### Utiliser le micro du casque {#linux-microphone}
 
-Pour utiliser le micro du casque, BlueCaster a besoin d'un [accès direct à l'adaptateur](#linux-direct). Ajoutez `--headset-mic` :
+Pour utiliser le micro du casque, BlueCaster a besoin d'un [accès direct à l'adaptateur](#linux-direct).
+
+Tant que votre casque est connecté, votre système dispose d'un périphérique d'entrée nommé **BlueCaster Microphone**. Choisissez ce périphérique comme micro dans votre application ou dans les paramètres de son du système. Le micro du casque s'active dès qu'une application enregistre, puis se désactive à la fin de l'enregistrement. Vous n'avez pas besoin de câble virtuel.
+
+Dans la fenêtre de BlueCaster, ce réglage est déjà choisi pour tout nouveau casque. En ligne de commande, ajoutez `--headset-mic auto` :
 
 ```bash
-target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic
+target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic auto
 ```
-
-Tant que le micro est activé, votre système dispose d'un périphérique d'entrée nommé **BlueCaster Microphone**. Choisissez ce périphérique comme micro dans votre application ou dans les paramètres de son du système. Vous n'avez pas besoin de câble virtuel.
 
 | Option | Destination du son du micro |
 |:-------|:------|
@@ -466,7 +468,7 @@ Tant que le micro est activé, votre système dispose d'un périphérique d'entr
 | `--mic-output <name>` | Le périphérique de sortie portant ce nom |
 | `--mic-output <file>.wav` | Un fichier WAV |
 
-- `--headset-mic auto` ne fonctionne pas encore sous Linux. Cette option n'active le micro que lorsqu'une application enregistre.
+- Pour garder le micro activé tant que le casque est connecté, utilisez `--headset-mic` sans `auto`.
 - L'utilisation du micro avec BlueCaster sous Linux n'a pas encore été testée avec un vrai casque.
 
 ### Déverrouiller le trousseau de clés {#linux-keyring}
@@ -534,5 +536,5 @@ Désactiver le Bluetooth déconnecte tous les appareils Bluetooth de votre Mac, 
 
 - **Barre des menus :** BlueCaster a une icône dans la barre des menus au lieu de l'icône de zone de notification. Le menu affiche l'état de la connexion et le niveau de batterie. Il permet aussi de connecter ou déconnecter un appareil, de changer de mode de contrôle du bruit, d'ouvrir BlueCaster et de le quitter.
 - **Fermeture de la fenêtre :** Le son continue et BlueCaster reste dans le Dock. Pour arrêter BlueCaster, choisissez **Quitter BlueCaster** ou appuyez sur Cmd+Q.
-- **Mises à jour :** Sous macOS, BlueCaster ne recherche pas les mises à jour. Pour le mettre à jour, remplacez l'application par la nouvelle version.
-- **Pas encore disponible :** L'envoi du son d'une seule application, ainsi que les boutons lecture/pause et de changement de piste du casque.
+- **Mises à jour :** BlueCaster vous signale les nouvelles versions, mais ne peut pas les installer. Téléchargez la nouvelle version sur la page des versions ou, s'il n'y en a pas pour macOS, [compilez-la](building#macos). Ensuite, remplacez l'ancienne application.
+- **Boutons du casque :** Pour contrôler la lecture avec les boutons de lecture/pause et de changement de piste du casque, activez **Développeur > Fonctionnalités > Contrôler la lecture avec les boutons de l'appareil audio** en mode développeur. Cette fonctionnalité n'a pas encore été testée sur un Mac.

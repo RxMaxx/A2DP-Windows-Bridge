@@ -50,6 +50,8 @@ pub mod driver_facts;
 pub mod driver_files;
 pub mod driver_package;
 pub mod firmware_pick;
+#[cfg(test)]
+mod fuzz;
 pub mod intel;
 pub mod mediatek;
 pub mod mtk_command;

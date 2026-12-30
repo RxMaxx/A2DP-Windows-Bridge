@@ -124,6 +124,8 @@ pub struct World {
     link: bool,
     channels: Vec<Channel>,
     rx: Vec<u8>,
+    /// The same from the LE link
+    le_rx: Vec<u8>,
     assembler: Assembler,
     /// Media packets received
     pub media: usize,
@@ -149,6 +151,8 @@ pub struct World {
     /// The transport has a packet; packets it was given meanwhile
     busy: bool,
     pub overruns: u32,
+    /// Packets it did not say are out ([`Behaviour::sent_is_lost`])
+    pub lost: u32,
     /// The slow way of the events
     late: Option<Sender<Vec<u8>>>,
     /// Packets not reported completed
@@ -267,7 +271,9 @@ impl HciBackend for Fake {
                 w.on_packet(packet_type, &packet);
             }
             w.busy = false;
-            if !w.how.sent_is_lost {
+            if w.how.sent_is_lost {
+                w.lost += 1;
+            } else {
                 w.pc().packet_sent();
             }
             if !first {
@@ -542,7 +548,15 @@ impl World {
     fn on_acl(&mut self, packet: &[u8]) {
         let (header, data) = AclHeader::parse(packet).unwrap();
         if header.handle == earbud::HANDLE {
-            let (cid, payload) = parse_frame(data).unwrap();
+            // A long frame comes in pieces
+            let starts = header.boundary != Boundary::Continuing;
+            assert_eq!(starts, self.le_rx.is_empty(), "a frame that was not finished, or a piece of none");
+            self.le_rx.extend_from_slice(data);
+            if self.le_rx.len() < 4 + usize::from(u16::from_le_bytes([self.le_rx[0], self.le_rx[1]])) {
+                return;
+            }
+            let f = std::mem::take(&mut self.le_rx);
+            let (cid, payload) = parse_frame(&f).unwrap();
             return self.on_earbud_frame(cid, payload);
         }
         if !self.link || header.handle != HANDLE {
@@ -685,6 +699,10 @@ impl World {
     /// Takes every volume, and says how loud it is when asked to
     fn on_avrcp(&mut self, payload: &[u8]) {
         let m = avctp::Assembler::default().push(payload).unwrap().unwrap();
+        // Another profile's message is answered without a frame
+        if m.invalid_profile {
+            return;
+        }
         let Body::Vendor { pdu, params } = Frame::parse(&m.payload).unwrap().body else { return };
         match pdu {
             _ if m.response => {}

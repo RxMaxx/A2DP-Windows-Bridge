@@ -26,8 +26,8 @@ any text (\"huawei-*\"). SUITE/CASE selects from one suite only (\"b2b/*\").
   --stack-example FILE the example host_smoke of bt-stack-host (default: examples in those folders)
   --hci-open FILE      bluecaster-hci-open, BlueCaster's helper on Linux (default: like the others)
   --decoder FILE       bluecaster_decode (default: build/a2dp_decode, as CMake builds it)
-  --window FILE        bluecaster, for the suite window: opens it on this desktop. Not on Windows. The case
-                       window-picture needs one built with the feature ui-shot
+  --window FILE        bluecaster, for the suite window: opens it on this desktop. The case window-picture
+                       needs one built with the feature ui-shot
   --system             also run the cases that take over this system's own Bluetooth. They need Linux and
                        root, best in a virtual machine (hci_socket_test.sh and share_linux_test.sh in
                        tools/emu)

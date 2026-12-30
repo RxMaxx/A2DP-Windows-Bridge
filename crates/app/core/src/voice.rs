@@ -32,7 +32,7 @@
 //! ([`crate::le_stream`]) uses them for its microphone too.
 
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -488,11 +488,22 @@ fn waits_for_voice_stack(e: &HostError, voice_stack_coming: bool) -> bool {
 pub fn mic_conflict(target: &MicTarget, source: &SourceRequest) -> Option<&'static str> {
     match target {
         MicTarget::Device { id, .. } => {
+            if let SourceRequest::Cable { number } = source
+                && same_cable(*number, audio_capture::own_cable_of_output(id))
+            {
+                return Some("error.headset_mic_loop");
+            }
             let default = session_host::devices::default_render_device().unwrap_or_default();
             crate::profiles::mic_output_conflicts(source, id, &default)
         }
         MicTarget::Wav(_) | MicTarget::Test => None,
     }
+}
+
+/// The cable `source` that is read (None: the first there is) can be the one
+/// whose speaker is the `output`. The source has no device ID to compare.
+fn same_cable(source: Option<u32>, output: Option<u32>) -> bool {
+    output.is_some_and(|output| source.is_none_or(|source| source == output))
 }
 
 /// The capture of the uplink: the stream's source at the voice rate (Windows
@@ -659,6 +670,30 @@ pub fn apply_mic_processing(dsp: &MicDsp, p: &ipc::MicProcessing) {
     dsp.set(mic_settings(p));
 }
 
+/// The developer feature "own cable" is on
+static OWN_CABLE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the microphone may go straight into BlueCaster's own cable. Counts
+/// from the next output that is opened.
+pub(crate) fn set_own_cable(on: bool) {
+    OWN_CABLE.store(on, Ordering::Relaxed);
+}
+
+/// The microphone of BlueCaster's own cable, if `device_id` is the speaker of
+/// one. None: it has to be rendered there like to every other device.
+fn open_own_cable(device_id: &str, rate: u32) -> Option<VoiceOutput> {
+    if !OWN_CABLE.load(Ordering::Relaxed) {
+        return None;
+    }
+    match voice_link::Renderer::open_cable(device_id, rate, RENDER_PREFILL_MS)? {
+        Ok(renderer) => Some(renderer.into()),
+        Err(e) => {
+            tracing::info!("voice: the microphone is played to BlueCaster's cable, not written into it: {e}");
+            None
+        }
+    }
+}
+
 /// The open microphone output: mono 16-bit PCM at the voice rate pushed
 /// through its [`PcmProducer`]
 pub enum MicOutput {
@@ -674,6 +709,9 @@ impl MicOutput {
     pub fn open(target: &MicTarget, rate: u32) -> Result<MicOutput, String> {
         match target {
             MicTarget::Device { id, .. } => {
+                if let Some(output) = open_own_cable(id, rate) {
+                    return Ok(MicOutput::Device(output));
+                }
                 let target = RenderTarget::Endpoint { device_id: id.clone(), prefill_ms: RENDER_PREFILL_MS };
                 session_host::render::open_voice(&target, rate).map(MicOutput::Device)
             }
@@ -890,6 +928,9 @@ impl VoiceLink {
                     c.start(Box::new(sink)).map(|r| (r, f))
                 }) {
                     Ok((r, f)) => {
+                        // Only BlueCaster's own cable follows
+                        let clock = r.clock();
+                        consumer.set_source_clock(Box::new(move |ppm| clock.follow(ppm)));
                         tracing::debug!(
                             "voice: uplink capture {} Hz, {} channel(s), {:?}",
                             f.sample_rate,
@@ -1102,6 +1143,10 @@ pub(crate) struct HeadsetMode {
     foreign_logged: bool,
     /// The microphone test wants the voice link ([`crate::mic_test`])
     test: bool,
+    /// Present a virtual active call on the link so the headset enters call
+    /// mode and plays the SCO downlink (the codec tester's voice test); normal
+    /// headset-mic use leaves it false
+    as_call: bool,
     /// Wakes the session when Auto's watcher sees a change
     waker: Option<Waker>,
 }
@@ -1120,6 +1165,7 @@ impl HeadsetMode {
             link: None,
             foreign_logged: false,
             test: false,
+            as_call: false,
             waker: None,
         }
     }
@@ -1127,6 +1173,13 @@ impl HeadsetMode {
     /// Auto's watcher wakes the session through `waker`
     pub(crate) fn with_waker(mut self, waker: Waker) -> HeadsetMode {
         self.waker = Some(waker);
+        self
+    }
+
+    /// Present a virtual active call on the voice link (the codec tester's
+    /// voice test), so the headset plays the forced call codec on its speaker
+    pub(crate) fn with_call(mut self, as_call: bool) -> HeadsetMode {
+        self.as_call = as_call;
         self
     }
 
@@ -1548,7 +1601,7 @@ impl HeadsetMode {
             host.stats().clone(),
             inner.pc_link.remote_mic(),
         );
-        match host.voice_start(tx, rx) {
+        match host.voice_start(tx, rx, self.as_call) {
             Ok(()) => {
                 self.link = Some(link);
                 Ok(())
@@ -1742,6 +1795,15 @@ mod tests {
         let virt = SourceRequest::VirtualDevice { id: "{cable}".into(), name: "CABLE".into(), auto_switch: true };
         assert_eq!(mic_conflict(&cable, &virt), Some("error.headset_mic_loop"));
         assert_eq!(mic_conflict(&cable, &SourceRequest::TestTone), None);
+    }
+
+    #[test]
+    fn the_cable_that_is_read_is_no_place_for_the_microphone() {
+        assert!(same_cable(Some(2), Some(2)));
+        assert!(!same_cable(Some(2), Some(1)));
+        assert!(same_cable(None, Some(1)));
+        assert!(!same_cable(None, None));
+        assert!(!same_cable(Some(1), None));
     }
 
     #[test]

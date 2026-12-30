@@ -34,6 +34,7 @@ pub mod low_energy;
 pub mod media;
 pub mod phone;
 pub mod records;
+pub mod speech;
 pub mod tozo;
 pub mod voice;
 mod voice_frames;

@@ -73,6 +73,10 @@ impl os_api::Adapters for LinuxOs {
         linux_usb::may_open(Path::new(linux_usb::DEVICES), Path::new(linux_usb::NODES), instance_id)
     }
 
+    fn usb_serials(&self) -> Vec<(String, String)> {
+        linux_usb::serials(Path::new(linux_usb::DEVICES))
+    }
+
     fn watch_adapters(&self, callback: AdapterCallback) -> Result<Option<Box<dyn AdapterWatch>>, OsError> {
         linux_usb_events::watch(callback).map(|w| Some(Box::new(w) as Box<dyn AdapterWatch>)).map_err(|e| {
             let code = e.raw_os_error().unwrap_or_default().unsigned_abs();

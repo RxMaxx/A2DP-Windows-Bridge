@@ -1,8 +1,6 @@
 //! BlueCaster's window as a program, on a system with a screen: beside a core
 //! that streams to the emulated headphones, without a core, and as a picture.
 //! On macOS also its menus, its Dock icon and its item in the menu bar.
-//!
-//! Not on Windows: there, the window would open on the user's own desktop.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -32,6 +30,9 @@ const CONNECTS: Duration = Duration::from_secs(40);
 /// How long the core streams, in seconds
 const STREAMS: &str = "60";
 const ENDS: Duration = Duration::from_secs(20);
+/// The window's name on Windows. The same in every run, because Windows may
+/// remember it
+const WINDOW_NAME: &str = "io.github.seiyafunaokajp.bluecaster.test";
 /// Exit codes of `--quit`
 const CORE_ENDED: Exit = Exit::Code(Some(0));
 const NO_CORE: Exit = Exit::Code(Some(2));
@@ -68,19 +69,22 @@ fn failed(what: &str) -> Outcome {
 
 impl<'a> Desktop<'a> {
     fn new(stage: &'a Stage<'a>, window: &'a Path) -> Result<Desktop<'a>, String> {
-        // The core's socket is in this folder, and its path must be short
         let name = format!("bc-ui-{}", std::process::id());
-        let folder = Path::new("/tmp").join(&name);
+        // The core's socket is in this folder, and its path must be short.
+        // Windows has named pipes instead
+        let folder = if cfg!(windows) { std::env::temp_dir() } else { PathBuf::from("/tmp") }.join(&name);
         let config = folder.join("config");
         std::fs::create_dir_all(config.join("logs")).map_err(|e| format!("{}: {e}", folder.display()))?;
         Ok(Desktop { stage, window, folder, config, instance: name })
     }
 
     fn command(&self, program: impl Into<PathBuf>, args: &[&str]) -> Command {
-        Command::new(program)
+        let command = Command::new(program)
             .args(words(args))
             .env("BLUECASTER_CONFIG_DIR", &self.config)
-            .env("BLUECASTER_INSTANCE", &self.instance)
+            .env("BLUECASTER_INSTANCE", &self.instance);
+        // On Windows, the user's own window would answer to its usual name
+        if cfg!(windows) { command.env("BLUECASTER_UI_IDENTIFIER", WINDOW_NAME) } else { command }
     }
 
     fn start(&self, program: &Path, args: &[&str], name: &str) -> Result<Running, String> {

@@ -247,13 +247,9 @@ fn logging_line(config: &std::path::Path) -> String {
 
 /// The protocol's source back to the core's (for diag_text)
 fn core_source(s: Option<&ipc::SourceInfo>) -> bluecaster_core::SourceInfo {
-    let kind = match s.map(|s| s.kind.as_str()) {
-        Some("virtual") => "virtual",
-        Some("output") => "output",
-        Some("app") => "app",
-        Some("tone") => "tone",
-        _ => "loopback",
-    };
+    // Each of bluecaster_core::SourceRequest::info
+    const KINDS: [&str; 9] = ["loopback", "virtual", "output", "input", "app", "tone", "bluetooth", "pc_link", "cable"];
+    let kind = s.and_then(|s| KINDS.into_iter().find(|k| *k == s.kind)).unwrap_or("loopback");
     bluecaster_core::SourceInfo {
         kind,
         name: s.map(|s| s.name.clone()).unwrap_or_default(),
@@ -383,6 +379,23 @@ mod tests {
         let s = ipc::SourceInfo { kind: "app".into(), name: "x.exe".into(), waiting: true };
         let c = core_source(Some(&s));
         assert_eq!((c.kind, c.name.as_str(), c.waiting), ("app", "x.exe", true));
+        use bluecaster_core::SourceRequest as S;
+        let (id, name) = (String::new(), "Line In".to_owned());
+        for source in [
+            S::SystemLoopback,
+            S::VirtualDevice { id: id.clone(), name: name.clone(), auto_switch: false },
+            S::OutputDevice { id: id.clone(), name: name.clone(), auto_switch: false },
+            S::InputDevice { id, name },
+            S::Application { exe: "x.exe".into() },
+            S::TestTone,
+            S::Received,
+            S::PcLink,
+            S::Cable { number: None },
+        ] {
+            let info = source.info();
+            let sent = ipc::SourceInfo { kind: info.kind.into(), name: info.name.clone(), waiting: false };
+            assert_eq!(core_source(Some(&sent)), info);
+        }
         assert_eq!(core_source(None).kind, "loopback");
     }
 }

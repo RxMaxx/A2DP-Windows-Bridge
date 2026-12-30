@@ -55,6 +55,8 @@ Kapalı bir özellik gizlenir ve kullanılmaz.
 
 Sekmede ayrıca **Crossfeed** (bkz. [Crossfeed](#crossfeed)) ve **Bildirim alanı simgesinde pil düzeyini göster** (bkz. [Bildirim alanı ve pencere](usage#tray)) bulunur.
 
+Mac'te bu sekmede **Çalmayı ses cihazının düğmeleriyle denetle** seçeneği de bulunur. Bu seçeneği açtığınızda macOS, Erişilebilirlik izni ister. Seçiminizi **Sistem Ayarları > Gizlilik ve Güvenlik > Erişilebilirlik** bölümünde değiştirebilirsiniz. Düğmeler klavyedeki medya tuşları gibi çalışır. Bu nedenle hiçbir uygulama ses çalmıyorsa macOS, Müzik uygulamasını açabilir. Durdurma düğmesi bir işe yaramaz. Bu özellik henüz bir Mac'te test edilmedi.
+
 ### Codec ayarları {#developer-codec-settings}
 
 **Akış** sekmesinde, **Codec ayarları** altında:
@@ -435,8 +437,8 @@ Araç, AVDTP sinyalleşmesini izler (SET_CONFIGURATION / RECONFIGURE ve kulaklı
 | Codec | Denetlenenler | Çıktı |
 |:------|:--------------|:------|
 | SBC, SBC XQ, FastStream, AAC, aptX, aptX HD, aptX LL, Opus, Opus 05, SSC | Başvuru kod çözücüleriyle tam kod çözme; yapılandırmaya göre çerçeve parametreleri; medya yükü başlığındaki çerçeve sayısı | Dinlemek için `<prefix>.<n>.<codec>.wav` |
-| LDAC | Yalnızca çerçeve başlıkları (eşitleme sözcüğü, örnekleme hızı, kanal modu, çerçeve uzunluğu), çerçeve sayısı, bit hızı. Açık kaynaklı bir LDAC kod çözücüsü yoktur | Yalnızca rapor |
-| LHDC V5 | Yalnızca çerçeve başlıkları (medya yükü başlığındaki çerçeve sayısı, sıra numaraları), bit hızı. Açık kaynaklı bir kod çözücü yoktur | Yalnızca rapor |
+| LDAC | Yalnızca çerçeve başlıkları (eşitleme sözcüğü, örnekleme hızı, kanal modu, çerçeve uzunluğu), çerçeve sayısı, bit hızı. `bluecaster_decode` LDAC kod çözücüsü içermez | Yalnızca rapor |
+| LHDC V5 | Yalnızca çerçeve başlıkları (medya yükü başlığındaki çerçeve sayısı, sıra numaraları), bit hızı. `bluecaster_decode` LHDC V5 kod çözücüsü içermez | Yalnızca rapor |
 | aptX Adaptive | Yalnızca kendi RTP başlığı (örnek sayısına dayalı zaman damgası, gecikme modu) ve codec paket başlığı. Açık kaynaklı bir kod çözücü yoktur | Yalnızca rapor |
 
 - `bluecaster_decode --le-audio`, bir LE Audio yakalaması (CIS üzerinden LC3) için aynısını yapar.
@@ -452,9 +454,9 @@ Rapor, BlueCaster'ın ne gönderdiğini ve gönderilen verinin anlaşılan codec
 
 **Tanılama > Radyo**, bağdaştırıcının bağlantı için bildirdiği kanal haritasını çizer (Read AFH Channel Map). Böylece Wi-Fi'si olmayan bir bilgisayarda bile bağlantının nerede parazitle karşılaştığını görebilirsiniz.
 
-- Kırmızı kanallar, bağdaştırıcının kendi AFH'sinin dışarıda bıraktığı kanallardır.
+- Kırmızı kanallar, bağdaştırıcının kendi AFH'sinin dışarıda bıraktığı kanallardır. RTL8761BU bağdaştırıcısında LHDC V5 sabit 900 veya 1000 kbps ile kullanılırken BlueCaster, paketlerin sürekli başarısız olduğu kanalları da dışarıda bırakır.
 - Bir Wi-Fi kanalının genişliğinin büyük kısmı kırmızıysa sekme o kanalın adını verir.
-- BlueCaster'ın bağdaştırıcıdan kaçınmasını istediği kanalların (Otomatik veya El ile, bkz. [Wi-Fi kanallarından kaçınma](usage#avoid-wifi)) çevresi çizilir.
+- Çevresi çizili gri kanallar, BlueCaster'ın bağdaştırıcıya kaçınmasını söylediği kanallardır (Otomatik veya El ile, bkz. [Wi-Fi kanallarından kaçınma](usage#avoid-wifi)). İlgili Wi-Fi kanallarının numaraları da vurgulanır. Bir Wi-Fi kanalı yaklaşık 22 MHz genişliğindedir, ancak numaralar arasında yalnızca 5 MHz vardır. Bu nedenle 4-9 arasındaki kanallardan kaçınırsanız yaklaşık 2-11 arası gri görünür.
 
 Geliştirici modunda **Tara**, Windows'tan yeni bir Wi-Fi taraması ister ve her 2,4 GHz ağı bandın üzerine çizer; sinyal ne kadar güçlüyse ağ o kadar yukarıda görünür.
 
@@ -546,7 +548,7 @@ Notlar:
 
 ## A2DP alıcısı {#a2dp-sink}
 
-Bir telefon veya başka bir bilgisayar BlueCaster'a ses gönderir, ses de bir Windows çıkışında çalar.
+Bir telefon veya başka bir bilgisayar BlueCaster'a ses gönderir, ses de seçtiğiniz çıkış cihazında çalar.
 
 - **Araçlar > Araçları seçin** bölümünde **A2DP alıcısı** aracını açın. Ardından **Araçlar > A2DP alıcısı** içinde **Ses al** ayarını açın.
 - Diğer cihazlar 3 dakika boyunca bu bilgisayarı ses alıcısı olarak bulabilir. Telefondan eşleştirip bağlanın. Önceden eşleştirilmiş bir cihaz, araç açık olduğu sürece daha sonra da bağlanabilir.
@@ -608,9 +610,9 @@ Komut satırında: `--a2dp-sink` komutuna `--sink-adapter <örnek kimliği>` ekl
 
 ## LE Audio alıcısı {#le-audio-sink}
 
-Bir telefon veya başka bir bilgisayar BlueCaster'a LE Audio ile ses gönderir, ses de bir Windows çıkışında çalar.
+Bir telefon veya başka bir bilgisayar BlueCaster'a LE Audio ile ses gönderir, ses de seçtiğiniz çıkış cihazında çalar.
 
-- Bağdaştırıcının LE Audio'yu desteklemesi (bkz. [LE Audio](usage#le-audio)) ve **LE Audio** ayarının açık olması gerekir.
+- Bağdaştırıcının LE Audio'yu desteklemesi gerekir (bkz. [LE Audio](usage#le-audio)). **Araçlar > Çevre birimleri** bölümünde Windows ile paylaşım ayarlıyken bu araç çalışmaz.
 - **Araçlar > Araçları seçin** bölümünde **LE Audio alıcısı** aracını açın. Ardından **Araçlar > LE Audio alıcısı** içinde **Ses al** ayarını açın.
 - Telefonu **BlueCaster** ile eşleştirin. Araç açık olduğu sürece bilgisayar bulunabilir.
 - Codec LC3'tür ve en fazla 48 kHz stereo destekler. Telefon, bilgisayarın mikrofonunu kullanamaz.
@@ -837,7 +839,7 @@ Bu anahtarlara sahip olan herkes cihazın kimliğine bürünebilir. Anahtarları
 | `--fallback` | Kulaklık `-c` ile belirtilen codec'i sunmuyorsa hatayla durmak yerine, uygulamanın yaptığı gibi kulaklığın sunduğu en iyi codec'e geçer |
 | `-m <mode>` | Yakalama modu: `loopback` (varsayılan), `virtual`, `app`, `bluetooth` (`--a2dp-sink` ile), `pc_link` (bkz. [Bilgisayarlar arası ses bağlantısı](#pc-audio-link)) |
 | `--audio-device <id>` | `-m virtual` için kayıttan yürütme cihazı |
-| `--app <exe>` | `-m app` için uygulamanın program dosyası; örneğin Windows'ta `spotify.exe`, Linux'ta `firefox`. macOS'ta henüz kullanılamaz |
+| `--app <exe>` | `-m app` için uygulamanın program dosyası; örneğin Windows'ta `spotify.exe`, Linux'ta `firefox`, macOS'ta `Music` |
 | `--headset-mic` | Kulaklık seti mikrofonu (bkz. [Giriş kaynağı](usage#input-source)): Kulaklığın mikrofonunu `--mic-output` çıkışına çalar; klasik bir cihaz bu sırada arama kalitesinde çalar. `--le-audio` ile birlikte, mikrofonu da taşıyan LE Audio yapılandırmasını kullanır |
 | `--mic-output <name>` | Mikrofon sesinin gönderildiği çıkış cihazı, adının bir bölümüyle (örneğin `"CABLE Input"`; varsayılan: Windows'un varsayılan çıkışı) veya yazılacak bir `.wav` dosyası. Linux'ta varsayılan, [BlueCaster Microphone](setup#linux-microphone) adlı giriş cihazıdır |
 | `--voice-codec <cvsd\|msbc\|lc3_swb>` | `--headset-mic` ile, klasik bir cihazda: kullanılacak en iyi arama codec'i (kulaklık desteklemiyorsa bir alttaki; varsayılan: iki tarafın da desteklediği en iyisi) |

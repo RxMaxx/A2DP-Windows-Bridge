@@ -9,6 +9,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::description::VoiceCodec;
+use crate::speech::Speech;
 use crate::voice_frames;
 
 /// Bytes in a packet to the controller; also a frame with its header
@@ -22,17 +23,24 @@ const SEQUENCE: [u8; 4] = [0x08, 0x38, 0xC8, 0xF8];
 /// and voice carries both as one channel
 const TEST_TONE_HZ: [f64; 2] = [1000.0, 1500.0];
 
-/// The hands-free unit's own sound: a tone of 1500 Hz
+/// The hands-free unit's own sound: a tone of 1500 Hz, or speech
 #[derive(Debug)]
 pub struct Microphone {
     codec: VoiceCodec,
     /// Samples or frames so far
     position: usize,
+    speech: Option<Speech>,
 }
 
 impl Microphone {
     pub fn new(codec: VoiceCodec) -> Microphone {
-        Microphone { codec, position: 0 }
+        Microphone { codec, position: 0, speech: None }
+    }
+
+    /// Somebody speaks in a noisy room. Over CVSD alone: the frames of the
+    /// other codecs are ready-made
+    pub fn speaking(codec: VoiceCodec) -> Microphone {
+        Microphone { speech: (codec == VoiceCodec::Cvsd).then(Speech::default), ..Microphone::new(codec) }
     }
 
     /// The time between two packets
@@ -45,6 +53,9 @@ impl Microphone {
 
     pub fn packet(&mut self) -> Vec<u8> {
         const AMPLITUDE: f64 = 8000.0;
+        if let Some(speech) = &mut self.speech {
+            return speech.take(PACKET / 2).flat_map(i16::to_le_bytes).collect();
+        }
         let frames = match self.codec {
             VoiceCodec::Cvsd => {
                 let start = self.position;

@@ -344,8 +344,9 @@ impl Pipeline {
         );
         let thread = {
             let control = control.clone();
+            let start = path_thread::StartTimes::asked();
             path_thread::builder("encode")
-                .spawn(move || encode_thread(config, consumer, sink, &control, from))
+                .spawn(move || encode_thread(config, consumer, sink, &control, from, start))
                 .expect("spawning the encode thread")
         };
         let input = CaptureInput {
@@ -530,7 +531,9 @@ fn encode_thread(
     mut sink: MediaSink,
     control: &Control,
     from: Option<packetizer::Continuation>,
+    mut start: path_thread::StartTimes,
 ) -> MediaSink {
+    start.running();
     let PipelineConfig {
         mut encoder,
         input,
@@ -548,6 +551,7 @@ fn encode_thread(
         ..
     } = config;
     let _priority = thread_priority();
+    start.raised();
     let kind = encoder.kind();
     let fmt = encoder.pcm_format();
     let out_ch = channels.clamp(1, 2) as usize;
@@ -636,6 +640,8 @@ fn encode_thread(
         encoded.len(),
         _priority.is_some()
     );
+    start.ready();
+    let mut start = Some(start);
 
     while !control.stop.load(Ordering::Acquire) {
         if control.reset.swap(false, Ordering::AcqRel) {
@@ -748,6 +754,9 @@ fn encode_thread(
             }
             std::thread::park_timeout(Duration::from_millis(10));
             continue;
+        }
+        if let Some(start) = start.take() {
+            tracing::debug!("encode thread: {}", start.first_audio());
         }
         if sink.is_streaming() {
             let now = Instant::now();
