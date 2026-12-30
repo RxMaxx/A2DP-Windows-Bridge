@@ -92,6 +92,8 @@ pub struct VoiceFeed {
     input: Vec<f32>,
     /// The block that a cut leaves, while it is faded into the one after it
     old: Vec<f32>,
+    /// The block before this one: a sound that breaks off goes on from it
+    last: Vec<f32>,
     resampler: Varispeed,
     /// The block at the device's rate and the next sample of it to play
     ready: Vec<f32>,
@@ -123,6 +125,7 @@ impl VoiceFeed {
             block: vec![0; block],
             input: Vec::with_capacity(block),
             old: Vec::with_capacity(block),
+            last: Vec::with_capacity(2 * block),
             resampler: Varispeed::new(rate, device_rate, block),
             ready: Vec::with_capacity(most),
             at: 0,
@@ -197,6 +200,7 @@ impl VoiceFeed {
     }
 
     fn next_block(&mut self) {
+        std::mem::swap(&mut self.input, &mut self.last);
         self.input.clear();
         let level = self.voice.queued();
         let len = self.block.len();
@@ -220,13 +224,16 @@ impl VoiceFeed {
                 fade(&mut self.old, true);
                 self.input.iter_mut().zip(&self.old).for_each(|(new, old)| *new += *old);
             }
-            if self.input.len() < len {
-                self.playing = false;
-                fade(&mut self.input, true);
-                self.counters.0.underruns.fetch_add(1, Ordering::Relaxed);
-            }
         }
         let got = self.input.len();
+        if self.playing && got < len {
+            self.playing = false;
+            self.last.extend_from_slice(&self.input);
+            go_on(&mut self.last, len - got);
+            self.input.extend_from_slice(&self.last[len + got..]);
+            fade(&mut self.input, true);
+            self.counters.0.underruns.fetch_add(1, Ordering::Relaxed);
+        }
         if self.silence_too && got < len {
             let silence = &mut self.block[got..];
             silence.fill(0);
@@ -274,6 +281,25 @@ fn fade(samples: &mut [f32], out: bool) {
     for (n, s) in samples.iter_mut().enumerate() {
         let up = (n as f32 + 0.5) / len;
         *s *= if out { 1.0 - up } else { up };
+    }
+}
+
+/// Adds `n` samples that go on from the last ones: those before the end,
+/// backwards and upside down, which leaves neither a step nor a corner there.
+/// Wherever a voice breaks off, there is then a sound to fade out.
+fn go_on(sound: &mut Vec<f32>, n: usize) {
+    let Some(end) = sound.len().checked_sub(1) else {
+        sound.resize(n, 0.0);
+        return;
+    };
+    let last = sound[end];
+    for k in 1..=n {
+        // Turned over at the last sample at first, soon at zero: louder than
+        // the voice was for a moment only
+        let share = (2 * k) as f32 / n as f32;
+        let around = if share < 1.0 { 1.0 + (std::f32::consts::PI * share).cos() } else { 0.0 };
+        let before = sound[end.saturating_sub(k)];
+        sound.push(last * around - before);
     }
 }
 
@@ -419,6 +445,73 @@ mod tests {
         samples.chunks_mut(512).for_each(|s| feed.fill(s));
         assert!(samples[samples.len() / 2..].iter().all(|&s| s == 0.0));
         assert_eq!((stats(&feed).underruns, stats(&feed).queued), (1, 0));
+    }
+
+    /// The voice ends everywhere in a packet, so everywhere in a block, and
+    /// comes back
+    #[test]
+    fn a_voice_that_breaks_off_has_no_edge() {
+        // A tone, and the first harmonics of a voice
+        for partials in [&[(TONE_HZ, 1.0)][..], &[(150.0, 0.4), (300.0, 0.3), (450.0, 0.2), (900.0, 0.1)]] {
+            for rate in [8_000, 16_000, 32_000] {
+                let sound = |n: usize| {
+                    let at = |(hz, share): &(f64, f64)| share * (TAU * hz * n as f64 / f64::from(rate) + 0.7).sin();
+                    partials.iter().map(at).sum::<f64>() * LEVEL
+                };
+                let bend = |w: &[f32]| (w[0] - 2.0 * w[1] + w[2]).abs();
+                let voice: Vec<i16> = (0..rate as usize).map(|n| sound(n) as i16).collect();
+                let exact: Vec<f32> = (0..rate as usize).map(|n| (sound(n) / 32_768.0) as f32).collect();
+                let own = exact.windows(3).map(bend).fold(0.0, f32::max);
+                let prefill = rate as usize * PREFILL_MS / 1000;
+                for packet in [rate as usize * 75 / 10_000, rate as usize / 100] {
+                    let request = rate as usize / 100;
+                    for more in (0..packet).step_by(rate as usize / 8000) {
+                        let (mut producer, consumer) = pcm_channel(rate as usize);
+                        let mut feed = VoiceFeed::for_device(consumer, rate, prefill, rate);
+                        // So much of it, a gap of 100 ms, and it goes on
+                        let first = prefill + 4 * packet + more;
+                        let (mut sent, mut heard) = (0, Vec::new());
+                        for part in 0..30 {
+                            let time = (part + 5) * request;
+                            let until = if time < first + rate as usize / 10 { time.min(first) } else { time };
+                            while sent < until {
+                                let next = (sent + packet).min(until);
+                                producer.push(&voice[sent..next]);
+                                sent = next;
+                            }
+                            let from = heard.len();
+                            heard.resize(from + request, 0.0);
+                            feed.fill(&mut heard[from..]);
+                        }
+                        assert_eq!(stats(&feed).underruns, 1, "{rate} Hz, {packet}, {more}");
+                        let most = heard.windows(3).map(bend).fold(0.0, f32::max);
+                        assert!(most < 2.5 * own, "{rate} Hz, {packet}, {more}: {most} for {own}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sound_goes_on_from_where_it_is() {
+        for hz in [50.0, 300.0, 440.0, 3000.0] {
+            for phase in 0..16 {
+                let tone = |n: usize| (TAU * hz * n as f64 / 8000.0 + f64::from(phase)).sin() as f32;
+                let mut sound: Vec<f32> = (0..80).map(tone).collect();
+                go_on(&mut sound, 40);
+                assert_eq!(sound.len(), 120);
+                assert!(sound.iter().all(|s| s.abs() <= 3.0));
+                // No corner at the join
+                assert!((sound[78] - 2.0 * sound[79] + sound[80]).abs() < 0.02, "{hz} Hz, {phase}");
+            }
+        }
+        // Nothing to go on from
+        let mut none = Vec::new();
+        go_on(&mut none, 3);
+        assert_eq!(none, [0.0; 3]);
+        let mut one = vec![0.5];
+        go_on(&mut one, 2);
+        assert_eq!(one.len(), 3);
     }
 
     #[test]
