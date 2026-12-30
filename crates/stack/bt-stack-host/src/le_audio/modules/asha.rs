@@ -304,16 +304,24 @@ impl Asha for StackHost {
 
     fn asha_prepare_link(&self, device: LeDeviceId) -> bool {
         let Some(handle) = self.devices.handle(device) else { return false };
+        // Honour the Developer > Debug ASHA knobs (reconnect to apply); their
+        // defaults are the fixed values this link used to send. The teardown
+        // log reads the same settings, so asking for them here keeps the log
+        // and the controller in step whichever stack runs.
+        let event_length = bt_api::tuning::asha_ce().unwrap_or(EVENT_LENGTH);
+        let latency = bt_api::tuning::asha_latency().unwrap_or(LATENCY);
         let params = ConnectionParams {
             interval_min: INTERVAL_20_MS,
             interval_max: INTERVAL_20_MS,
-            latency: LATENCY,
+            latency,
             timeout: SUPERVISION_TIMEOUT,
         };
         // A controller without the 2M PHY refuses it: the stream then runs
         // on 1M, which carries it too
-        self.stack.le_prepare_stream(handle, params, EVENT_LENGTH, DATA_LENGTH);
-        debug!("ASHA: device {device}: 20 ms connection interval, 2M PHY and data length {DATA_LENGTH} asked for");
+        self.stack.le_prepare_stream(handle, params, event_length, DATA_LENGTH);
+        debug!(
+            "ASHA: device {device}: 20 ms connection interval, 2M PHY and data length {DATA_LENGTH} asked for (CE {event_length}, latency {latency})"
+        );
         true
     }
 

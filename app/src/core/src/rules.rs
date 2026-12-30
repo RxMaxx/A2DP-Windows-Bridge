@@ -427,6 +427,13 @@ mod tests {
                 }),
             ),
             (
+                "ASHA knobs",
+                settings_call(|x| {
+                    x.dev_debug.asha_ce_length = Some(24);
+                    x.dev_debug.asha_latency = Some(0);
+                }),
+            ),
+            (
                 "sound and screens",
                 settings_call(|x| {
                     x.dev_features.crossfeed = true;

@@ -1100,6 +1100,8 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.le_buffer_trim = b.le_buffer_trim;
     d.le_send_lead = b.le_send_lead;
     d.le_realign_off = b.le_realign_off;
+    d.asha_ce_length = b.asha_ce_length;
+    d.asha_latency = b.asha_latency;
     d.le_mic_preset.clone_from(&b.le_mic_preset);
     d.le_media_preset.clone_from(&b.le_media_preset);
     d.le_game_context = b.le_game_context;
