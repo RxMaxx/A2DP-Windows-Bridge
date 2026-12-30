@@ -14,12 +14,12 @@ use std::time::{Duration, Instant};
 
 use bt_api::{RemoteSeps, SetConfiguration};
 use bt_config::loader_failure;
-use bt_hci::HciBackend;
+use bt_hci::{Controller, HciBackend};
 use btstack_sys::consts::*;
 use btstack_sys::{AclState, App, AvdtpState, HciState, Source, Stack};
 
 use crate::bringup::{self, ChipLoader};
-use crate::chip_setup::{Controller, FirmwareLoader};
+use crate::chip_setup::FirmwareLoader;
 use crate::esco_watch::{EscoWatch, Verdict};
 use crate::events::{addr_at, addr_str, event_type, hci_error_string, le16, le24, subevent, u8_at};
 use crate::l2cap::L2cap;
@@ -33,8 +33,11 @@ use crate::rfcomm::{Rfcomm, TIMER_RFCOMM};
 use crate::sdp_services::SdpServices;
 use crate::shared::{CLOSING_AVRCP, CLOSING_HFP, CLOSING_SUSPEND, Shared};
 use crate::stats::LinkStats;
+use crate::tool::{self, Tool};
 use crate::{AfhClassification, Button, ConnectFailure, Controls, DiscoveredDevice, HostEvent, InitFailure, MediaKey};
 use crate::{atheros, broadcom, intel, mediatek, qualcomm, realtek_btnic};
+
+mod bad_channels;
 
 pub(crate) type Job = Box<dyn FnOnce(&mut HostApp, &Stack) + Send>;
 
@@ -52,6 +55,8 @@ const TIMER_ESCO_WATCH: u32 = 9;
 const TIMER_STALL_WATCH: u32 = 10;
 /// The keyboards' lights follow Windows' lock keys (crate::hid)
 const TIMER_HID_LEDS: u32 = 11;
+/// The next step of the map a running stream moves to (bad_channels.rs)
+const TIMER_BAD_CHANNELS: u32 = 17;
 /// A role switch to central the piconet clock reading waits for
 /// (link_details.rs). Not 14 or 15: btstack-sys keeps those for itself and
 /// never hands them to the app.
@@ -101,7 +106,7 @@ pub(crate) struct Setup {
     pub voice: bool,
     /// Told where a loader is (HostConfig::on_loader)
     pub on_loader: Option<crate::bringup::LoaderHook>,
-    /// Run the chip probe instead of HCI init (BtHost::probe): its report
+    /// Run a chip tool instead of HCI init (BtHost::run_tool): its report
     pub probe: Option<mpsc::Sender<ProbeReport>>,
     /// HostConfig::local_name
     pub local_name: String,
@@ -287,6 +292,8 @@ pub(crate) struct HostApp {
     /// The loader's last step that sent the chip something ("download"),
     /// for the error when it stops part way (issue #692)
     loader_step: &'static str,
+    /// The controller answered the loader at least once
+    loader_answered: bool,
 
     // ---- AVRCP ----
     volume_in_flight: Option<Instant>,
@@ -304,6 +311,9 @@ pub(crate) struct HostApp {
     /// The controller's recent AFH maps ("blend") and the link they are of
     afh_history: crate::afh::ControllerHistory,
     afh_history_handle: Option<u16>,
+    bad: bad_channels::BadChannels,
+    /// Page scan is off for a busy stream
+    page_scan_off: bool,
     /// The adapter whose own LE bonds file this run uses (set once HCI init
     /// read its address)
     le_bonds_adapter: Option<[u8; 6]>,
@@ -462,6 +472,7 @@ impl HostApp {
             loader_shown: None,
             loader_ok: false,
             loader_step: "",
+            loader_answered: false,
             volume_in_flight: None,
             playback_status: AVRCP_PLAYBACK_STATUS_STOPPED,
             playback_prev_frames: 0,
@@ -473,6 +484,8 @@ impl HostApp {
             afh_ticks: 0,
             afh_history: Default::default(),
             afh_history_handle: None,
+            bad: Default::default(),
+            page_scan_off: false,
             le_bonds_adapter: None,
             link_keys_adapter: None,
             read_rssi_next: true,
@@ -601,8 +614,8 @@ impl HostApp {
 
     /// A tool (the chip probe, a chip script) on the transport installed
     /// already, in place of HCI init: its report goes to `setup.probe`
-    pub fn start_tool(&mut self, stack: &Stack, make: crate::ToolLoader) {
-        let loader = make(&self.setup.firmware_dir);
+    pub fn start_tool(&mut self, stack: &Stack, tool: Tool) {
+        let loader = tool.loader(&self.setup.firmware_dir);
         self.start_loader(stack, loader);
     }
 
@@ -611,11 +624,11 @@ impl HostApp {
     fn start_loader(&mut self, stack: &Stack, mut loader: Box<dyn ChipLoader>) {
         crate::set_firmware_failure(None);
         self.loader_step = "";
+        self.loader_answered = false;
         if !stack.raw_begin() {
             tracing::error!("could not open the Bluetooth adapter");
             if let Some(tx) = self.setup.probe.take() {
-                let error = Some("could not open the Bluetooth adapter".to_owned());
-                let _ = tx.send(ProbeReport { error, ..ProbeReport::default() });
+                let _ = tx.send(tool::failed(tool::NOT_OPENED));
             }
             self.init_failed(InitFailure::Failed);
             return;
@@ -633,6 +646,7 @@ impl HostApp {
                 // actions after it
                 bringup::Action::UsbControl(request) => {
                     let result = stack.raw_control(&request);
+                    self.loader_answered |= result.is_ok();
                     if let Some(loader) = self.loader.as_mut() {
                         for a in loader.on_control(result).into_iter().rev() {
                             actions.push_front(a);
@@ -742,6 +756,7 @@ impl HostApp {
                 // File names only: the firmware folder's path holds the
                 // user's name
                 let step = self.loader_step;
+                let answered = self.loader_answered;
                 match &e {
                     bringup::LoadError::MissingFile(file) => {
                         let files = loader.missing_file_hint(file);
@@ -765,7 +780,7 @@ impl HostApp {
                     _ => Vec::new(),
                 };
                 let (failure, mut why) =
-                    loader_failure(vendor, &e, missing, &crate::driver_files::loaded_firmware(), step);
+                    loader_failure(vendor, &e, missing, &crate::driver_files::loaded_firmware(), step, answered);
                 // Whether the vendor's driver is there: "install it" or "its
                 // version has no firmware for this adapter"
                 if let Some(crate::FirmwareFailure::Missing { folder: false, driver_installed, .. }) = &mut why {
@@ -1395,11 +1410,12 @@ impl HostApp {
         self.stats.slow_link.store(false, Ordering::Release);
     }
 
-    fn drop_stale_media(&mut self, now: Instant) {
+    fn drop_stale_media(&mut self, stack: &Stack, now: Instant) {
         if !self.streaming {
             return;
         }
-        let dropped = crate::media::drop_stale(&mut self.media, &self.stats, now);
+        let spared = self.bad.spared_wait(self.media_held(stack));
+        let dropped = crate::media::drop_stale_later(&mut self.media, &self.stats, now, spared);
         if dropped > 0 {
             let n = self.stats.queue_drops.load(Ordering::Relaxed);
             if n <= 10 || n.is_power_of_two() {
@@ -1419,6 +1435,10 @@ impl HostApp {
     }
 
     fn kick_media(&mut self, stack: &Stack) {
+        if self.bad.rests() {
+            // The next packet queued asks again
+            return;
+        }
         if self.streaming && !self.can_send_requested && self.a2dp_cid != 0 && !self.media.is_empty() {
             if self.controller_full(stack) {
                 // Number Of Completed Packets asks again
@@ -1437,7 +1457,7 @@ impl HostApp {
         if let Some(asked) = self.can_send_asked.take() {
             self.stats.timing.can_send_wait_us.record_duration(now - asked);
         }
-        self.drop_stale_media(now);
+        self.drop_stale_media(stack, now);
         if let Ok(packet) = self.media.pop() {
             let depth = self.media.slots() as u32;
             self.stats.queue_depth.store(depth, Ordering::Relaxed);
@@ -1483,6 +1503,7 @@ impl HostApp {
                     let acl = (bytes + L2CAP_HEADER_SIZE).div_ceil(acl_len);
                     self.stats.acl_packets_sent.fetch_add(acl as u64, Ordering::Relaxed);
                     self.sample_controller_backlog(stack);
+                    self.bad.handed(stack);
                     tracing::trace!(
                         "media: sent {} bytes, ts {}, marker {}, rtp {}, queued {depth}",
                         payload.len(),
@@ -1534,8 +1555,12 @@ impl HostApp {
             self.stats.timing.completed_events.fetch_add(1, Ordering::Relaxed);
             // BTstack counted the completed packets before passing it on
             self.sample_controller_backlog(stack);
+            for (handle, n) in btstack_sys::events::completed_packets(p) {
+                self.count_tries(stack, now, handle, n.into());
+            }
+            self.map_waits_for_the_controller(stack);
             // A packet held back by developer mode's limit may go now
-            self.drop_stale_media(now);
+            self.drop_stale_media(stack, now);
             self.kick_media(stack);
         }
         if self.link.on_hci(ev, p, self.streaming) {
@@ -1647,7 +1672,7 @@ impl HostApp {
                         }
                     });
                 }
-                self.on_radio_command_complete(opcode, p);
+                self.on_radio_command_complete(stack, opcode, p);
                 self.send_link_reads(stack);
             }
             HCI_EVENT_USER_CONFIRMATION_REQUEST => {
@@ -1976,6 +2001,7 @@ impl HostApp {
                 self.publish_link();
                 if self.media_acl == Some(handle) {
                     self.media_acl = None;
+                    self.bad.link_over();
                     self.stats.controller_backlog.store(0, Ordering::Relaxed);
                 }
                 tracing::debug!(
@@ -1985,6 +2011,8 @@ impl HostApp {
                 );
                 if lost {
                     self.set_streaming(false);
+                    // Headphones coming back page the PC
+                    self.update_page_scan(stack);
                     self.send_link_reads(stack);
                     self.can_send_requested = false;
                     self.stats.queue_depth.store(0, Ordering::Relaxed);
@@ -2091,6 +2119,8 @@ impl HostApp {
         self.link.reset();
         self.afh_history.clear();
         self.afh_history_handle = None;
+        self.bad = Default::default();
+        self.set_page_scan(stack, true);
         stack.timer_start(TIMER_AFH, 200);
     }
 
@@ -2498,6 +2528,13 @@ impl HostApp {
                 self.sample_controller_backlog(stack);
                 self.stats.mark_stream_start();
                 self.link.stream_started(self.media_acl);
+                self.watch_air(stack);
+                // Measured on RTL8761BU; not tried on other makers' controllers
+                if self.controller_company == Some(COMPANY_ID_REALTEK)
+                    && std::env::var("BLUECASTER_SHORT_POLL").map_or(true, |v| v.trim() != "0")
+                {
+                    self.link.short_poll(self.media_acl);
+                }
                 self.send_link_reads(stack);
                 self.publish_link();
                 self.set_streaming(true);
@@ -3055,6 +3092,7 @@ impl HostApp {
             return;
         }
         self.send_debug_command(stack);
+        self.update_page_scan(stack);
         let version = self.controls.afh_version.load(Ordering::Acquire);
         let classify =
             self.afh_policy_version_seen != Some(version) || self.afh_ticks.is_multiple_of(AFH_CLASSIFY_EVERY_TICKS);
@@ -3085,7 +3123,9 @@ impl HostApp {
                 // All channels "unknown" clears the host classification
                 let map =
                     c.as_ref().map(|c| c.map).unwrap_or([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F]);
-                stack.cmd_set_afh_classification(&map);
+                if !self.exclusions_wait_for_a_rest(stack, c.as_ref().map(|c| c.map)) {
+                    stack.cmd_set_afh_classification(&map);
+                }
                 tracing::info!(
                     "AFH host classification: {}",
                     match &c {
@@ -3103,7 +3143,12 @@ impl HostApp {
             }
         }
 
-        // 2. Readings of the current link: RSSI and AFH map in turn
+        // 2. The channels that lose packets, left out of the map
+        if self.leave_bad_channels(stack) {
+            return;
+        }
+
+        // 3. Readings of the current link: RSSI and AFH map in turn
         let handle = self.shared.lock().a2dp_con_handle;
         let Some(handle) = handle else {
             // An LE Audio stream: the RSSI of its LE link (issue #86: Link
@@ -3138,7 +3183,45 @@ impl HostApp {
         }
     }
 
-    fn on_radio_command_complete(&mut self, opcode: u16, p: &[u8]) {
+    /// Reads the AFH map of the link `handle` out of turn, for
+    /// [`crate::BtHost::start_stream`]
+    pub(crate) fn read_afh_map(&mut self, stack: &Stack, handle: u16) {
+        if !stack.can_send_command_now() || self.shared.lock().a2dp_con_handle != Some(handle) {
+            return;
+        }
+        if !self.start_off_bad_channels(stack) {
+            stack.cmd_read_afh_channel_map(handle);
+        }
+    }
+
+    /// Page scan off while a busy stream plays: the controller listens
+    /// 11.25 ms of every 1.28 s for devices that want to connect (Core 6.2,
+    /// Vol 4 Part E 6.1 and 6.2, defaults BTstack keeps), about 0.9 % of the
+    /// air time. The headphones' own channels need no page. Kept on for what
+    /// does: classic keyboards and mice, further headphones and the A2DP sink
+    /// tool. Off all the time the LE Audio sink tool is on: a phone that
+    /// knows the PC from before must connect over LE, not as an A2DP source.
+    pub(crate) fn update_page_scan(&mut self, stack: &Stack) {
+        let le_sink = self.le.as_ref().is_some_and(|le| le.sink_on());
+        let quiet = self.streaming
+            && self.controller_company == Some(COMPANY_ID_REALTEK)
+            && self.controls.quiet_scan.load(Ordering::Acquire)
+            && self.setup.hid.is_none()
+            && !self.outputs.in_use()
+            && !self.sink.shared.state().on;
+        self.set_page_scan(stack, !quiet && !le_sink);
+    }
+
+    fn set_page_scan(&mut self, stack: &Stack, on: bool) {
+        if on != self.page_scan_off {
+            return;
+        }
+        self.page_scan_off = !on;
+        stack.gap_connectable(on);
+        tracing::info!("page scan {}", if on { "on again" } else { "off" });
+    }
+
+    fn on_radio_command_complete(&mut self, stack: &Stack, opcode: u16, p: &[u8]) {
         let rp = p.get(5..).unwrap_or(&[]);
         // A reading of the A2DP sink tool's source: not the stream's link
         if self.sink.on_radio(opcode, rp) {
@@ -3149,6 +3232,11 @@ impl HostApp {
                 if rp.first().is_some_and(|&s| s != ERROR_CODE_SUCCESS) {
                     tracing::warn!("AFH host classification refused (0x{:02x})", rp[0]);
                 }
+                self.map_taken_in(stack);
+            }
+            HCI_OPCODE_READ_CLOCK if rp.len() >= 7 && rp[0] == ERROR_CODE_SUCCESS => {
+                let handle = u16::from_le_bytes([rp[1], rp[2]]) & 0x0FFF;
+                self.clock_read(handle, u32::from_le_bytes([rp[3], rp[4], rp[5], rp[6]]));
             }
             HCI_OPCODE_READ_RSSI if rp.len() >= 4 => {
                 let ok = rp[0] == ERROR_CODE_SUCCESS;
@@ -3167,16 +3255,26 @@ impl HostApp {
                 } else {
                     Some(crate::afh::Classification::all_usable().map)
                 };
-                let in_use = map.as_ref().map(|m| crate::afh::count(m) as u32);
+                let handle = u16::from_le_bytes([rp[1], rp[2]]) & 0x0FFF;
+                if let Some(m) = map {
+                    self.map_reported(stack, handle, m);
+                }
+                // Where the packets' tries tell which map is in force, that one
+                let map_in_use = self.bad.map(handle).or(map);
+                let in_use = map_in_use.as_ref().map(|m| crate::afh::count(m) as u32);
                 // "blend" learns from the maps of the current link; AFH off
                 // (mode 0) says nothing about the channels
-                let handle = u16::from_le_bytes([rp[1], rp[2]]) & 0x0FFF;
                 if self.afh_history_handle != Some(handle) {
                     self.afh_history.clear();
                     self.afh_history_handle = Some(handle);
                 }
                 if let (Some(m), 1) = (&map, rp[3]) {
-                    self.afh_history.record(m, self.afh_sent_map.as_ref());
+                    let told = self.map_told();
+                    self.afh_history.record(m, told.as_ref());
+                    // Not before the policy in force now went out
+                    if self.policy_known() && crate::afh::in_force(m, told.as_ref()) {
+                        self.shared.update(|s| s.afh_in_force |= s.a2dp_con_handle == Some(handle));
+                    }
                 }
                 tracing::debug!(
                     "radio: AFH mode {}, {in_use:?} channels in use, map {:02X?} (status 0x{:02X})",
@@ -3186,7 +3284,7 @@ impl HostApp {
                 );
                 self.stats.with_radio(|r| {
                     r.afh_in_use = in_use;
-                    r.afh_map = map;
+                    r.afh_map = map_in_use;
                 });
             }
             _ => {}
@@ -3371,7 +3469,7 @@ impl App for HostApp {
                 let _ = self.events.send(HostEvent::TransportFailed);
             }
         }
-        self.drop_stale_media(Instant::now());
+        self.drop_stale_media(stack, Instant::now());
         self.kick_media(stack);
         self.outputs.drop_stale(Instant::now());
         self.outputs.kick_all(stack);
@@ -3395,6 +3493,7 @@ impl App for HostApp {
             }
             TIMER_ESCO_WATCH => self.esco_tick(stack),
             TIMER_STALL_WATCH => self.stall_tick(stack),
+            TIMER_BAD_CHANNELS => self.bad_channels_timer(stack),
             crate::sink::TIMER_SINK_VISIBLE => self.sink.visible_timeout(stack),
             crate::sink::TIMER_SINK_RADIO => {
                 let features = self.sink.acl().and_then(|h| self.link.features(h));
@@ -3432,6 +3531,7 @@ impl App for HostApp {
             return;
         }
         if let Some(loader) = self.loader.as_mut() {
+            self.loader_answered = true;
             let actions = loader.on_event(packet);
             self.run_loader(stack, actions);
         }
@@ -3585,6 +3685,7 @@ mod tests {
             ("eSCO watch", super::TIMER_ESCO_WATCH),
             ("stall watch", super::TIMER_STALL_WATCH),
             ("HID lights", super::TIMER_HID_LEDS),
+            ("bad channels", super::TIMER_BAD_CHANNELS),
             ("sink visible", crate::sink::TIMER_SINK_VISIBLE),
             ("sink radio", crate::sink::TIMER_SINK_RADIO),
             ("central wait", super::TIMER_CENTRAL_WAIT),
@@ -3641,7 +3742,7 @@ mod tests {
         // Every vendor's missing file is a firmware error; Intel's go in
         // the folder, the others' come from the driver
         assert_eq!(
-            loader_failure("MediaTek", &missing, vec![], &none, "chip ID"),
+            loader_failure("MediaTek", &missing, vec![], &none, "chip ID", true),
             (
                 InitFailure::FirmwareMissing,
                 Some(FirmwareFailure::Missing {
@@ -3655,7 +3756,7 @@ mod tests {
         let sfi = LoadError::MissingFile("ibt-0040-0041.sfi".into());
         let files = vec!["ibt-0040-0041.sfi".to_string(), "ibt-0040-0041.ddc".to_string()];
         assert!(matches!(
-            loader_failure("Intel", &sfi, files, &none, "version").1,
+            loader_failure("Intel", &sfi, files, &none, "version", true).1,
             Some(FirmwareFailure::Missing { folder: true, ref files, .. }) if files.len() == 2
         ));
         // Only a broken copy in the firmware folder: delete or replace it
@@ -3668,7 +3769,7 @@ mod tests {
             ..LoadedFirmware::default()
         };
         assert_eq!(
-            loader_failure("MediaTek", &missing, vec![], &broken, "chip ID").1,
+            loader_failure("MediaTek", &missing, vec![], &broken, "chip ID", true).1,
             Some(FirmwareFailure::Invalid { vendor: "MediaTek".into(), file: "BT_RAM_CODE_MT7925_1_1_hdr.bin".into() })
         );
         // A file refused after reading: the folder's is invalid, the
@@ -3677,29 +3778,40 @@ mod tests {
         let from_folder =
             LoadedFirmware { folder_files: vec!["AthrBT_0x00000302.dfu".into()], ..LoadedFirmware::default() };
         assert!(matches!(
-            loader_failure("Qualcomm", &bad, vec![], &from_folder, "version").1,
+            loader_failure("Qualcomm", &bad, vec![], &from_folder, "version", true).1,
             Some(FirmwareFailure::Invalid { .. })
         ));
         assert!(matches!(
-            loader_failure("Qualcomm", &bad, vec![], &none, "version").1,
+            loader_failure("Qualcomm", &bad, vec![], &none, "version", true).1,
             Some(FirmwareFailure::Missing { folder: false, .. })
         ));
         // Stopped part way: the step (issue #692)
         assert_eq!(
-            loader_failure("MediaTek", &LoadError::Timeout("download"), vec![], &none, "download"),
+            loader_failure("MediaTek", &LoadError::Timeout("download"), vec![], &none, "download", true),
             (
                 InitFailure::FirmwareFailed,
                 Some(FirmwareFailure::Download { vendor: "MediaTek".into(), step: "download".into() })
             )
         );
-        // Before any step, a chip it does not know, a replug: as before
-        assert_eq!(loader_failure("MediaTek", &LoadError::Host("x"), vec![], &none, ""), (InitFailure::Failed, None));
+        // Not one answer since the loader began (issue #1162)
         assert_eq!(
-            loader_failure("MediaTek", &LoadError::Unsupported("x"), vec![], &none, "chip ID"),
+            loader_failure("Intel", &LoadError::Timeout("Read Version"), vec![], &none, "Read Version", false),
+            (InitFailure::NoAnswer, None)
+        );
+        // Before any step, a chip it does not know, a replug: as before
+        assert_eq!(
+            loader_failure("MediaTek", &LoadError::Host("x"), vec![], &none, "", true),
+            (InitFailure::Failed, None)
+        );
+        assert_eq!(
+            loader_failure("MediaTek", &LoadError::Unsupported("x"), vec![], &none, "chip ID", true),
             (InitFailure::Failed, None)
         );
         let replug = LoadError::Replug(Box::new(LoadError::Timeout("patch download")));
-        assert_eq!(loader_failure("Broadcom", &replug, vec![], &none, "download"), (InitFailure::NeedsReplug, None));
+        assert_eq!(
+            loader_failure("Broadcom", &replug, vec![], &none, "download", true),
+            (InitFailure::NeedsReplug, None)
+        );
 
         // A Realtek ROM with no setup (issue #808), and the cases that are not
         assert!(rom_without_setup(0x005D, 0x8761, 10, 0, false, false), "issue #808's ROM code");

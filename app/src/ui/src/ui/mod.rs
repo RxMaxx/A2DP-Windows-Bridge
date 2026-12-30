@@ -7,6 +7,7 @@
 pub mod buds_eq;
 pub mod cable_notes;
 pub mod capture_picker;
+pub mod channel_balance;
 pub mod channel_shift;
 pub mod charts;
 pub mod classic_levels;
@@ -85,7 +86,8 @@ pub enum ButtonKind {
 /// A button with its text; add `.icon(icon(..))`, `.loading(busy)`,
 /// `.disabled(..)` and `.on_click(..)` as needed
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: ButtonKind) -> Button {
-    let b = Button::new(id).label(label);
+    // Never wider than its place: a label too long for that ends in "…"
+    let b = Button::new(id).label(label).max_w_full().text_ellipsis();
     match kind {
         ButtonKind::Default => b,
         ButtonKind::Subtle => b.ghost(),
@@ -610,7 +612,7 @@ impl RenderOnce for WrapTabs {
                         .rounded(inner_radius)
                         .when(chosen, |d| d.bg(pill).shadow_xs())
                         .when_some(i, |d, i| d.child(icon(i).small()))
-                        .child(label),
+                        .child(div().min_w_0().truncate().child(label)),
                 ),
                 TabsLook::Underline => tab
                     .gap_1()
@@ -619,7 +621,7 @@ impl RenderOnce for WrapTabs {
                     .border_b_2()
                     .border_color(if chosen { line } else { gpui_kit::transparent_black() })
                     .when_some(i, |d, i| d.child(icon(i)))
-                    .child(label),
+                    .child(div().min_w_0().truncate().child(label)),
             };
             div()
                 .flex_grow(1.)
@@ -726,7 +728,7 @@ pub fn label_hint(label: impl Into<SharedString>, hint_text: impl Into<SharedStr
         .flex_wrap()
         .items_baseline()
         .gap_x(theme::S3)
-        .child(div().child(text(label)))
+        .child(div().min_w_0().child(text(label)))
         // Narrower than the hint, the line puts it under the label and
         // wraps it there
         .child(hint(hint_text, cx))
@@ -734,7 +736,7 @@ pub fn label_hint(label: impl Into<SharedString>, hint_text: impl Into<SharedStr
 
 /// Dimmed text (`.muted`)
 pub fn muted(s: impl Into<SharedString>, cx: &App) -> Div {
-    div().text_color(cx.palette().text_2).child(text(s))
+    div().min_w_0().text_color(cx.palette().text_2).child(text(s))
 }
 
 /// Text in the monospace font (addresses, versions, log lines)
@@ -898,6 +900,8 @@ pub fn cell(label: impl Into<SharedString>, error: Option<SharedString>, control
     div()
         .flex()
         .flex_col()
+        .min_w_0()
+        .max_w_full()
         .gap(theme::S1)
         .child(div().text_size(theme::FS_SMALL).text_color(cx.palette().text_2).child(label.into()))
         // A column: a list's popover wrapper stretches, so a wide list fills it
@@ -913,8 +917,8 @@ fn field_error(message: SharedString, cx: &App) -> Stateful<Div> {
         .gap(theme::S1)
         .text_size(theme::FS_SMALL)
         .text_color(cx.palette().bad_text)
-        .child(icon(IconName::ErrorCircle).small())
-        .child(message)
+        .child(div().flex_none().child(icon(IconName::ErrorCircle).small()))
+        .child(div().flex_1().min_w_0().child(message))
 }
 
 /// A region a screen reader reads out when it appears or its words change:
@@ -952,15 +956,16 @@ pub fn nav_line(
         .rounded(theme::RADIUS)
         .when(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(p.surface_2)).on_click(on_click))
         .when(disabled, |d| d.text_color(p.disabled_text))
-        .child(div().child(label))
+        .child(div().min_w_0().child(label))
         .child(
             div()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap(theme::S2)
                 .text_color(if disabled { p.disabled_text } else { p.text_2 })
-                .child(value)
-                .child(icon(IconName::ChevronRight).small()),
+                .child(div().min_w_0().child(value))
+                .child(div().flex_none().child(icon(IconName::ChevronRight).small())),
         )
 }
 
@@ -1178,6 +1183,7 @@ pub fn banner(
     // title names it (a banner without one is read by its text)
     let words = title.clone().unwrap_or_default();
     alert(child_id("banner", &words), words, kind == BannerKind::Error)
+        .max_w_full()
         .flex()
         .items_start()
         .gap(theme::S3)
@@ -1203,24 +1209,28 @@ pub fn banner(
         })
 }
 
-/// A [`banner`] in one line: its icon, its title and one button at the
-/// right (a notice told in full elsewhere)
-pub fn banner_line(kind: BannerKind, title: SharedString, action: AnyElement, cx: &App) -> Stateful<Div> {
+/// A [`banner`] of a title and at most one button, at its right: as low as
+/// one line while the title fits, else the title wraps
+pub fn banner_line(kind: BannerKind, title: SharedString, action: Option<AnyElement>, cx: &App) -> Stateful<Div> {
     let p = cx.palette();
     let (name, line, text) = banner_colors(kind, p);
     alert(child_id("banner", &title), title.clone(), kind == BannerKind::Error)
+        // As wide as its place, also in a column that does not stretch what
+        // is in it: there it would be as wide as its text (issue #1162)
+        .w_full()
         .flex()
         .items_center()
         .gap(theme::S3)
         .px(theme::S3)
         .py(theme::S1)
+        .min_h(px(40.))
         .bg(p.surface)
         .border_1()
         .border_color(line)
         .rounded(theme::RADIUS_CARD)
-        .child(div().text_color(text).child(icon(name)))
-        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().flex_none().child(action))
+        .child(div().flex_none().text_color(text).child(icon(name)))
+        .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(title))
+        .when_some(action, |d, a| d.child(div().flex_none().child(a)))
 }
 
 /// A banner's icon, its edge's colour and its icon's colour

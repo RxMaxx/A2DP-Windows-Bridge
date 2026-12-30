@@ -17,8 +17,12 @@
 //!
 //! Both ends count the same time, so their distance does not change, and the
 //! cable's delay does not grow.
+//!
+//! The reading program can make the time run faster or slower ([`crate::pace`]).
+//! Everything here then counts ticks of that rate.
 
 use crate::PacketClock;
+use crate::pace::Pace;
 
 /// How long the cable waits for a program, in ms. Times in which the whole
 /// PC stood still do not count.
@@ -57,6 +61,7 @@ impl Playing {
 /// The time of one cable
 #[derive(Debug, Default)]
 pub struct Hold {
+    pace: Pace,
     /// How long the time has stood still, in counter ticks
     held: u64,
     /// Since when the cable has been waiting for a program
@@ -74,6 +79,7 @@ impl Hold {
     /// The cable's time at the counter value `counter`. It never goes back
     /// if `counter` does not.
     pub fn time(&mut self, counter: u64) -> u64 {
+        let counter = self.pace.time(counter);
         let clocks = [self.playing.as_ref().map(|p| p.clock), self.recording];
         // The longest step of the time between two looks
         let step = clocks.iter().flatten().map(|c| c.ticks(c.look_every()) + slack(c)).min();
@@ -113,6 +119,21 @@ impl Hold {
             playing.trust = 0;
         }
         limit
+    }
+
+    /// The performance counter at a time of the cable that is not long ago
+    pub fn counter(&self, time: u64) -> u64 {
+        self.pace.counter(time.saturating_add(self.held))
+    }
+
+    /// The time runs this much faster than the performance counter from the
+    /// counter value `counter` on, in parts per billion.
+    pub fn set_rate(&mut self, counter: u64, ppb: i32) {
+        self.pace.set(counter, ppb);
+    }
+
+    pub fn pace(&self) -> &Pace {
+        &self.pace
     }
 
     /// Whether the cable waited for a program when the time was last asked

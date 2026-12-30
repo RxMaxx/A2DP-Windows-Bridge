@@ -2,7 +2,7 @@
 //! file lives. `%APPDATA%\BlueCaster` (macOS: `~/Library/Application
 //! Support/BlueCaster`, other systems: `$XDG_CONFIG_HOME/bluecaster` or
 //! `~/.config/bluecaster`), or BLUECASTER_CONFIG_DIR (development
-//! and tests: tools/emu pairs with virtual devices and must not touch the
+//! and tests: bluecaster-emu-test pairs with virtual devices and must not touch the
 //! user's real link keys). In service mode ([`set_service_data`]) the
 //! core's folder is the service's data folder instead, with the same
 //! layout (crate::service_data says what lives there).
@@ -415,6 +415,11 @@ pub fn device_services_file(config: &Path) -> PathBuf {
     devices_dir(config).join("device_services.json")
 }
 
+/// How long each device played without trouble, for the device report
+pub fn play_record_file(config: &Path) -> PathBuf {
+    devices_dir(config).join("play_record.json")
+}
+
 // ---- pairing\ ----------------------------------------------------------
 
 /// The secrets (link keys, LE bonds, CSIP sets): never in a bundle. The
@@ -572,7 +577,7 @@ pub fn recorder_tmp_file(config: &Path, stamp: &str) -> PathBuf {
     log_dir(config).join(format!("recorder-{stamp}.tmp"))
 }
 
-/// Crash reports (win_sys::crash)
+/// Crash reports (win_sys::crash, on other systems crate::crash_report)
 pub fn crash_dir(config: &Path) -> PathBuf {
     log_dir(config).join("crash")
 }

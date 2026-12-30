@@ -21,7 +21,7 @@ mod chip_setup;
 // Controller bring-up (crate bt-chips, no stack in it) at its old paths
 pub use bt_chips::{
     atheros, bringup, broadcom, chips, driver_facts, driver_package, firmware_pick, intel, mediatek, probe, qualcomm,
-    realtek_btnic, script,
+    realtek_btnic, script, tool,
 };
 use bt_chips::{driver_files, mtk_debug_steps};
 // The HCI capture (crate bt-hci) at its old path
@@ -55,10 +55,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use chip_setup::Controller;
-
 pub use bt_api::a2dp::{self, A2dpSetup, CapsObserver, EndpointDef, RawSep, RemoteSeps, SepHint, SetConfiguration};
-pub use bt_api::a2dp::{ConfigureError, ConnectFailure, ReconnectError, Reconnected};
+pub use bt_api::a2dp::{BusyStart, ConfigureError, ConnectFailure, ReconnectError, Reconnected};
 pub use bt_api::adapter::{Canceller, FirmwareFailure, InitFailure};
 pub use bt_api::avrcp::VolumeWatch;
 pub use bt_api::discovery::DiscoveredDevice;
@@ -74,11 +72,12 @@ pub use bt_api::tuning::{
     set_cig_overrides, set_fast_realign, set_game_flush_timeout, set_game_mic, set_game_mode,
     set_game_presentation_delay, set_le_side_names, set_mic_game_any_chip, set_realign_off, set_send_lead,
 };
-use bt_hci::{TransportKind, TransportSource, UsbNeeds};
+use bt_hci::{Controller, TransportKind, TransportSource, UsbNeeds};
 use btstack_sys::{AclState, Remote, Stack};
 
 use app::{HostApp, Job, Setup};
 pub use btstack_sys::{CtkdOutcome, ImportedLeBond, LeBondAdded, LeKeys, expect_transport_loss, set_ctkd};
+use tool::Tool;
 
 pub use bt_store::le_sets::{forget as le_forget_stored_sirk, stored_sets as le_stored_sets};
 pub use capture::{HciCapture, Keep as CaptureKeep, MASKED_NOTE};
@@ -151,34 +150,13 @@ const DEVICE_A2DP_TIMEOUT: Duration = Duration::from_secs(2);
 const DEVICE_ENCRYPTION_WAIT: Duration = Duration::from_secs(6);
 /// A job the run loop should take at once
 const JOB_TIMEOUT: Duration = Duration::from_secs(5);
-/// The whole chip probe: every step timing out takes 8 s
-const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Makes a tool's loader on the BtHost thread, from the firmware folder
-/// (BtHost::probe, BtHost::run_script)
-pub(crate) type ToolLoader = Box<dyn FnOnce(&std::path::Path) -> Box<dyn bringup::ChipLoader> + Send>;
-
-/// How long a chip script may take: its waits and every step timing out,
-/// and 5 minutes per upload (thousands of acknowledged commands)
 /// What wakes the BTstack thread after the encode thread queued a media
 /// packet ([`media::queue`])
 pub(crate) fn media_wake(remote: Remote) -> media::WakeFn {
     Arc::new(move || remote.wake())
 }
 
-fn script_timeout(script: &script::Script) -> Duration {
-    let ms: u64 = script
-        .lines
-        .iter()
-        .map(|l| match &l.step {
-            script::Step::Wait(ms) => *ms as u64,
-            script::Step::Expect { timeout, .. } => *timeout as u64,
-            script::Step::Upload { .. } => 300_000,
-            script::Step::Hci { .. } | script::Step::Usb(_) | script::Step::Bootloader(_) => 3_000,
-        })
-        .sum();
-    Duration::from_millis(10_000 + ms)
-}
 /// An RFCOMM channel open: the BTstack thread answers by its deadline
 /// (rfcomm::OPEN_DEADLINE); this only guards against a run loop that hangs
 const RFCOMM_OPEN_TIMEOUT: Duration = Duration::from_secs(22);
@@ -228,6 +206,14 @@ pub(crate) struct Controls {
     pub media_keys: AtomicBool,
     afh_policy: Mutex<String>,
     pub afh_version: AtomicU32,
+    /// [`BtHost::set_busy_start`]
+    busy_start: Mutex<Option<BusyStart>>,
+    /// The stream on the link needs the radio time page scan takes
+    pub quiet_scan: AtomicBool,
+    /// It has to get off channels that lose packets
+    pub leave_bad_channels: AtomicBool,
+    /// The stream was just set up: its first Start is still to come
+    first_start: AtomicBool,
     /// Upper limit of the media payload, for streams established afterwards
     pub media_payload_limit: AtomicU32,
 }
@@ -235,6 +221,10 @@ pub(crate) struct Controls {
 impl Controls {
     pub fn afh_policy(&self) -> String {
         self.afh_policy.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn busy_start(&self) -> Option<BusyStart> {
+        *self.busy_start.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -309,6 +299,30 @@ fn device_opened_stream(s: &shared::State) -> bool {
     s.stream_done == Some(true) && s.stream_config.is_some()
 }
 
+/// Why the wait for AFH before a stream's first Start is over
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfhWait {
+    /// The link went down or the user cancelled
+    Ended,
+    /// The device started the stream itself
+    Streaming,
+    /// The link hops over a map as asked for
+    InForce,
+}
+
+/// What ended the wait for AFH on the link `handle`; None: it goes on
+fn afh_wait_over(s: &shared::State, handle: u16) -> Option<AfhWait> {
+    if s.cancel || !s.connected || s.a2dp_con_handle != Some(handle) {
+        Some(AfhWait::Ended)
+    } else if s.streaming {
+        Some(AfhWait::Streaming)
+    } else if s.afh_in_force {
+        Some(AfhWait::InForce)
+    } else {
+        None
+    }
+}
+
 pub struct BtHost {
     shared: Arc<Shared>,
     controls: Arc<Controls>,
@@ -348,7 +362,9 @@ pub struct BtHost {
 fn usb_needs(voice: bool) -> UsbNeeds {
     // Realtek controllers BTstack's driver knows, and a few others that do
     // not identify as Bluetooth class
-    let mut known: Vec<(u16, u16)> = btstack_sys::realtek_usb_ids().into_iter().collect();
+    let mut known = btstack_sys::realtek_usb_ids();
+    // Network adapters have some of these IDs, too: there the class decides
+    known.retain(|&(vid, pid)| !chips::also_network(vid, pid));
     known.extend([(0x0A12, 0x0001), (0x8087, 0x0029), (0x8087, 0x0032)]);
     UsbNeeds { sco: voice, known, mediatek: chips::mediatek_usb_ids().collect() }
 }
@@ -404,63 +420,33 @@ impl BtHost {
         }
     }
 
-    /// The chip probe (crate::probe) on the adapter `transport` opens, in
-    /// place of HCI init: read commands only. The stack is shut down
+    /// A chip tool (crate::tool: the probe, a script) on the adapter
+    /// `transport` opens, in place of HCI init. The stack is shut down
     /// afterwards, releasing the adapter. Err only when no stack could run
     /// at all.
-    pub fn probe(config: HostConfig, transport: Box<dyn TransportSource>) -> Result<probe::ProbeReport, InitFailure> {
-        BtHost::run_tool(config, transport, Box::new(|_| Box::new(probe::Probe::new())), PROBE_TIMEOUT)
-    }
-
-    /// A chip script (crate::script) on the adapter `transport` opens, in
-    /// place of HCI init; its uploads read the firmware folder. Whether the
-    /// script may run (writes, denied opcodes) is the caller's to decide.
-    /// The stack is shut down afterwards.
-    pub fn run_script(
+    pub fn run_tool(
         config: HostConfig,
         transport: Box<dyn TransportSource>,
-        script: script::Script,
-    ) -> Result<probe::ProbeReport, InitFailure> {
-        let timeout = script_timeout(&script);
-        BtHost::run_tool(
-            config,
-            transport,
-            Box::new(move |dir| {
-                let dir = dir.to_path_buf();
-                let reader = Box::new(move |name: &str| std::fs::read(dir.join(name)).ok());
-                Box::new(script::ScriptLoader::new(script, reader))
-            }),
-            timeout,
-        )
-    }
-
-    fn run_tool(
-        config: HostConfig,
-        transport: Box<dyn TransportSource>,
-        tool: ToolLoader,
-        timeout: Duration,
+        tool: Tool,
     ) -> Result<probe::ProbeReport, InitFailure> {
         let (tx, rx) = mpsc::channel();
+        let limit = tool.limit();
         let host = BtHost::launch(config, transport, Arc::new(LinkStats::default()), Some((tx, tool)))?;
-        let report = rx.recv_timeout(timeout).unwrap_or_else(|_| probe::ProbeReport {
-            error: Some("it did not finish in time".into()),
-            ..probe::ProbeReport::default()
-        });
+        let report = rx.recv_timeout(limit).unwrap_or_else(|_| tool::failed(tool::TOO_LATE));
         drop(host);
         Ok(report)
     }
 
     /// BTstack on its thread with the transport: HCI init (or the Intel
-    /// loader first), or with `tool` that loader instead (the probe, a
-    /// script), its report to the sender
+    /// loader first), or with `tool` that instead, its report to the sender
     fn launch(
         mut config: HostConfig,
         transport: Box<dyn TransportSource>,
         stats: Arc<LinkStats>,
-        tool: Option<(mpsc::Sender<probe::ProbeReport>, ToolLoader)>,
+        tool: Option<(mpsc::Sender<probe::ProbeReport>, Tool)>,
     ) -> Result<BtHost, InitFailure> {
         let (probe, tool) = match tool {
-            Some((tx, make)) => (Some(tx), Some(make)),
+            Some((tx, tool)) => (Some(tx), Some(tool)),
             None => (None, None),
         };
         let shared = Arc::new(Shared::default());
@@ -472,6 +458,10 @@ impl BtHost {
             media_keys: AtomicBool::new(true),
             afh_policy: Mutex::new("auto".into()),
             afh_version: AtomicU32::new(0),
+            busy_start: Mutex::new(None),
+            quiet_scan: AtomicBool::new(false),
+            leave_bad_channels: AtomicBool::new(false),
+            first_start: AtomicBool::new(false),
             media_payload_limit: AtomicU32::new(
                 media::clamp_media_payload_limit(config.media_payload_limit as u32) as u32
             ),
@@ -663,11 +653,11 @@ impl BtHost {
                         driver_files::reset_loaded();
                         set_firmware_failure(None);
                         let backend = transport.backend(usb_needs(voice));
-                        if let Some(make) = tool {
+                        if let Some(tool) = tool {
                             // A tool, no HCI init (also over TCP: the
                             // emulator's controller)
                             stack.install_transport(backend);
-                            app.start_tool(stack, make);
+                            app.start_tool(stack, tool);
                         } else if let Some(loader) = loader {
                             // A shared radio's adapter: the loader has it to
                             // itself, through the adapter's link; the shared
@@ -1910,7 +1900,7 @@ impl BtHost {
         let Some(handle) = self.shared.lock().acl_link_to(&addr) else {
             return false;
         };
-        tracing::info!("{}: closing its classic link, its LE side to connect", addr_str(&addr));
+        tracing::info!("{}: closing its classic link", addr_str(&addr));
         let ours = self.call(Duration::from_secs(2), move |app, _| app.remote_addr == Some(addr)) == Some(true);
         if ours {
             self.drop_acl_link(Duration::from_secs(3));
@@ -1978,6 +1968,7 @@ impl BtHost {
         let caps = s.remote_caps.clone();
         drop(s);
         tracing::debug!("configure: stream established, media payload {mtu}");
+        self.controls.first_start.store(true, Ordering::Release);
         self.remember_stream(config, caps);
         Ok(mtu)
     }
@@ -1989,11 +1980,83 @@ impl BtHost {
         }
     }
 
-    /// AVDTP Start; waits until it is acknowledged
+    /// How the streams set up from now on start ([`BusyStart`]), reconnects
+    /// included
+    pub fn set_busy_start(&self, busy: Option<BusyStart>) {
+        *self.controls.busy_start.lock().unwrap_or_else(|e| e.into_inner()) = busy;
+    }
+
+    /// Waits until the link hops over a channel map as asked for, `timeout`
+    /// at most: a busy stream leaves a Realtek controller no air time to
+    /// assess the channels, and AFH may then never come on. The stream starts
+    /// either way; false only when the link went down or the user cancelled.
+    /// Other makers' controllers were not tried: they start at once. So does a
+    /// link whose central is the device (headphones that connected to the PC
+    /// themselves): the channel map is theirs to decide, and may never leave
+    /// out what we ask for.
+    fn wait_for_afh(&self, timeout: Duration) -> bool {
+        if self.controller_company() != Some(btstack_sys::consts::COMPANY_ID_REALTEK) {
+            return true;
+        }
+        let Some(handle) = self.shared.update(|s| {
+            s.afh_in_force = false;
+            s.a2dp_con_handle
+        }) else {
+            return true;
+        };
+        if self.call(JOB_TIMEOUT, move |_, stack| stack.acl_role_central(handle)).flatten() == Some(false) {
+            tracing::info!("start stream: the device is the central of the link, not waiting for AFH");
+            return true;
+        }
+        let started = Instant::now();
+        tracing::debug!("start stream: waiting for AFH on 0x{handle:04X}");
+        loop {
+            let left = timeout.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                tracing::warn!("start stream: AFH not on after {} ms, starting without", started.elapsed().as_millis());
+                return true;
+            }
+            self.post(move |app, stack| app.read_afh_map(stack, handle));
+            self.shared.wait(left.min(Duration::from_millis(250)), true, |s| afh_wait_over(s, handle).is_some());
+            match afh_wait_over(&self.shared.lock(), handle) {
+                Some(AfhWait::Ended) => return false,
+                Some(AfhWait::Streaming) => {
+                    tracing::info!("start stream: the device started it after {} ms", started.elapsed().as_millis());
+                    return true;
+                }
+                Some(AfhWait::InForce) => {
+                    tracing::info!("start stream: AFH on after {} ms", started.elapsed().as_millis());
+                    return true;
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// AVDTP Start; waits until it is acknowledged. The first one of a busy
+    /// stream ([`BtHost::set_busy_start`]) waits for AFH before.
     pub fn start_stream(&self) -> bool {
         if !self.shared.lock().connected {
             tracing::debug!("start stream: not connected");
             return false;
+        }
+        if self.controls.first_start.swap(false, Ordering::AcqRel) {
+            let busy = self.controls.busy_start();
+            // BLUECASTER_AFH_LEARN=0 leaves the channels to the controller,
+            // BLUECASTER_QUIET_SCAN=0 keeps page scan on
+            let on = |name| std::env::var(name).map_or(true, |v| v.trim() != "0");
+            let leave = busy.is_some_and(|b| b.leave_bad_channels) && on("BLUECASTER_AFH_LEARN");
+            self.controls.leave_bad_channels.store(leave, Ordering::Release);
+            self.controls.quiet_scan.store(busy.is_some() && on("BLUECASTER_QUIET_SCAN"), Ordering::Release);
+            if busy.is_some_and(|b| !self.wait_for_afh(b.afh_wait)) {
+                tracing::debug!("start stream: link lost or cancelled while waiting for AFH");
+                return false;
+            }
+            // The device sent its own Start meanwhile: BTstack drops ours on
+            // a stream that plays, and no answer would come
+            if self.shared.lock().streaming {
+                return true;
+            }
         }
         self.shared.update(|s| s.start_done = None);
         match self.call(JOB_TIMEOUT, |app, s| app.start_stream(s)) {
@@ -2233,6 +2296,8 @@ impl BtHost {
     }
 
     pub fn disconnect(&self) {
+        self.controls.quiet_scan.store(false, Ordering::Release);
+        self.controls.leave_bad_channels.store(false, Ordering::Release);
         self.stop_stream();
         // The Suspend is answered before its channels close: they used to
         // close 1 ms after it (issue #602)
@@ -2752,6 +2817,7 @@ impl BtHost {
             s.last_connect_failure = None;
         });
         let mtu = self.media_mtu();
+        self.controls.first_start.store(true, Ordering::Release);
         self.remember_stream(&config, remote.clone());
         // Set up during our capability discovery: BTstack would take the
         // START accept for the answer it still waits for, and never stream
@@ -2988,5 +3054,30 @@ mod a2dp_from_device_tests {
         // replaces it instead of calling set_config() on an already-open stream.
         s.stream_config = Some((6, None));
         assert!(matches!(a2dp_up_from_state(&s), Some(A2dpUp::Stream((6, None)))));
+    }
+}
+
+#[cfg(test)]
+mod afh_wait_tests {
+    use super::*;
+
+    #[test]
+    fn the_wait_for_afh_ends_with_the_link_the_map_or_the_devices_own_start() {
+        let mut s = shared::State { connected: true, a2dp_con_handle: Some(0x0B), ..Default::default() };
+        assert_eq!(afh_wait_over(&s, 0x0B), None);
+        s.afh_in_force = true;
+        assert_eq!(afh_wait_over(&s, 0x0B), Some(AfhWait::InForce));
+        // The device sent its own Start, with AFH on or not
+        s.streaming = true;
+        assert_eq!(afh_wait_over(&s, 0x0B), Some(AfhWait::Streaming));
+        s.afh_in_force = false;
+        assert_eq!(afh_wait_over(&s, 0x0B), Some(AfhWait::Streaming));
+        // Another link, none, or cancelled
+        assert_eq!(afh_wait_over(&s, 0x0C), Some(AfhWait::Ended));
+        s.cancel = true;
+        assert_eq!(afh_wait_over(&s, 0x0B), Some(AfhWait::Ended));
+        s.cancel = false;
+        s.connected = false;
+        assert_eq!(afh_wait_over(&s, 0x0B), Some(AfhWait::Ended));
     }
 }

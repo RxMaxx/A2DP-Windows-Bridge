@@ -529,10 +529,13 @@ impl Session {
             }
             (signal::DISCOVER, Ok(data)) => {
                 let mut seen = [false; MAX_SEID as usize + 1];
+                // One the device streams from here is in use as well, by us
+                let ours = self.stream.as_ref().map(|s| s.remote_seid);
                 d.seps = SepInfo::parse_all(&data)
                     .into_iter()
                     .filter(|s| s.sink && s.media_type == MEDIA_AUDIO)
                     .filter(|s| !std::mem::replace(&mut seen[usize::from(s.seid)], true))
+                    .map(|s| SepInfo { in_use: s.in_use && ours != Some(s.seid), ..s })
                     .collect();
             }
             (signal::DISCOVER, Err(f)) => {

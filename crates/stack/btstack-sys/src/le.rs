@@ -885,6 +885,55 @@ impl Stack {
         status
     }
 
+    /// Accepts an incoming CIS request (the controller waits for this)
+    pub fn cis_accept(&self, cis_handle: u16) -> u8 {
+        // SAFETY: on the BTstack thread after le_init
+        let status = unsafe { ffi::bluecaster_cis_accept(cis_handle) };
+        tracing::debug!(target: "le", "CIS accept 0x{cis_handle:04X}: 0x{status:02X}");
+        status
+    }
+
+    /// Rejects an incoming CIS request
+    pub fn cis_reject(&self, cis_handle: u16) -> u8 {
+        // SAFETY: on the BTstack thread after le_init
+        let status = unsafe { ffi::bluecaster_cis_reject(cis_handle) };
+        tracing::debug!(target: "le", "CIS reject 0x{cis_handle:04X}: 0x{status:02X}");
+        status
+    }
+
+    /// Connectable advertising with the given advertising data and scan
+    /// response, each at most 31 bytes: one extended advertising set that
+    /// carries both, or legacy advertising (ADV_IND) on a controller without
+    /// extended advertising
+    pub fn sink_advertise_start(&self, adv: &[u8], scan: &[u8]) -> u8 {
+        if adv.len() > 31 || scan.len() > 31 {
+            return ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS;
+        }
+        // 100 ms to 150 ms (0.625 ms units): discoverable quickly
+        let (min, max) = (0x00A0u16, 0x00F0u16);
+        // SAFETY: on the BTstack thread after le_init; the shim copies the data
+        let status = unsafe {
+            ffi::bluecaster_sink_advertise_start(
+                adv.as_ptr(),
+                adv.len() as u16,
+                scan.as_ptr(),
+                scan.len() as u16,
+                min,
+                max,
+            )
+        };
+        tracing::debug!(target: "le", "sink advertise start: 0x{status:02X}");
+        status
+    }
+
+    /// Stops the sink's advertising
+    pub fn sink_advertise_stop(&self) -> u8 {
+        // SAFETY: on the BTstack thread after le_init
+        let status = unsafe { ffi::bluecaster_sink_advertise_stop() };
+        tracing::debug!(target: "le", "sink advertise stop: 0x{status:02X}");
+        status
+    }
+
     /// SDUs BTstack queues per CIS before it stops asking (CIS can-send-now)
     pub fn set_num_iso_packets_to_queue(&self, packets: u8) {
         tracing::debug!(target: "le", "ISO packets to queue per CIS: {packets}");
@@ -1082,7 +1131,7 @@ impl Stack {
         }
         // BTstack writes the Broadcast_Code reversed into LE Create BIG (its
         // 'K' format: big endian in memory); the code's first octet must be
-        // the first on the wire (as Android and Bumble send it), so hand it
+        // the first on the wire (as Android sends it), so hand it
         // over reversed
         let reversed = params.code.map(|mut c| {
             c.reverse();

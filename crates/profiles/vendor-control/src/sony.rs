@@ -83,16 +83,17 @@ pub const SWITCH: CodecSwitch = CodecSwitch { codecs: &[CodecKind::Ldac], ask, s
 const START: u8 = 0x3E;
 const END: u8 = 0x3C;
 const ESCAPE: u8 = 0x3D;
-const TYPE_ACK: u8 = 0x01;
-/// Commands of the first table, the only ones sent
-const TYPE_COMMAND: u8 = 0x0C;
-/// Commands of the second table: acknowledged, not read
-const TYPE_COMMAND_2: u8 = 0x0E;
+pub(super) const TYPE_ACK: u8 = 0x01;
+/// Commands of the first table, the only ones sent here
+pub(super) const TYPE_COMMAND: u8 = 0x0C;
+/// Commands of the second table: acknowledged, not read ([`super::sony_le`]
+/// uses them)
+pub(super) const TYPE_COMMAND_2: u8 = 0x0E;
 
-const PROTOCOL_INFO: [u8; 2] = [0x00, 0x00];
-const PROTOCOL_INFO_ANSWER: u8 = 0x01;
-const FUNCTIONS: [u8; 2] = [0x06, 0x00];
-const FUNCTIONS_ANSWER: u8 = 0x07;
+pub(super) const PROTOCOL_INFO: [u8; 2] = [0x00, 0x00];
+pub(super) const PROTOCOL_INFO_ANSWER: u8 = 0x01;
+pub(super) const FUNCTIONS: [u8; 2] = [0x06, 0x00];
+pub(super) const FUNCTIONS_ANSWER: u8 = 0x07;
 const ALERTS_ON: u8 = 0x94;
 const ALERT_ANSWER: u8 = 0x98;
 const ALERT: u8 = 0x99;
@@ -137,7 +138,7 @@ fn checksum(bytes: &[u8]) -> u8 {
 }
 
 /// A frame on the wire
-fn frame(kind: u8, seq: u8, payload: &[u8]) -> Vec<u8> {
+pub(super) fn frame(kind: u8, seq: u8, payload: &[u8]) -> Vec<u8> {
     let mut body = vec![kind, seq];
     body.extend((payload.len() as u32).to_be_bytes());
     body.extend(payload);
@@ -156,10 +157,10 @@ fn frame(kind: u8, seq: u8, payload: &[u8]) -> Vec<u8> {
 
 /// A frame received
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Frame {
-    kind: u8,
-    seq: u8,
-    payload: Vec<u8>,
+pub(super) struct Frame {
+    pub(super) kind: u8,
+    pub(super) seq: u8,
+    pub(super) payload: Vec<u8>,
 }
 
 /// What was between a start and an end marker, when it is a whole frame
@@ -191,13 +192,13 @@ fn unframe(escaped: &[u8]) -> Option<Frame> {
 /// Cuts the bytes received into frames: one may come in pieces, one piece
 /// may hold several
 #[derive(Default)]
-struct Frames {
+pub(super) struct Frames {
     buf: Vec<u8>,
     inside: bool,
 }
 
 impl Frames {
-    fn feed(&mut self, data: &[u8]) -> Vec<Frame> {
+    pub(super) fn feed(&mut self, data: &[u8]) -> Vec<Frame> {
         let mut out = Vec::new();
         for &b in data {
             match b {
@@ -232,7 +233,7 @@ impl Frames {
 
 /// The host's side of the sequence bits
 #[derive(Debug, Default)]
-struct Sequence {
+pub(super) struct Sequence {
     /// The bit of the next command sent (and of the one in flight)
     next: u8,
     /// The last command frame received, to tell a repeat (its ACK was lost)
@@ -241,12 +242,17 @@ struct Sequence {
 
 impl Sequence {
     fn command(&self, payload: &[u8]) -> Vec<u8> {
-        frame(TYPE_COMMAND, self.next, payload)
+        self.command_of(TYPE_COMMAND, payload)
+    }
+
+    /// A command of either table
+    pub(super) fn command_of(&self, kind: u8, payload: &[u8]) -> Vec<u8> {
+        frame(kind, self.next, payload)
     }
 
     /// An ACK received: whether it is the one for the command in flight.
     /// The next command takes its bit; one with the bit in flight is stale.
-    fn acked(&mut self, seq: u8) -> bool {
+    pub(super) fn acked(&mut self, seq: u8) -> bool {
         if seq > 1 || seq == self.next {
             return false;
         }
@@ -256,7 +262,7 @@ impl Sequence {
 
     /// A command frame received: the ACK it takes, and whether it is new
     /// (not the last one again)
-    fn received(&mut self, f: &Frame) -> (Vec<u8>, bool) {
+    pub(super) fn received(&mut self, f: &Frame) -> (Vec<u8>, bool) {
         let ack = frame(TYPE_ACK, 1 - (f.seq & 1), &[]);
         let new = self.last_in.as_ref() != Some(f);
         self.last_in = Some(f.clone());
@@ -265,7 +271,7 @@ impl Sequence {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Generation {
+pub(super) enum Generation {
     V1,
     V2,
 }
@@ -292,7 +298,7 @@ fn protocol(payload: &[u8]) -> Option<Protocol> {
 
 /// The functions listed: `07 00 count list`, a list element of one byte
 /// (first generation) or two (id, priority)
-fn functions(generation: Generation, payload: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn functions(generation: Generation, payload: &[u8]) -> Option<Vec<u8>> {
     let [FUNCTIONS_ANSWER, 0x00, count, list @ ..] = payload else { return None };
     let size = if generation == Generation::V1 { 1 } else { 2 };
     let list = list.get(..usize::from(*count) * size)?;

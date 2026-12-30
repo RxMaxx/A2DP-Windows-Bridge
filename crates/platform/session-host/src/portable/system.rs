@@ -3,34 +3,67 @@
 //! pretends: what would change something fails, what would be read is not
 //! there.
 
+#[cfg(not(target_os = "macos"))]
 use std::convert::Infallible;
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::sync::mpsc;
 
-use le_audio::mcp_model::{ChangedFn, DoneFn, MediaBackend, MediaInfo, RESULT_MEDIA_PLAYER_INACTIVE};
+use le_audio::mcp_model::MediaBackend;
+#[cfg(not(target_os = "linux"))]
+use le_audio::mcp_model::{ChangedFn, DoneFn, MediaInfo, RESULT_MEDIA_PLAYER_INACTIVE};
 
 use crate::elevation::ElevatedError;
 use crate::endpoints::{Changed, EndpointsWatch};
 #[cfg(target_os = "macos")]
 use crate::endpoints::{Msg, stopper};
+#[cfg(target_os = "macos")]
+use crate::launch_agent as autostart_entry;
+#[cfg(not(target_os = "linux"))]
 use crate::media::Key;
+#[cfg(target_os = "linux")]
+use crate::mpris;
+#[cfg(target_os = "linux")]
+use crate::xdg_autostart as autostart_entry;
 
 fn unsupported() -> Error {
     ErrorKind::Unsupported.into()
 }
 
-/// The Run value `name`: Windows' registry has those, so there is none
+/// The entry `name` that starts BlueCaster when the user signs in. Only
+/// Windows, Linux and macOS have code for one: there is none elsewhere.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn autostart_get(name: &str) -> Result<Option<String>, String> {
+    let Some(folder) = autostart_entry::folder() else { return Ok(None) };
+    autostart_entry::get(&folder, name).map_err(|e| e.to_string())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn autostart_get(_name: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn autostart_set(name: &str, command: &str) -> Result<(), String> {
+    let folder = autostart_entry::folder().ok_or_else(autostart_entry::no_folder);
+    folder.and_then(|f| autostart_entry::set(&f, name, command)).map_err(|e| e.to_string())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn autostart_set(_name: &str, _command: &str) -> Result<(), String> {
     Err(unsupported().to_string())
 }
 
 /// Ok(false): there was none
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn autostart_remove(name: &str) -> Result<bool, String> {
+    let Some(folder) = autostart_entry::folder() else { return Ok(false) };
+    autostart_entry::remove(&folder, name).map_err(|e| e.to_string())
+}
+
+/// Ok(false): there was none
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn autostart_remove(_name: &str) -> Result<bool, String> {
     Ok(false)
 }
@@ -50,15 +83,24 @@ pub(crate) fn show_volume_indicator(_up: bool) -> bool {
     false
 }
 
+/// The LE Audio media control backend: the media players of the session
+#[cfg(target_os = "linux")]
+pub(crate) fn media_backend() -> Box<dyn MediaBackend> {
+    Box::new(mpris::SessionPlayers::new())
+}
+
 /// The LE Audio media control backend: one without a player. (No backend at
 /// all would make bt-host take its simulated player, and the headset would
 /// be told of tracks that do not exist.)
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn media_backend() -> Box<dyn MediaBackend> {
     Box::new(NoPlayer)
 }
 
+#[cfg(not(target_os = "linux"))]
 struct NoPlayer;
 
+#[cfg(not(target_os = "linux"))]
 impl MediaBackend for NoPlayer {
     fn start(&mut self, _changed: ChangedFn) {}
 
@@ -79,16 +121,40 @@ impl MediaBackend for NoPlayer {
     fn seek(&mut self, _position: i32) {}
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) use mpris::send_media_key;
+
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn send_media_key(_key: Key) -> Result<(), String> {
     Err(unsupported().to_string())
 }
 
+/// Whether an application records from a capture side
+#[cfg(target_os = "macos")]
+pub(crate) struct Recorders(audio_capture::RecordingDevice);
+
+#[cfg(target_os = "macos")]
+impl Recorders {
+    /// Ok(None): the output device has no input side
+    pub(crate) fn open(device_id: &str) -> Result<Option<Recorders>, String> {
+        let device = audio_capture::RecordingDevice::open(device_id).map_err(|e| e.to_string())?;
+        Ok(device.map(Recorders))
+    }
+
+    /// False for a device that is gone
+    pub(crate) fn active(&self) -> bool {
+        self.0.active().unwrap_or(false)
+    }
+}
+
 /// Who records from a capture side. [`Recorders::open`] always fails for now,
 /// so no value of this type exists
+#[cfg(not(target_os = "macos"))]
 pub(crate) struct Recorders {
     never: Infallible,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Recorders {
     /// An error rather than "no capture side", which is not known
     pub(crate) fn open(_device_id: &str) -> Result<Option<Recorders>, String> {
@@ -162,16 +228,24 @@ mod tests {
 
     #[test]
     fn what_only_windows_has_is_refused_or_absent() {
-        assert_eq!(LocalHost.autostart_get("BlueCaster"), Ok(None));
-        assert!(LocalHost.autostart_set("BlueCaster", "x").is_err());
-        assert_eq!(LocalHost.autostart_remove("BlueCaster"), Ok(false));
+        // Linux and macOS have it (xdg_autostart, launch_agent). Not asked
+        // here: this host's entry is the user's own, and the tests of those
+        // two use a folder of their own
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            assert_eq!(LocalHost.autostart_get("BlueCaster"), Ok(None));
+            assert!(LocalHost.autostart_set("BlueCaster", "x").is_err());
+            assert_eq!(LocalHost.autostart_remove("BlueCaster"), Ok(false));
+        }
         assert!(matches!(LocalHost.run_setup(Path::new("x"), &[]), Err(ElevatedError::Failed(_))));
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         assert!(LocalHost.watch_endpoints(Box::new(|| {})).is_err());
         assert!(LocalHost.watch_recording("x", std::time::Duration::from_millis(50)).is_err());
     }
 
-    /// Not the simulated player, which only a dry run gets
+    /// Not the simulated player, which only a dry run gets. Linux has the
+    /// session's players (tests/mpris.rs).
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn the_media_backend_has_no_player() {
         assert!(LocalHost.media_backend(true).is_none());

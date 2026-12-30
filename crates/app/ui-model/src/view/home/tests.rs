@@ -66,6 +66,7 @@ fn snapshot() -> Snapshot {
         v1_running: false,
         verbose: None,
         crashes: Vec::new(),
+        works_report: None,
         audio_endpoints: 0,
         vendors: Vec::new(),
         hid_devices: Vec::new(),
@@ -75,6 +76,7 @@ fn snapshot() -> Snapshot {
         hid_rolled_back: None,
         hid_health: None,
         sink: None,
+        le_sink: None,
         outputs: Vec::new(),
         outputs_channel: String::new(),
         pc_link: None,
@@ -82,6 +84,7 @@ fn snapshot() -> Snapshot {
         rate_test: None,
         service_mode: false,
         hotkeys_failed: Vec::new(),
+        tray: false,
         codec_catalogue: Vec::new(),
     }
 }

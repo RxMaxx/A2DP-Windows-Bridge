@@ -12,16 +12,29 @@ use crate::view::stream::status_text;
 
 /// No profile yet, or no adapter with the WinUSB driver
 pub fn needs_setup(profiles: &[Profile], adapters: &[AdapterInfo]) -> bool {
-    profiles.is_empty() || !adapters.iter().any(|a| a.driver.usable())
+    profiles.is_empty() || !adapters.iter().any(|a| a.usable())
 }
 
-pub const STEP_KEYS: [&str; 4] =
-    ["ui.setup.step_adapter", "ui.setup.step_driver", "ui.setup.step_device", "ui.setup.step_general"];
-/// Each step's heading; the last two have headings of their own below it
-pub const HEADING_KEYS: [&str; 4] =
-    ["ui.setup.adapter_intro", "ui.setup.selected_adapter", "ui.setup.step_device", "ui.setup.step_general"];
+/// The steps' names. `drivers`: an adapter needs a driver of its own here
+/// (WinUSB); elsewhere the second step is about the firmware alone.
+pub fn step_keys(drivers: bool) -> [&'static str; LAST + 1] {
+    let driver = if drivers { "ui.setup.step_driver" } else { "ui.adapter.firmware" };
+    ["ui.setup.step_adapter", driver, "ui.setup.step_device", "ui.setup.step_general"]
+}
+
+/// The step's heading; the last two have headings of their own below it.
+/// `system_adapters`: an adapter the system uses will do, too.
+pub fn heading_key(step: usize, system_adapters: bool) -> &'static str {
+    match step {
+        0 if system_adapters => "ui.setup.step_adapter",
+        0 => "ui.setup.adapter_intro",
+        1 => "ui.setup.selected_adapter",
+        DEVICE_STEP => "ui.setup.step_device",
+        _ => "ui.setup.step_general",
+    }
+}
 pub const DEVICE_STEP: usize = 2;
-pub const LAST: usize = STEP_KEYS.len() - 1;
+pub const LAST: usize = 3;
 
 /// The step's heading is shown (the device and last steps have headings of
 /// their own; theirs is for screen readers only)
@@ -33,7 +46,9 @@ pub fn heading_shown(step: usize) -> bool {
 /// with the same driver a Realtek chip goes before the others, so that a
 /// PC's built-in adapter (often Intel) is not the one chosen by default
 pub fn supported_first(list: &[AdapterInfo]) -> Vec<AdapterInfo> {
-    let usable = usable_first(list);
+    let mut usable = usable_first(list);
+    // Listed only so that its driver can be restored
+    usable.retain(|a| !a.not_bluetooth());
     // Stable sort: within usable_first's driver rank, Realtek first, else as listed
     let rank = |a: &AdapterInfo| match a.driver {
         DriverKind::Winusb | DriverKind::OwnDriver => 0,
@@ -52,7 +67,7 @@ pub fn chosen_adapter(list: &[AdapterInfo], chosen: Option<&str>) -> Option<Adap
     let list = supported_first(list);
     list.iter()
         .find(|a| Some(a.instance_id.as_str()) == chosen)
-        .or_else(|| list.iter().find(|a| a.driver.usable() && adapter_supported(a)))
+        .or_else(|| list.iter().find(|a| a.usable() && adapter_supported(a)))
         .or_else(|| list.iter().find(|a| adapter_supported(a)))
         .or(list.first())
         .cloned()
@@ -66,7 +81,7 @@ pub fn can_next(step: usize, v1_running: bool, adapter: Option<&AdapterInfo>) ->
     }
     match step {
         0 => adapter.is_some(),
-        1 => adapter.is_some_and(|a| a.driver.usable()),
+        1 => adapter.is_some_and(|a| a.usable()),
         // Audio devices can be added later (issue #86)
         _ => true,
     }
@@ -79,7 +94,7 @@ pub fn turns_startup_on(first: bool, start_with_windows: bool, start_minimized: 
     first && !(start_with_windows && start_minimized)
 }
 
-/// What the driver step's one button does for an adapter
+/// What the driver step's one button does for an adapter ([`driver_plan`])
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DriverPlan {
     /// It switches the driver to WinUSB (an administrator prompt)
@@ -91,8 +106,10 @@ pub struct DriverPlan {
     pub todo: bool,
 }
 
-pub fn driver_plan(a: &AdapterInfo) -> DriverPlan {
-    let needs_driver = !a.driver.usable();
+/// The [`DriverPlan`] of `a`. `drivers`: this system has drivers to switch
+/// (WinUSB).
+pub fn driver_plan(a: &AdapterInfo, drivers: bool) -> DriverPlan {
+    let needs_driver = drivers && !a.driver.usable();
     let needs_firmware = a.firmware_present == Some(false);
     DriverPlan {
         needs_driver,
@@ -261,7 +278,7 @@ mod tests {
     #[test]
     fn one_button_switches_the_driver_and_downloads_the_firmware() {
         let a = chosen_adapter(&fresh(), None).unwrap();
-        let plan = driver_plan(&a);
+        let plan = driver_plan(&a, true);
         assert_eq!(plan, DriverPlan { needs_driver: true, needs_firmware: true, manual_firmware: false, todo: true });
         // After the driver change, the firmware the list then names
         let assigned = winusb(a.clone());
@@ -271,12 +288,16 @@ mod tests {
         assert_eq!(after_assign(&[], &a).driver, DriverKind::Bluetooth);
         // Ready: nothing left to do
         let ready = AdapterInfo { firmware_present: Some(true), ..assigned };
-        assert!(!driver_plan(&ready).todo);
+        assert!(!driver_plan(&ready, true).todo);
         assert_eq!(firmware_to_download(&ready), None);
         // Firmware BlueCaster cannot fetch: the manual way
         let manual = AdapterInfo { firmware_download: false, ..winusb(a) };
-        let plan = driver_plan(&manual);
+        let plan = driver_plan(&manual, true);
         assert!(plan.manual_firmware && !plan.todo);
+        // No driver to switch on the other systems
+        assert!(!driver_plan(&AdapterInfo { firmware_present: None, ..manual.clone() }, false).todo);
+        let other = AdapterInfo { driver: DriverKind::Other, firmware_present: None, ..manual.clone() };
+        assert!(driver_plan(&other, true).needs_driver && !driver_plan(&other, false).todo);
         assert_eq!(firmware_to_download(&manual), None);
     }
 
@@ -320,12 +341,14 @@ mod tests {
 
     #[test]
     fn four_steps_with_their_titles() {
-        let titles: Vec<String> = STEP_KEYS.iter().map(|k| t(k)).collect();
+        let titles = step_keys(true).map(t);
         assert_eq!(
             titles,
             ["Choose the adapter", "Driver and firmware", "Find your audio devices", "General Settings"]
         );
-        assert_eq!(LAST, 3);
+        // Without a driver to switch, and where the system may use the adapter
+        assert_eq!(t(step_keys(false)[1]), "Firmware");
+        assert_eq!((heading_key(0, false), heading_key(0, true)), ("ui.setup.adapter_intro", "ui.setup.step_adapter"));
         assert!(heading_shown(0) && heading_shown(1) && !heading_shown(DEVICE_STEP) && !heading_shown(LAST));
     }
 

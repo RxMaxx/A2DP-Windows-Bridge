@@ -25,17 +25,17 @@
 //! le-decode thread -> the output [`crate::voice`] resolves: the voice
 //! link's renderer at the source rate, or a WAV file).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::le_request::LeRequest;
-use audio_capture::{Format, Running};
+use audio_capture::{ClockRate, Format, Running};
 use bt_api::{GattClient, Host, LeAddr, LeCentral, LeDeviceId, LeStreamRequest, LeStreamStarted};
 use le_audio::broadcast::{self, BroadcastConfig};
 use le_audio::defs::{LOCATION_FRONT_LEFT, LOCATION_FRONT_RIGHT};
 use le_audio::plan::StreamPlan;
 use le_audio::sdu_queue::SduSet;
-use media_queue::{LeRxHandle, LinkStats};
+use media_queue::{LeRxHandle, LeSduSink, LinkStats};
 use pipeline::BufferPreset;
 use pipeline::le::{LePipeline, LePipelineConfig};
 use pipeline::le_rx::{LeRxPipeline, MicCounters, PcmOut};
@@ -302,6 +302,29 @@ pub enum LeAudioTo {
     Broadcast,
 }
 
+/// The stream's queue, whose clock BlueCaster's own cable follows. The
+/// encode thread then has nothing to correct, and no sample is resampled.
+struct PacedSink {
+    sink: LeSduSink,
+    /// Known once the capture runs
+    clock: Arc<OnceLock<ClockRate>>,
+}
+
+impl pipeline::le::SduSink for PacedSink {
+    fn pacing_ppm(&self) -> i32 {
+        let ppm = self.sink.pacing_ppm();
+        if self.clock.get().is_some_and(|c| c.follow(ppm)) { 0 } else { ppm }
+    }
+
+    fn push(&self, set: SduSet) {
+        self.sink.push(set);
+    }
+
+    fn spare(&self) -> Option<SduSet> {
+        self.sink.spare()
+    }
+}
+
 impl LeAudioPath {
     /// Starts capture and encoding for the stream `started` (`to`: a
     /// device or a broadcast; `mix`: the matrix mixer, else the fixed
@@ -319,6 +342,8 @@ impl LeAudioPath {
     ) -> Result<LeAudioPath, String> {
         let plan = &started.status.plan;
         let rate = plan.top_sampling_hz();
+        let clock = Arc::new(OnceLock::new());
+        let sink = PacedSink { sink: started.sink.clone(), clock: clock.clone() };
         let path = CapturePath::start(source, rate, &Overrides, |format, channel_mask| {
             tracing::info!(
                 "LE Audio: capture {} Hz, {} channel(s), {:?} -> LC3 at {rate} Hz",
@@ -343,11 +368,14 @@ impl LeAudioPath {
                     gain,
                     channels,
                 },
-                started.sink.clone(),
+                sink,
                 stats,
             )
             .map(|e| encode(e, LePipeline::stop))
         })?;
+        if let Some(running) = path.running() {
+            let _ = clock.set(running.clock());
+        }
         Ok(LeAudioPath { path, rate })
     }
 
@@ -838,7 +866,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
     }
     let mut restart_failures = 0u32;
     let host = loop {
-        if stopped() || (wait_first && !inner.auto_reconnect()) {
+        if stopped() || (wait_first && !inner.reconnects(req.device)) {
             return false;
         }
         if inner.power.suspending() {
@@ -1015,11 +1043,13 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
     let mic_live = std::cell::Cell::new(asks.borrow().0.conversational);
     // `skip`: members of the set on their way off, left out (they join later)
     let connect_and_stream = |how: SetUp, skip: &[[u8; 6]]| -> Result<LeStreamStarted, Msg> {
-        // The earbuds start anew: the shift set by ear was the last stream's.
-        // Mono, the help for setting it, stays until the next connection
-        pipeline::le::set_channel_shift(0);
-        if how == SetUp::First {
-            pipeline::le::set_mono(false);
+        // The trim set by ear is this device's over LE Audio: another one's,
+        // or a classic stream's, ends here
+        crate::matrix_mix::enter_tws_mode(crate::matrix_mix::TwsMode::Le, req.device);
+        // Earbuds that connect again start out of step anew. How loud each
+        // plays, and Mono, stay
+        if how != SetUp::First {
+            pipeline::le::set_channel_shift(0);
         }
         // (a rejoin keeps the status "earbud back" its caller shows)
         if how != SetUp::Rejoin {
@@ -1143,7 +1173,6 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
     // member back failed to join, or all of it again): nothing is looked
     // for or connected
     let stream_to = |ids: Vec<LeDeviceId>| -> Result<LeStreamStarted, Msg> {
-        pipeline::le::set_channel_shift(0);
         host.le_set_member_wait(Some(Duration::ZERO));
         let mut asked = ask(mic_live.get() && !mic_refused.get());
         let mut r = host.le_start_stream(ids.clone(), asked.clone(), &le_silence_set);
@@ -1192,7 +1221,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
     if wait_first {
         let mut members = devices.clone();
         members.extend(other_set_members(inner, &*host, req.device, &devices));
-        match wait_for_device(inner, &*host, &members) {
+        match wait_for_device(inner, &*host, req.device, &members) {
             LeWait::Back(_) => {
                 tracing::info!("the headphones are back, resuming");
                 inner.notify(StreamState::Connecting, Msg::new("status.device_back"));
@@ -1206,7 +1235,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
                 } else {
                     inner.shutdown_host();
                 }
-                return !stopped() && inner.auto_reconnect();
+                return !stopped() && inner.reconnects(req.device);
             }
             LeWait::Ended => return false,
         }
@@ -1333,6 +1362,9 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
     // Saved under a private address before its first pairing: under its
     // identity from now on, one device with its classic side (issue #827)
     inner.learn_le_identity(&*host, &req.device, &started.status.devices);
+    inner.start_sony_le(host.clone());
+    let _earbuds = crate::stream::EarbudsMark(inner);
+    inner.earbuds_le_playing(&started.status.devices, true);
 
     // Windows volume <-> headset volume through the VCP module
     let mut sync_volume = source != SourceRequest::TestTone && req.volume_sync != VolumeSync::Off;
@@ -1345,6 +1377,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
     let mut lost_for_good = false;
     let mut restart_while_waiting = false;
     let mut discontinuities = DiscontinuityLog::default();
+    let mut driver_health = crate::health::LeDriverHealth::start();
     // The headset volume (VCP) for the volume slider (issue #86: disabled
     // while LE Audio streamed), as AVRCP's reports are for classic devices
     let mut shown_volume = None;
@@ -1501,6 +1534,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
         }
         output_mute.tick(mutes_output);
         discontinuities.tick(audio.as_ref().map_or(0, LeAudioPath::discontinuities));
+        driver_health.tick();
         if let Some(why) = mic.as_ref().and_then(LeMicPath::ended) {
             // The stream goes on without it until it is set up again
             tracing::warn!("LE Audio: the microphone output ended ({why}), streaming without it");
@@ -1802,6 +1836,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
                         }
                     };
                     report(&started, audio.as_ref(), mic_note.as_ref(), &source);
+                    inner.earbuds_le_playing(&started.status.devices, false);
                     continue;
                 }
                 None => rejoin.restored(Instant::now(), false),
@@ -1810,7 +1845,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
 
         // A device or CIS went away: tear down and set it up again
         tracing::debug!("le stream: lost after {} s of the session", session_start.elapsed().as_secs());
-        if !inner.auto_reconnect() {
+        if !inner.reconnects(req.device) {
             tracing::info!("LE Audio stream lost: reconnecting is off, the session ends");
             // Not connected again by a Bluetooth restart either
             inner.waiting_for_device();
@@ -1873,7 +1908,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
                     switch_default_again = true;
                 }
                 output_mute.tick(false);
-                let back = match wait_for_device(inner, &*host, &members) {
+                let back = match wait_for_device(inner, &*host, req.device, &members) {
                     LeWait::Back(a) => a,
                     LeWait::RestartStack => {
                         restart_while_waiting = true;
@@ -1925,7 +1960,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
             if restored.is_none()
                 && !off
                 && !stopped()
-                && inner.auto_reconnect()
+                && inner.reconnects(req.device)
                 && !inner.power.suspending()
                 && !inner.power.stale()
                 && !host.stalled()
@@ -1994,6 +2029,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
             switch_default_again = false;
         }
         report(&started, audio.as_ref(), mic_note.as_ref(), &source);
+        inner.earbuds_le_playing(&started.status.devices, true);
     }
 
     // Still looking for or connecting a member: the stop cancels that
@@ -2007,6 +2043,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
         stopped(),
         le_stats_line(&host.le_stream_stats())
     );
+    driver_health.finish();
     if let Some(a) = audio.take() {
         a.stop();
     }
@@ -2023,7 +2060,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
     inner.set_le_stream(None);
     if !lost_for_good {
         ready();
-    } else if !inner.auto_reconnect() {
+    } else if !inner.reconnects(req.device) {
         // As the A2DP stream: free for the phone the headphones may go to
         inner.shutdown_host();
     } else if restart_while_waiting {
@@ -2035,7 +2072,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
         } else {
             inner.shutdown_host();
         }
-        return !stopped() && inner.auto_reconnect();
+        return !stopped() && inner.reconnects(req.device);
     }
     false
 }
@@ -2353,6 +2390,7 @@ fn broadcast_once(
     let mut output_mute = OutputMute::new();
     output_mute.tick(mutes_output);
     let mut discontinuities = DiscontinuityLog::default();
+    let mut driver_health = crate::health::LeDriverHealth::start();
     // The transport lost the adapter (a reset or unplugged one), or the PC
     // slept: the stack reports no end of the broadcast, it just stops
     let adapter_gone = || host.stalled() || inner.power.stale();
@@ -2476,6 +2514,7 @@ fn broadcast_once(
             inner.send_event(crate::service::ServiceEvent::Volume(level));
         }
         discontinuities.tick(audio.discontinuities());
+        driver_health.tick();
         if adapter_gone() {
             adapter_lost = true;
             break;
@@ -2496,6 +2535,7 @@ fn broadcast_once(
         stopped(),
         le_stats_line(&host.le_stream_stats())
     );
+    driver_health.finish();
     if !capture_failed {
         audio.stop();
     }
@@ -2776,13 +2816,14 @@ enum LeWait {
 /// The headphones were turned off: waits until one of `devices` (the
 /// earbuds of a set) advertises again: its address. `RestartStack` when
 /// sleep or a stalled/unresponsive controller requires a fresh stack so
-/// waiting can continue; `Ended` when stopped or automatic reconnecting is off.
-fn wait_for_device(inner: &Inner, host: &dyn Host, devices: &[[u8; 6]]) -> LeWait {
+/// waiting can continue; `Ended` when stopped or automatic reconnecting is off
+/// (for `device`, the session's, too).
+fn wait_for_device(inner: &Inner, host: &dyn Host, device: [u8; 6], devices: &[[u8; 6]]) -> LeWait {
     inner.waiting_for_device();
     let t = Instant::now();
     let mut last_probe = Instant::now();
     let outcome = loop {
-        if inner.stop_requested() || !inner.auto_reconnect() {
+        if inner.stop_requested() || !inner.reconnects(device) {
             break LeWait::Ended;
         }
         if inner.power.suspending() || inner.power.stale() || host.stalled() {

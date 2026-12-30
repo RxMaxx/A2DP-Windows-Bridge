@@ -296,10 +296,11 @@ impl Asha for StackHost {
         &self,
         addr: LeAddr,
         name: &str,
+        within: Duration,
         timeout: Duration,
         link: LeLinkParams,
     ) -> Result<LeDeviceId, (String, u8)> {
-        self.connect_hearing_aid(addr, name, timeout, link)
+        self.connect_hearing_aid(addr, name, within, timeout, link)
     }
 
     fn asha_prepare_link(&self, device: LeDeviceId) -> bool {

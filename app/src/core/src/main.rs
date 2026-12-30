@@ -2,7 +2,8 @@
 //! (windows/start.rs) it is the resident process (core service, tray, IPC
 //! for the UI), and `--cli` runs the command line instead (same core, no
 //! tray, and the IPC only with `--ipc`). On other systems
-//! (portable/start.rs) the resident process has no tray.
+//! (portable/start.rs) the resident process shows a tray icon on Linux
+//! (portable/tray.rs), and none on macOS.
 //!
 //! A module declared for Windows alone below belongs to the tray, the
 //! session agent or the Windows service. What the other modules need of
@@ -11,6 +12,7 @@
 #![forbid(unsafe_code)]
 #![windows_subsystem = "windows"]
 
+mod adapter_switch;
 mod bundle;
 mod classic;
 mod cli;
@@ -30,6 +32,7 @@ mod idle_listen;
 mod logging;
 mod os;
 mod pairing;
+mod play_record;
 mod quit;
 mod resync;
 mod rfcomm;
@@ -68,6 +71,12 @@ mod service_host;
 mod service_setup;
 #[cfg(windows)]
 mod tray_image;
+#[cfg(any(windows, target_os = "linux"))]
+mod tray_menu;
+
+#[cfg(target_os = "linux")]
+#[path = "portable/tray.rs"]
+mod tray;
 
 use pipeline::path_thread;
 

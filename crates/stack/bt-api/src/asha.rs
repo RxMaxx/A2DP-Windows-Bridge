@@ -102,12 +102,14 @@ pub trait Asha: Send + Sync {
     /// starts with `link`, the parameters a hearing aid streams with (one may
     /// drop a link that does not), and a link that fails to be established is
     /// not connected again here: the hearing aid may advertise with a new
-    /// address after it. Err: why, and the HCI status or reason that ended
-    /// the attempt (0: none).
+    /// address after it. For the same reason it gives up
+    /// ([`crate::LE_NO_LINK`]) when the link is not up after `within`. Err:
+    /// why, and the HCI status or reason that ended the attempt (0: none).
     fn le_connect_hearing_aid(
         &self,
         addr: LeAddr,
         name: &str,
+        within: Duration,
         timeout: Duration,
         link: LeLinkParams,
     ) -> Result<LeDeviceId, (String, u8)>;
@@ -216,6 +218,7 @@ mod tests {
             _: LeAddr,
             _: &str,
             _: Duration,
+            _: Duration,
             link: LeLinkParams,
         ) -> Result<LeDeviceId, (String, u8)> {
             if link.interval == INTERVAL_20_MS { Ok(LeDeviceId(3)) } else { Err(("dropped".into(), 0x3E)) }
@@ -252,7 +255,7 @@ mod tests {
         let found = host.le_find_hearing_aid([5; 6], None, wait).unwrap();
         let link =
             LeLinkParams { interval: INTERVAL_20_MS, latency: LATENCY, supervision_timeout: SUPERVISION_TIMEOUT };
-        let device = host.le_connect_hearing_aid(found.addr, "", wait, link).unwrap();
+        let device = host.le_connect_hearing_aid(found.addr, "", wait, wait, link).unwrap();
         assert_eq!(host.asha_link_interval(device), None);
         assert!(host.asha_prepare_link(device));
         assert_eq!(host.asha_link_interval(device), Some(INTERVAL_20_MS));

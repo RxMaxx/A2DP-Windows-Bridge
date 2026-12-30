@@ -24,6 +24,7 @@ pub mod idle_suspend;
 pub mod le;
 pub mod le_channels;
 pub mod le_rx;
+pub mod le_sink;
 pub mod loss_resync;
 pub mod measure;
 pub mod mic_monitor;
@@ -137,12 +138,19 @@ impl CaptureInput {
     /// Captured audio (whole frames of the pipeline's input format). Dropped
     /// and counted when the encoder fell behind and the ring is full.
     pub fn push(&mut self, data: &[u8]) {
+        self.push_held(data, 0);
+    }
+
+    /// [`push`](CaptureInput::push) for audio held back `held_us` since its
+    /// capture (More headphones' delays): its capture time is that much
+    /// earlier, so the measurement's clicks are held back with it
+    pub fn push_held(&mut self, data: &[u8], held_us: u32) {
         if !data.is_empty() && self.control.idle.load(Ordering::Acquire) {
             self.control.returning.store(true, Ordering::Release);
         }
         let frames = (data.len() / self.frame_bytes) as u64;
         self.stats.capture_frames.fetch_add(frames, Ordering::Relaxed);
-        if !self.write(data) {
+        if !self.write(data, held_us) {
             self.stats.capture_dropped_frames.fetch_add(frames, Ordering::Relaxed);
             self.control.overflows.fetch_add(1, Ordering::Relaxed);
         }
@@ -182,28 +190,29 @@ impl CaptureInput {
                 false
             };
             if done {
-                self.written(n);
+                self.written(n, 0);
             }
             left -= n;
         }
         self.encode_thread.unpark();
     }
 
-    fn write(&mut self, data: &[u8]) -> bool {
+    fn write(&mut self, data: &[u8], held_us: u32) -> bool {
         let Ok(mut chunk) = self.producer.write_chunk(data.len()) else { return false };
         let (a, b) = chunk.as_mut_slices();
         let first = a.len();
         a.copy_from_slice(&data[..first]);
         b.copy_from_slice(&data[first..]);
         chunk.commit_all();
-        self.written(data.len());
+        self.written(data.len(), held_us);
         self.encode_thread.unpark();
         true
     }
 
-    /// `bytes` more written into the ring, now
-    fn written(&self, bytes: usize) {
-        self.control.capture_clock.written((bytes / self.frame_bytes.max(1)) as u64, clicks::now_us());
+    /// `bytes` more written into the ring now, captured `held_us` ago
+    fn written(&self, bytes: usize, held_us: u32) {
+        let at = clicks::now_us().saturating_sub(held_us.into());
+        self.control.capture_clock.written((bytes / self.frame_bytes.max(1)) as u64, at);
     }
 
     pub fn frame_bytes(&self) -> usize {
@@ -570,6 +579,12 @@ fn encode_thread(
         tracing::info!("encode thread: matrix mixer: {in_ch} ch (mask 0x{channel_mask:x}), 2 outputs ({part:?})");
         mix::Mixer::new(h, in_ch, channel_mask, part.outputs(), input.sample_rate)
     });
+    // A classic stream folds the earbud by-ear trim (Tools > TWS shift and
+    // balance) into the front pair, kept apart from the matrix; LE uses its own
+    // atomics instead
+    if let Some(m) = mixer.as_deref_mut() {
+        m.enable_pair_trim();
+    }
     let first = part.first_lane();
     let mut slot = mixer.is_some().then(|| spatial::SpatialSlot::new(in_ch, round_frames));
     let mut eq_buf =
@@ -995,7 +1010,7 @@ fn convert_round(
             let mut all = [0.0; le::LANES];
             all[first] = out[0];
             all[first + 1] = out[out_ch - 1];
-            m.post(&mut all);
+            m.post(&mut all, true);
             if out_ch == 2 {
                 out.copy_from_slice(&all[first..first + 2]);
             } else {

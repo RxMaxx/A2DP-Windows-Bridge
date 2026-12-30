@@ -146,6 +146,8 @@ pub struct Sharing {
     pub peers: Vec<String>,
     /// It may see and connect to all others too
     pub all: bool,
+    /// Voice links work, for both hosts
+    pub voice: bool,
 }
 
 /// Both modes: a device's choices ([`Settings::device_modes`])
@@ -170,6 +172,10 @@ pub struct DeviceModes {
     /// own), their settings kept
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub eq_off: bool,
+    /// BlueCaster never connects the device by itself, on either side
+    /// ([`Settings::auto_connects`], Discussion #834)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_auto_connect: bool,
 }
 
 impl DeviceModes {
@@ -238,6 +244,11 @@ pub struct Settings {
     /// what the codec runs with and the battery. On by default.
     #[serde(default = "default_true")]
     pub notify_connected: bool,
+    /// Home asks for a device report once headphones have worked without
+    /// trouble for a while. Off: nothing is asked, and no playing time is
+    /// recorded. On by default.
+    #[serde(default = "default_true")]
+    pub ask_device_report: bool,
     /// The low-battery notification: below this level (percent; 20, 10
     /// or 5), 0: never (issue #86)
     #[serde(default = "default_battery_low")]
@@ -371,6 +382,9 @@ pub struct Settings {
     pub shared_radio_peers: Vec<SharedPeer>,
     /// It may see and connect to all other LE devices nearby too
     pub shared_radio_all: bool,
+    /// Voice links while sharing (calls, headset microphones), for both hosts:
+    /// not tested on real adapters yet, so off by default
+    pub shared_radio_voice: bool,
     /// Developer mode: overrides of the codec and media path (in force only
     /// while debug_mode is on)
     pub dev_overrides: codec::dev::DevOverrides,
@@ -758,6 +772,7 @@ impl Default for Settings {
             flyout_with_quick_settings: false,
             device_order: default_device_order(),
             notify_connected: true,
+            ask_device_report: true,
             battery_low_percent: default_battery_low(),
             resync_hotkey: String::new(),
             hotkeys: BTreeMap::new(),
@@ -793,6 +808,7 @@ impl Default for Settings {
             shared_radio_adapter: String::new(),
             shared_radio_peers: Vec::new(),
             shared_radio_all: false,
+            shared_radio_voice: false,
             dev_overrides: codec::dev::DevOverrides::default(),
             dev_vendors: Default::default(),
             dev_log: DevLog::default(),
@@ -989,6 +1005,7 @@ impl Settings {
             adapter: self.shared_radio_adapter.clone(),
             peers,
             all,
+            voice: self.shared_radio_voice,
         })
     }
 
@@ -1014,6 +1031,18 @@ impl Settings {
     /// may be a stream's source: developer mode with Choose tools > A2DP sink on
     pub fn a2dp_sink(&self) -> bool {
         self.debug_mode && self.dev_features.a2dp_sink
+    }
+
+    /// BlueCaster's own virtual audio cable may be a stream's source, read
+    /// from its driver
+    pub fn own_cable(&self) -> bool {
+        self.debug_mode && self.dev_features.own_cable
+    }
+
+    /// The LE Audio sink tool (Tools) may run: developer mode
+    /// with Features > LE Audio sink on
+    pub fn le_audio_sink(&self) -> bool {
+        self.debug_mode && self.dev_features.le_audio_sink
     }
 
     /// Tools > Bit rate test offered (issue #897)
@@ -1076,6 +1105,14 @@ impl Settings {
         self.mute_output && self.volume_mixer && self.debug_mode
     }
 
+    /// BlueCaster may connect the device at `address` by itself: at startup,
+    /// after a lost connection or sleep, and when the device comes back.
+    /// Within what `auto_reconnect` and `connect_at_startup` allow; Connect
+    /// works either way.
+    pub fn auto_connects(&self, address: &str) -> bool {
+        !self.device_modes.get(&address.trim().to_uppercase()).is_some_and(|m| m.no_auto_connect)
+    }
+
     /// The pages for headphones out of range in force: as set in developer
     /// mode, [`AwayReconnect::Standard`] for everyone else (a page takes
     /// headphones from a phone they went to meanwhile)
@@ -1106,12 +1143,14 @@ impl Settings {
     }
 
     /// A source as a stream or a broadcast takes it: what the A2DP sink tool
-    /// receives only while the tool may run ([`Settings::a2dp_sink`]), System
-    /// Loopback without it
+    /// receives only while the tool may run ([`Settings::a2dp_sink`]), the
+    /// own cable only with its feature ([`Settings::own_cable`]), System
+    /// Loopback without them
     pub fn received_source(&self, source: crate::stream::SourceRequest) -> crate::stream::SourceRequest {
-        use crate::stream::SourceRequest::{Received, SystemLoopback};
+        use crate::stream::SourceRequest::{Cable, Received, SystemLoopback};
         match source {
             Received if !self.a2dp_sink() => SystemLoopback,
+            Cable { .. } if !self.own_cable() => SystemLoopback,
             other => other,
         }
     }
@@ -1182,8 +1221,8 @@ mod tests {
         };
         assert_eq!(s.shared_radio(), None);
         s.debug_mode = true;
-        let mut sharing =
-            Sharing { adapter: "8087:0033".into(), peers: vec!["AC:8E:BD:28:83:A3".to_owned()], all: false };
+        let peers = vec!["AC:8E:BD:28:83:A3".to_owned()];
+        let mut sharing = Sharing { adapter: "8087:0033".into(), peers, all: false, voice: false };
         assert_eq!(s.shared_radio(), Some(sharing.clone()));
         // Off, or with no peripherals: none; the list stays
         s.shared_radio_enabled = false;
@@ -1195,6 +1234,9 @@ mod tests {
         s.shared_radio_all = true;
         sharing.peers.clear();
         sharing.all = true;
+        assert_eq!(s.shared_radio(), Some(sharing.clone()));
+        s.shared_radio_voice = true;
+        sharing.voice = true;
         assert_eq!(s.shared_radio(), Some(sharing));
         s.shared_radio_adapter.clear();
         assert_eq!(s.shared_radio(), None);
@@ -1375,6 +1417,21 @@ mod tests {
     }
 
     #[test]
+    fn the_own_cable_is_a_source_only_with_its_feature() {
+        use crate::stream::SourceRequest;
+        let cable = SourceRequest::Cable { number: Some(1) };
+        let mut s = Settings::default();
+        assert!(!s.dev_features.own_cable, "off by default");
+        s.debug_mode = true;
+        assert_eq!(s.source_in_force(cable.clone()), SourceRequest::SystemLoopback);
+        s.dev_features.own_cable = true;
+        assert_eq!(s.source_in_force(cable.clone()), cable);
+        s.debug_mode = false;
+        assert_eq!(s.source_in_force(cable.clone()), SourceRequest::SystemLoopback);
+        assert_eq!(s.received_source(cable), SourceRequest::SystemLoopback);
+    }
+
+    #[test]
     fn a_profile_packet_size_limit_counts_only_in_developer_mode() {
         let mut s = Settings::default();
         assert_eq!(s.media_payload_limit(679), MEDIA_PAYLOAD_LIMIT_DEFAULT);
@@ -1457,6 +1514,7 @@ mod tests {
         assert!(!s.media_keys);
         assert!(s.minimize_to_tray);
         assert!(s.notify_connected);
+        assert!(s.ask_device_report);
         assert_eq!(s.battery_low_percent, 20);
         assert_eq!(s.legacy_max_media_payload(), 1500);
         assert!(s.le_audio_experimental);

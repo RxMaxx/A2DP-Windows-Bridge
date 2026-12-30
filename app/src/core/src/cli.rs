@@ -113,7 +113,10 @@ Usage: bluecaster-core --cli [-d XX:XX:XX:XX:XX:XX] [options]
   -m <mode>             capture: loopback (default), virtual, app, bluetooth (with
                         --a2dp-sink: what the sink receives; in place of --test-tone),
                         pc_link (what another PC sends over the PC audio link, on
-                        --pc-link-port; in place of --test-tone)
+                        --pc-link-port; in place of --test-tone), cable
+                        (BlueCaster's own virtual audio cable, read from its
+                        driver; needs an elevated prompt; --audio-device is
+                        its number, default the lowest)
   --audio-device <id>   render device for -m virtual (default on Linux:
                         BlueCaster's own output device)
   --app <exe>           executable for -m app
@@ -130,7 +133,7 @@ Usage: bluecaster-core --cli [-d XX:XX:XX:XX:XX:XX] [options]
   --afh <policy>        auto, off or Wi-Fi channels to avoid such as 6,11;
                         blend-mild, blend-medium, blend-strong
   --remote-sink <host[:port]|auto>
-                        statistics of a measuring receiver (tools/linux_sink);
+                        statistics of a measuring receiver (tools/bluecaster-sink);
                         without -d, stream to that receiver
   --scan [seconds]      list nearby devices and exit (with --le-audio: the LE
                         Audio devices too; with --asha: scan first, then
@@ -147,7 +150,7 @@ LE Audio (experimental, LC3 over LE isochronous channels):
   --le-device <address> another device of the group (e.g. the second earbud)
   --le-preset <name>    use only this BAP configuration (e.g. 48_2_2, 16_2_1)
   --le-replay <file>    developer: Game Mode without an encoder: send
-                        the frames of a lea_probe capture (sdus-*-rx.bin:
+                        the frames that bluecaster-lea-probe saved (sdus-*-rx.bin:
                         one file of joint-stereo frames, or one per earbud,
                         left first) with the reference dongle's
                         configuration (preset game_48, Game context)
@@ -158,6 +161,7 @@ LE Audio (experimental, LC3 over LE isochronous channels):
                         the reference dongle sends them until audio plays (a long one:
                         empty SDUs only)
   --le-low-latency      GMAP low latency (7.5 / 10 ms frames) for a gaming headset
+  --le-app              stream as the app does, not with the command line's own flow
   --le-game-mic <name>  with --le-preset and the microphone: the Game context
                         for playback next to this microphone preset (e.g.
                         16_1_1); the usual configuration when that fails
@@ -189,7 +193,7 @@ LE Audio (experimental, LC3 over LE isochronous channels):
                         keeps the broadcast; nothing takes it off at the end)
   --assist-hci-tcp <host:port>
                         with --assist: reach the receivers through a second
-                        virtual controller (tools/emu) in a process of its own
+                        virtual controller (bluecaster-emu) in a process of its own
   --auracast-layout <layout>
                         stereo (default); split: left and right as two
                         broadcasts of their own (<name> L / <name> R, a mono
@@ -232,7 +236,8 @@ Headset microphone:
                         output's recording side (a WAV file counts as always)
   --mic-output <name|path.wav>
                         the microphone's output device (a part of its name;
-                        default: the default output), or a WAV file to write
+                        default: the default output, on Linux the input device
+                        \"BlueCaster Microphone\"), or a WAV file to write
   --voice-codec <cvsd|msbc|lc3_swb>
                         classic devices: the best call codec to use (one the
                         headphones lack falls back to the next lower one;
@@ -302,11 +307,19 @@ A2DP sink (developer tool):
                         instance ID, as -u takes it) in a process of its own
   --sink-hci-tcp <host:port>
                         with --a2dp-sink: receive on a second virtual
-                        controller (tools/emu) in a process of its own
+                        controller (bluecaster-emu) in a process of its own
   --sink-codecs <codec>[,<codec>]
                         with --a2dp-sink: offer only these codecs (sbc, aac,
-                        aptx, aptxhd, aptxll, faststream, opus, opus05, ssc;
-                        SBC always). Default: all but opus
+                        aptx, aptxhd, aptxll, faststream, opus, opus05, ssc,
+                        ldac, lhdcv5; SBC always). Default: all but opus
+
+LE Audio sink (developer tool):
+  --le-audio-sink       the PC as a Bluetooth LE Audio speaker (BAP unicast
+                        sink, LC3 over CIS): discoverable as \"BlueCaster\",
+                        a phone or another LE Audio source connects and plays
+                        to the default output (or --audio-device's), until
+                        --duration or Ctrl+C. Prints 'le sink: <state>' lines
+                        (--sink-output writes the stereo WAV file instead)
 
 PC audio link (developer tool):
   --pc-link-send <host> send this PC's audio (the test tone with --test-tone) to
@@ -337,7 +350,7 @@ More headphones (developer tool):
                         join (Auto until then)
 
 Development / testing:
-  --hci-tcp <host:port> H4 over TCP to a virtual controller (tools/emu)
+  --hci-tcp <host:port> H4 over TCP to a virtual controller (bluecaster-emu)
   --hci-socket <hciN>   Use this adapter through the system's driver (Linux;
                         e.g. hci0), regardless of the settings
   --hci-capture <path>  HCI capture (.pklg) of the whole run: no audio, addresses,
@@ -507,16 +520,18 @@ struct Args {
     asha: AshaArgs,
     /// --a2dp-sink: the A2DP sink tool, and --sink-output's WAV file
     sink: bool,
+    /// --le-audio-sink: the LE Audio unicast sink tool
+    le_sink: bool,
     sink_output: Option<String>,
     /// --sink-adapter / --sink-hci-tcp: the tool on a second adapter
     sink_adapter: Option<String>,
     sink_hci_tcp: Option<String>,
     /// --assist-hci-tcp: the assistants on a second virtual controller
     assist_hci_tcp: Option<String>,
-    /// --shared-radio-emu <port>: test switch of debug builds, the shared
-    /// radio of the settings on the emulator's controller (tools/emu).
+    /// --shared-radio-emu <port>|packets:<port>: test switch of debug builds, the shared
+    /// radio of the settings on the emulator's controller (bluecaster-emu).
     /// Some(None), "system": the system itself gets the virtual controller
-    shared_radio_emu: Option<Option<u16>>,
+    shared_radio_emu: Option<Option<hci_transport::StandIn>>,
     /// --shared-radio-trace <file>: with it, what the broker did with each
     /// packet
     shared_radio_trace: Option<PathBuf>,
@@ -615,6 +630,8 @@ struct LeArgs {
     mic_game_any_chip: bool,
     sim_volume: Option<String>,
     low_latency: bool,
+    /// --le-app: the app's session ([`bluecaster_core::le_stream`])
+    app: bool,
     /// --le-scan [seconds]
     scan: Option<u32>,
     /// --le-probe [address]: Some("") lists the advertisers
@@ -742,6 +759,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         hid: HidArgs::default(),
         asha: AshaArgs::default(),
         sink: false,
+        le_sink: false,
         sink_output: None,
         sink_adapter: None,
         sink_hci_tcp: None,
@@ -908,6 +926,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--script" => a.script = Some(value(&mut it, "--script")?.into()),
             "--allow-writes" => a.allow_writes = true,
             "--a2dp-sink" => a.sink = true,
+            "--le-audio-sink" => a.le_sink = true,
             "--sink-output" => a.sink_output = Some(value(&mut it, "--sink-output")?),
             "--also" => {
                 for d in value(&mut it, "--also")?.split(',').map(str::trim).filter(|d| !d.is_empty()) {
@@ -952,7 +971,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 let v = value(&mut it, "--shared-radio-emu")?;
                 a.shared_radio_emu = Some(match v.as_str() {
                     "system" => None,
-                    port => Some(port.parse().map_err(|_| "bad --shared-radio-emu")?),
+                    stand_in => Some(stand_in.parse().map_err(|_| "bad --shared-radio-emu")?),
                 });
             }
             "--shared-radio-trace" => {
@@ -1055,6 +1074,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--le-mic-game-any-chip" => a.le.mic_game_any_chip = true,
             "--le-sim-volume" => a.le.sim_volume = Some(value(&mut it, "--le-sim-volume")?),
             "--le-low-latency" => a.le.low_latency = true,
+            "--le-app" => (a.le.on, a.le.app) = (true, true),
             "--le-scan" => {
                 a.le.on = true;
                 let secs = match it.peek() {
@@ -1262,6 +1282,20 @@ fn parse(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
+/// v1's listing of the devices the system has paired (BtDeviceDiscovery::
+/// print_devices)
+#[cfg(any(windows, target_os = "linux"))]
+fn print_paired(devices: &[crate::system::bt_paired::PairedDevice]) {
+    if devices.is_empty() {
+        outln!("No paired Bluetooth devices found");
+        return;
+    }
+    for d in devices {
+        outln!("  [{}] {} ({})", if d.is_a2dp_sink() { "A2DP" } else { "----" }, d.name, d.address_string());
+    }
+    outln!("Found {} devices ({} with A2DP Sink)", devices.len(), devices.iter().filter(|d| d.is_a2dp_sink()).count());
+}
+
 /// The command line, on a thread for audio paths (`--le-audio` builds one
 /// itself)
 pub fn run(args: &[String]) -> i32 {
@@ -1356,7 +1390,7 @@ fn run_command(args: &[String]) -> i32 {
     // --assist-hci-tcp: the same for the Auracast assistants' process
     service.set_assist_tcp(a.assist_hci_tcp.clone());
     #[cfg(debug_assertions)]
-    service.set_shared_radio_emu(a.shared_radio_emu.map(|port| (port, a.shared_radio_trace.clone())));
+    service.set_shared_radio_emu(a.shared_radio_emu.map(|stand_in| (stand_in, a.shared_radio_trace.clone())));
     // Until the end of the run
     let _ipc = a.ipc.then(|| system::serve_ipc(service.clone(), a.sink));
     if !a.eq.is_empty() {
@@ -1430,7 +1464,23 @@ fn run_command(args: &[String]) -> i32 {
         return code;
     }
 
-    if a.le.on {
+    if a.le_sink {
+        // LE Audio unicast sink (developer tool): the PC as an LE Audio
+        // speaker; its own stack with LE Audio on
+        service.set_le_audio_cli(bluecaster_core::LeCliOptions::default());
+        let code = le_sink_run(&a, &service, &running);
+        service.shutdown();
+        capture.stop();
+        return code;
+    }
+
+    if a.le.app {
+        service.set_le_audio_cli(bluecaster_core::LeCliOptions {
+            mcp_dry_run: a.le.mcp_dry_run,
+            ccp_sim: a.le.ccp_sim.clone(),
+            ccp_console: a.le.ccp_console,
+        });
+    } else if a.le.on {
         // LE Audio (experimental): its own flow (v1 le_audio_cli.cpp)
         let code = le_run(&a, &service, &running);
         service.shutdown();
@@ -1598,6 +1648,8 @@ fn run_command(args: &[String]) -> i32 {
     } else if a.mode == "pc_link" {
         pc_link_receive(&a, &service);
         SourceRequest::PcLink
+    } else if a.mode == "cable" {
+        SourceRequest::Cable { number: a.audio_device.parse().ok() }
     } else if a.test_tone {
         SourceRequest::TestTone
     } else {
@@ -1637,7 +1689,12 @@ fn run_command(args: &[String]) -> i32 {
         volume_sync: VolumeSync::Off,
         mute_output: false,
         max_media_payload: a.max_packet,
-        le: None,
+        le: a.le.app.then(|| bluecaster_core::le_request::LeRequest {
+            extra_devices: a.le.devices.iter().filter_map(|d| parse_device_address(d)).collect(),
+            preset: a.le.preset.clone(),
+            low_latency: a.le.low_latency,
+            ..Default::default()
+        }),
         asha: match a.asha.aids.first().and_then(|aid| parse_device_address(aid)) {
             Some(_) if aids_alone => Some(bluecaster_core::stream::AshaRequest::Device),
             Some(aid) => Some(bluecaster_core::stream::AshaRequest::Beside {
@@ -2205,7 +2262,7 @@ fn sink_output(a: &Args) -> bluecaster_core::sink::SinkOutput {
     }
 }
 
-/// The sink's counts at the end of a run (run_test.py reads this line)
+/// The sink's counts at the end of a run (bluecaster-emu-test reads this line)
 fn print_sink_totals(s: Option<&ipc::SinkState>) {
     match s {
         Some(s) => outln!(
@@ -2250,7 +2307,7 @@ fn sink_codecs(a: &Args) -> Vec<CodecKind> {
     a.sink_codecs.clone().unwrap_or_else(codec::caps::sink_default_codecs)
 }
 
-/// The tool is on (run_test.py waits for this line, and reads the process
+/// The tool is on (bluecaster-emu-test waits for this line, and reads the process
 /// id of the second adapter's process)
 fn print_sink_on(service: &Service) {
     match service.sink_child_pid() {
@@ -2314,6 +2371,84 @@ fn sink_run(a: &Args, service: &Service, running: &AtomicBool) -> i32 {
     }
     print_sink_totals(status.as_ref());
     service.sink_stop();
+    0
+}
+
+/// --le-audio-sink: the LE Audio unicast sink tool until --duration (counted
+/// from the first packet; without one until Ctrl+C), its state printed
+/// whenever it changes, the counts at the end
+fn le_sink_run(a: &Args, service: &Service, running: &AtomicBool) -> i32 {
+    if let Err(e) = service.le_sink_start(sink_output(a)) {
+        eoutln!("The LE Audio sink did not start: {e}");
+        return 1;
+    }
+    outln!("le sink: on, discoverable");
+    let mut last = String::new();
+    let mut since: Option<Instant> = None;
+    let mut last_stats: Option<Instant> = None;
+    let mut status = None;
+    let mut last_rate = 0u32;
+    while running.load(Ordering::Acquire) {
+        std::thread::sleep(Duration::from_millis(100));
+        status = service.le_sink_status();
+        let Some(s) = status.as_ref() else {
+            eoutln!("le sink: the tool ended");
+            return 1;
+        };
+        if let Some(c) = &s.config {
+            last_rate = c.sample_rate;
+        }
+        let config = match &s.config {
+            Some(c) => format!(
+                "LC3 {} Hz {} us, {} stream(s)",
+                c.sample_rate,
+                c.frame_us,
+                c.streams.iter().filter(|x| x.channels > 0).count()
+            ),
+            None => "not configured".to_string(),
+        };
+        let line =
+            format!("connected {}, {}, {config}", s.connected, if s.streaming { "streaming" } else { "not streaming" });
+        if line != last {
+            outln!("le sink: {line}");
+            last = line;
+        }
+        if since.is_none() && s.packets > 0 {
+            since = Some(Instant::now());
+        }
+        if s.streaming && last_stats.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
+            last_stats = Some(Instant::now());
+            outln!(
+                "le sink: stats: {} packets, {} bytes, {} dropped, {} frames, {} concealed, {} errors",
+                s.packets,
+                s.bytes,
+                s.dropped,
+                s.frames,
+                s.concealed,
+                s.errors
+            );
+        }
+        if let (Some(t), Some(d)) = (since, a.duration)
+            && t.elapsed() >= Duration::from_secs(d)
+        {
+            outln!("\n--duration {d} s reached");
+            break;
+        }
+    }
+    match status.as_ref() {
+        Some(s) => outln!(
+            "le sink: totals: LC3 {} Hz, {} packets, {} bytes, {} dropped, {} frames, {} concealed, {} errors",
+            last_rate,
+            s.packets,
+            s.bytes,
+            s.dropped,
+            s.frames,
+            s.concealed,
+            s.errors
+        ),
+        None => outln!("le sink: totals: the tool was not on"),
+    }
+    service.le_sink_stop();
     0
 }
 
@@ -3200,7 +3335,7 @@ fn le_run(a: &Args, service: &Service, running: &Arc<AtomicBool>) -> i32 {
     let is_running = || running.load(Ordering::Acquire);
 
     outln!(
-        "\n[LE Audio, experimental] Initializing BTstack ({} transport)...",
+        "\n[LE Audio] Initializing BTstack ({} transport)...",
         if a.hci_tcp.is_none() { system::USB_DRIVER } else { "H4 over TCP" }
     );
     let host = match service.ensure_host() {
@@ -3552,6 +3687,9 @@ fn buds_line(b: &ipc::BudsStatus) -> String {
     if let Some(on) = b.low_latency {
         line += if on { ", low latency on" } else { ", low latency off" };
     }
+    if let Some(q) = &b.le_quality {
+        line += &format!(", LE Audio quality {:?} of {:?}", q.mode, q.modes);
+    }
     line
 }
 
@@ -3670,8 +3808,12 @@ mod tests {
         assert_eq!(sink_codecs(&a), codec::caps::sink_default_codecs());
         let a = parse(&args("--cli --a2dp-sink --sink-codecs aptxhd,opus")).unwrap();
         assert_eq!(sink_codecs(&a), [CodecKind::Sbc, CodecKind::AptxHd, CodecKind::Opus]);
-        let err = parse(&args("--cli --a2dp-sink --sink-codecs aac,ldac")).err().unwrap_or_default();
-        assert!(err.contains("ldac"), "{err}");
+        let a = parse(&args("--cli --a2dp-sink --sink-codecs aac,ldac")).unwrap();
+        assert_eq!(sink_codecs(&a), [CodecKind::Sbc, CodecKind::Aac, CodecKind::Ldac]);
+        let a = parse(&args("--cli --a2dp-sink --sink-codecs aac,lhdcv5")).unwrap();
+        assert_eq!(sink_codecs(&a), [CodecKind::Sbc, CodecKind::Aac, CodecKind::LhdcV5]);
+        let err = parse(&args("--cli --a2dp-sink --sink-codecs aac,aptxad")).err().unwrap_or_default();
+        assert!(err.contains("aptxad"), "{err}");
     }
 
     #[test]
@@ -3769,7 +3911,7 @@ mod tests {
 
     #[test]
     fn le_audio_options() {
-        // As run_test.py --le-audio calls it
+        // As the suite le-audio of bluecaster-emu-test calls it
         let a = parse(&args(
             "--cli --hci-tcp 127.0.0.1:9610 --le-audio -d 00:A2:D0:00:00:12 --le-device 00:A2:D0:00:00:13 \
              --test-tone --duration 5 --hci-capture out\\bluecaster.pklg --le-sim-volume 64,3:90",
@@ -3801,7 +3943,7 @@ mod tests {
         assert_eq!(a.le.ccp_sim.as_deref(), Some("1:incoming tel:+1555|Alice|tel:+1666;4:hangup"));
         assert!(a.headset_mic == HeadsetMic::Off && a.mic_output.is_none());
 
-        // The headset microphone (run_test.py's mic-* cases)
+        // The headset microphone (the cases mic-* of the emulator)
         let a = parse(&args("--cli --le-audio -d 00:A2:D0:00:00:12 --headset-mic --mic-output out\\mic.wav")).unwrap();
         assert!(a.le.on && a.headset_mic == HeadsetMic::On);
         assert_eq!(a.mic_output.as_deref(), Some("out\\mic.wav"));
@@ -3817,7 +3959,7 @@ mod tests {
         let a = parse(&args("--cli --headset-mic --mic-compressor 60")).unwrap();
         assert_eq!((a.mic_processing.enabled, a.mic_processing.compressor), (true, 60));
         assert!(parse(&args("--cli --mic-compressor 101")).is_err());
-        // The microphone's codec (run_test.py's voice-limit cases)
+        // The microphone's codec (the cases voice-limit-* of the emulator)
         let a = parse(&args("--cli --headset-mic --voice-codec msbc --mic-rate 16000")).unwrap();
         assert_eq!((a.voice_codec, a.mic_rate), (Some(bluecaster_core::VoiceCodec::Msbc), Some(16000)));
         assert!(parse(&args("--cli --voice-codec lc3")).is_err());
@@ -3916,7 +4058,9 @@ mod tests {
         // The shared radio's test route: never without the emulator
         let a =
             parse(&args("--cli --hci-tcp 127.0.0.1:1 --shared-radio-emu 9100 --shared-radio-trace t.jsonl")).unwrap();
-        assert_eq!(a.shared_radio_emu, Some(Some(9100)));
+        assert_eq!(a.shared_radio_emu, Some(Some(hci_transport::StandIn::UsbIp(9100))));
+        let a = parse(&args("--cli --hci-tcp 127.0.0.1:1 --shared-radio-emu packets:9100")).unwrap();
+        assert_eq!(a.shared_radio_emu, Some(Some(hci_transport::StandIn::Packets(9100))));
         let a = parse(&args("--cli --hci-tcp 127.0.0.1:1 --shared-radio-emu system")).unwrap();
         assert_eq!(a.shared_radio_emu, Some(None));
         assert!(parse(&args("--cli --shared-radio-emu 9100")).is_err());
@@ -4022,8 +4166,8 @@ mod tests {
     }
 
     #[test]
-    fn every_le_case_of_run_test_parses() {
-        // tools/emu/le_audio_tests: bluecaster_args after the common ones
+    fn every_le_case_of_the_emulator_parses() {
+        // The options of the suite le-audio after the common ones
         for extra in [
             &["--afh", "6,11"][..],
             &["--ccp-sim", "2:alerting;3:answered"],

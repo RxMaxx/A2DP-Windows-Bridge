@@ -90,6 +90,17 @@ Turning the feature off:
 | IPC (`hid.*`), settings rules | `crates/platform/ipc/src/protocol.rs`, `core/src/state.rs` |
 | UI | `ui/src/screens/hid_host.rs`, `hid_enable_dialog.rs` |
 
+Only BTstack uses the files in `bt-host` and `btstack-sys`.
+BlueCaster's own Bluetooth stack has separate code for these parts:
+
+| Part | Where |
+| --- | --- |
+| Shared engine, pairing with a number shown | `bt-stack-host/src/hid/engine.rs` |
+| Classic HID host | `bt-engine/src/hid.rs`, `bt-stack-host/src/hid/classic.rs` |
+| LE host (HID over GATT) | `bt-stack-host/src/hid/hogp.rs` |
+| Waiting for LE devices, connecting and pairing them | `bt-stack-host/src/hid/le.rs` |
+| Keyboard lights | `bt-stack-host/src/hid/mod.rs` |
+
 The code follows these rules:
 
 - Only devices on the device list may connect. BlueCaster refuses any other
@@ -279,9 +290,12 @@ buttons still held if the core exits or crashes.
 ## Testing
 
 ```
-pwsh ./build.ps1 -Decoder
-python tools/emu/run_test.py --hid
+cargo build --release -p bluecaster-core-exe -p bluecaster-emu -p bluecaster-emu-peer -p bluecaster-emu-test
+target/release/bluecaster-emu-test "hid/*"
 ```
+
+The `-helper` cases need Windows and a debug build of `bluecaster-core`
+([test runner](emu-test-dev.md)).
 
 The emulator test never types into the PC: over `--hci-tcp`, BlueCaster
 only decodes and counts input. This also applies when the settings turn
@@ -324,12 +338,13 @@ Other tests:
 
 ## Known limitations
 
-- BlueCaster's own Bluetooth stack does not support keyboards and mice yet
-  (`bt-stack-host/src/missing/hid.rs`). The feature needs BTstack.
+- With BlueCaster's own Bluetooth stack, keyboards and mice have been tested
+  only in the emulator, never with a real adapter.
 - Address resolution by the adapter is untested.
   - The emulator does not resolve addresses, so the tests covered only the
     background scan.
   - With LE Audio on, BlueCaster uses only the background scan.
+  - BlueCaster's own Bluetooth stack always uses the background scan.
 - Untested, because the emulator test never touches the PC's input:
   - reading the lock keys from Windows
   - passing real input to Windows
@@ -371,6 +386,61 @@ Other tests:
       service's log shows whether Windows registered the input.
 - [ ] Turn the feature on with an administrator window in front (without
       the service): the self-test fails, and the feature turns off again.
+
+## Linux: design, not built
+
+Keyboards and mice work only on Windows today. On Linux, `/dev/uinput` would
+take the place of `SendInput`: a program opens the device node, describes a
+keyboard or mouse, and writes its events. This section describes what that
+needs. No code and no udev rule for it exists.
+
+### Access to `/dev/uinput`
+
+Most distributions let only root open `/dev/uinput`. There are three ways to
+give BlueCaster access:
+
+| Way | Who can then create input devices |
+| --- | --- |
+| A udev rule with `TAG+="uaccess"` | Every program of the user signed in at the computer |
+| A udev rule with a group, and the user in that group | Every program of that user, also over SSH |
+| A helper with the right to open the node, as `bluecaster-hci-open` has for the adapter | The helper only. It creates the device itself and accepts nothing but decoded key and pointer events |
+
+{: .warning }
+Either udev rule lets any program of the user type into every window, a root
+terminal and the lock screen included. On Wayland, programs normally cannot do
+that. The rule would stay in force while the feature is off.
+
+The helper is the narrowest way, but not a complete protection: a program of
+the user that can start the helper can also send events to it. Asking for an
+administrator's password at each start (polkit) would prevent that.
+
+BlueCaster's package must not ship a udev rule for `/dev/uinput` until the
+project's owner has decided on one of these ways.
+
+### What fits the existing safeguards
+
+| Safeguard | On Linux |
+| --- | --- |
+| Turning the feature on (`hid.enable`, the code, both check boxes) | Unchanged. The access above comes in addition, and never replaces it |
+| Device list, removal of a device that sends nothing | Unchanged |
+| Input counts as delivered | When the kernel took every event of the batch |
+| Self-test | Needs a different one: the kernel drops a pointer move of zero. Creating the device and finding its event node is the closest |
+| Guard against held keys | Not needed: the kernel releases the keys of a device that disappears, and the device disappears with the process |
+| Keyboard lights | The kernel writes them to the created device, so nothing has to be polled |
+
+A created device also works on the sign-in and lock screens, as long as the
+core is running. BlueCaster's core runs in the user's session, so it does not
+run before the user signs in.
+
+### Parts to write
+
+- A sink next to `LocalSink` that creates one keyboard and one mouse and
+  writes `Inject` values as kernel events. `Inject` holds PS/2 scan codes and
+  Windows' virtual key codes, so the sink needs a table to the kernel's key
+  codes.
+- The helper, if that way is chosen.
+- Tests: the table and the event stream can be tested without `/dev/uinput`.
+  Creating a real device needs root, so it belongs in a virtual machine.
 
 ## Moving to a Windows service (in progress)
 

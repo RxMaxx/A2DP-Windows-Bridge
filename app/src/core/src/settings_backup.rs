@@ -167,6 +167,8 @@ pub fn create(config: &Path, dest: &Path, pairings: bool) -> Result<BackupInfo, 
     };
     let mut zip = ZipWriter::new((t.year() as u16, u8::from(t.month()), t.day(), t.hour(), t.minute(), t.second()));
     zip.add(MANIFEST, &serde_json::to_vec_pretty(&manifest).map_err(failed)?);
+    // A running stack may still hold a new pairing back from the disk
+    bt_store::saver::settle();
     let mut sources: Vec<(String, std::path::PathBuf)> = Vec::new();
     for name in TOP_FILES {
         let p = config.join(name);

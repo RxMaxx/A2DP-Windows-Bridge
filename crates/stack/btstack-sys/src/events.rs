@@ -429,6 +429,28 @@ pub fn le_cis_established(packet: &[u8]) -> Option<LeCisEstablished> {
     })
 }
 
+/// HCI_SUBEVENT_LE_CIS_REQUEST: the central asks this peripheral to accept
+/// a CIS (the controller waits for LE Accept/Reject CIS Request)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeCisRequest {
+    pub acl_handle: u16,
+    pub cis_handle: u16,
+    pub cig_id: u8,
+    pub cis_id: u8,
+}
+
+pub fn le_cis_request(packet: &[u8]) -> Option<LeCisRequest> {
+    if !event_is(packet, HCI_EVENT_LE_META) || packet.get(2) != Some(&0x1A) {
+        return None;
+    }
+    Some(LeCisRequest {
+        acl_handle: u16_at(packet, 3)?,
+        cis_handle: u16_at(packet, 5)?,
+        cig_id: *packet.get(7)?,
+        cis_id: *packet.get(8)?,
+    })
+}
+
 /// HCI Number Of Completed Packets: (handle, packets) per entry
 pub fn completed_packets(packet: &[u8]) -> impl Iterator<Item = (u16, u16)> + '_ {
     let n = if event_is(packet, HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS) {
@@ -763,6 +785,9 @@ mod tests {
         let p = [0xE7, 0, GAP_SUBEVENT_CIS_CREATED, 0, 1, 2, 0x60, 0x00, 0x40, 0x00, 8, 0, 1, 1, 1, 1, 1];
         let c = cis_created(&p).unwrap();
         assert_eq!((c.cig_id, c.cis_id, c.cis_handle, c.acl_handle, c.iso_interval_1250us), (1, 2, 0x60, 0x40, 8));
+        let p = [0x3E, 7, 0x1A, 0x40, 0x00, 0x60, 0x00, 1, 2];
+        assert_eq!(le_cis_request(&p), Some(LeCisRequest { acl_handle: 0x40, cis_handle: 0x60, cig_id: 1, cis_id: 2 }));
+        assert!(le_cis_request(&p[..8]).is_none());
 
         // status, BIG handle, ISO interval (BTstack 1.8.3), BIS count, handles
         let p = [0xE7, 10, GAP_SUBEVENT_BIG_CREATED, 0, 0, 8, 0, 2, 0x10, 0x00, 0x11, 0x00];

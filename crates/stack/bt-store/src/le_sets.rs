@@ -10,8 +10,11 @@
 //! ([`crate::secret_files`]).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use bt_api::le::LeAddr;
+
+use crate::saver::{self, Saver};
 
 /// The target of this module's log lines: its path from when it was in
 /// bt-host, which the diagnostics match on
@@ -81,6 +84,14 @@ pub fn read_file(path: &Path) -> std::io::Result<Vec<Stored>> {
     Ok(String::from_utf8_lossy(&bytes).lines().filter_map(parse_stored_line).collect())
 }
 
+/// Writes the whole file, encrypted, on the thread of `saver` (None: here)
+pub fn save(path: &Path, stored: &[Stored], saver: Option<&Arc<Saver>>) {
+    saver::save(saver, path, format_stored(stored).into_bytes(), |path, data| {
+        crate::secret_files::to_disk(path, data)
+            .map_err(|e| tracing::warn!(target: LOG_TARGET, "CSIP: cannot write the SIRK file: {e}"))
+    });
+}
+
 /// Writes the whole file, encrypted
 pub fn write_file(path: &Path, stored: &[Stored]) -> std::io::Result<()> {
     crate::secret_files::write(path, format_stored(stored).as_bytes())
@@ -126,6 +137,8 @@ pub fn forget(bond_dir: &Path, addr: [u8; 6]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::saver::busy_disk::BusyDisk;
+    use crate::secret_files::for_tests;
 
     /// CSIS 1.0.1 appendix A.1
     const SAMPLE_SIRK: Key =
@@ -203,6 +216,17 @@ mod tests {
         assert!(forget(&dir, [0xC0, 0, 0, 0, 0, 1]));
         assert!(!forget(&dir, [0xC0, 0, 0, 0, 0, 1]));
         assert_eq!(stored_sets(&dir), vec![vec![[0xC0, 0, 0, 0, 0, 2]]]);
+        // On the saver's thread
+        let saver = Arc::new(Saver::start().unwrap());
+        let busy = BusyDisk::new(&saver);
+        save(&dir.join(FILE_NAME), &[line(3)], Some(&saver));
+        let now = vec![vec![[0xC0, 0, 0, 0, 0, 3]]];
+        assert_eq!(stored_sets(&dir), now);
+        assert_eq!(for_tests::read_secret(&dir.join(FILE_NAME)).unwrap(), format_stored(&[line(2)]).as_bytes());
+        drop(busy);
+        saver.wait();
+        assert_eq!(for_tests::read_secret(&dir.join(FILE_NAME)).unwrap(), format_stored(&[line(3)]).as_bytes());
+        assert_eq!(stored_sets(&dir), now);
         // No file: no sets
         assert!(stored_sets(&dir.join("missing")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);

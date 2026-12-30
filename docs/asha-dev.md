@@ -218,6 +218,9 @@ minutes. BlueCaster still finds them:
   after a restart.
 - After the first pairing, the stored keys also identify the hearing aid's
   new addresses.
+- If a hearing aid does not answer at its last seen address within 4 seconds,
+  BlueCaster searches for the hearing aid again, because the address may have
+  changed. BlueCaster gives up after about 30 seconds in total.
 - When BlueCaster closes, it forgets the hearing aids it only saw nearby.
 
 ### Send queue
@@ -234,12 +237,13 @@ keep up, BlueCaster drops the oldest SDU, so the sound never falls behind.
 
 ## Testing
 
-```powershell
-python tools/emu/run_test.py --asha
+```
+target/release/bluecaster-emu-test "asha/*"
 ```
 
-This runs seven cases against emulated hearing aids
-(`tools/emu/emu_asha.py`):
+This runs eight cases against emulated hearing aids
+(`tools/bluecaster-emu-hearing-aid`). The [test runner note](emu-test-dev.md)
+explains how to build the programs. The cases are:
 
 - a pair
 - a single hearing aid
@@ -248,6 +252,8 @@ This runs seven cases against emulated hearing aids
 - the same with a new private address after the drop
 - a hearing aid that takes a new private address after the scan that found
   it
+- a hearing aid that takes a new private address just before BlueCaster
+  connects
 - a second run without `--asha-volume`, which starts at the volume of the first
 
 Each case checks:

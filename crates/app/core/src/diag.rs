@@ -1463,6 +1463,8 @@ pub struct Environment {
     pub app_version: String,
     /// None on another system than Windows
     pub windows_build: Option<u32>,
+    /// [`crate::environment::os_text`], for the systems without that build
+    pub os: String,
     pub arch: &'static str,
 }
 
@@ -1484,6 +1486,7 @@ impl Environment {
             windows_build: Some(audio_capture::windows_build()),
             #[cfg(not(windows))]
             windows_build: None,
+            os: crate::environment::os_text(),
             arch: std::env::consts::ARCH,
         }
     }
@@ -1793,6 +1796,9 @@ pub struct DiagInput<'a> {
     /// The [Environment] section (crate::environment::Report::section):
     /// the PC around the adapter; None leaves it out
     pub environment: Option<&'a str>,
+    /// BlueCaster's own virtual audio cables (developer mode), a line each
+    /// (audio_capture::own_cable_lines); None leaves the section out
+    pub own_cables: Option<&'a [String]>,
 }
 
 /// What the diagnostics tell about LE Audio (experimental) of the running
@@ -1807,12 +1813,12 @@ pub struct LeAudioDiag {
     pub devices: Vec<bt_api::LeDeviceInfo>,
 }
 
-/// The [LE Audio (experimental)] section: only with the setting on or an LE stack running
+/// The [LE Audio] section: only with the setting on or an LE stack running
 fn le_audio_section(out: &mut String, s: &Settings, le: Option<&LeAudioDiag>) {
     if !s.le_audio() && !s.hearing_aids() && le.is_none() {
         return;
     }
-    out.push_str("\n[LE Audio (experimental)]\n");
+    out.push_str("\n[LE Audio]\n");
     let _ = writeln!(
         out,
         "  Setting: {}, low latency {}, hearing aids {}; BTstack LE {}",
@@ -1913,7 +1919,7 @@ pub fn diag_text(d: &DiagInput<'_>) -> String {
     let _ = writeln!(out, "Version      : {}", d.env.app_version);
     let _ = match d.env.windows_build {
         Some(build) => writeln!(out, "OS           : Windows build {build} ({})", d.env.arch),
-        None => writeln!(out, "OS           : {} ({})", std::env::consts::OS, d.env.arch),
+        None => writeln!(out, "OS           : {} ({})", d.env.os, d.env.arch),
     };
     let _ = writeln!(out, "Language     : {}, theme {}", s.language, s.theme);
     let _ = writeln!(
@@ -1933,6 +1939,10 @@ pub fn diag_text(d: &DiagInput<'_>) -> String {
             crate::update::Channel::Stable => "",
         }
     );
+    let by_hand = s.device_modes.values().filter(|m| m.no_auto_connect).count();
+    if by_hand > 0 {
+        let _ = writeln!(out, "Auto-connect : off for {by_hand} device(s)");
+    }
     if let Some(l) = d.logging {
         let _ = writeln!(out, "Logging      : {l}");
     }
@@ -2104,6 +2114,15 @@ pub fn diag_text(d: &DiagInput<'_>) -> String {
         let _ = writeln!(out, "  HCI capture running: {} ({:.1} MB)", path.display(), bytes as f64 / (1024.0 * 1024.0));
     }
     le_audio_section(&mut out, s, d.le_audio);
+    if let Some(cables) = d.own_cables {
+        out.push_str("\n[BlueCaster cables]\n");
+        if cables.is_empty() {
+            out.push_str("  None running\n");
+        }
+        for c in cables {
+            let _ = writeln!(out, "  {c}");
+        }
+    }
     if let Some(env) = d.environment {
         out.push_str(env);
     }
@@ -3024,6 +3043,7 @@ mod tests {
                 generated: "2026-10-17 10:00:00".into(),
                 app_version: "2.0.0-alpha.1".into(),
                 windows_build: Some(26200),
+                os: "windows".into(),
                 arch: "x86_64",
             },
             settings: &settings,
@@ -3043,6 +3063,7 @@ mod tests {
             le_audio: None,
             logging: None,
             environment: None,
+            own_cables: None,
         };
         let text = diag_text(&input);
         assert!(text.starts_with("```text\nBlueCaster diagnostics - 2026-10-17 10:00:00\n"), "{text}");
@@ -3057,6 +3078,13 @@ mod tests {
         );
         input.environment = None;
         assert!(text.ends_with("```\n"));
+        assert!(!text.contains("[BlueCaster cables]"), "{text}");
+        input.own_cables = Some(&[]);
+        assert!(diag_text(&input).contains("\n[BlueCaster cables]\n  None running\n"));
+        let cables = ["Cable 1: playing nothing".to_string()];
+        input.own_cables = Some(&cables);
+        assert!(diag_text(&input).contains("\n[BlueCaster cables]\n  Cable 1: playing nothing\n"));
+        input.own_cables = None;
         // No other app connected: no line
         assert!(!text.contains("Clients"), "{text}");
         let clients = ["bluecaster-ui/2.0.2".to_string(), "encodeck/1.14.0".to_string()];
@@ -3065,6 +3093,10 @@ mod tests {
         assert!(with_clients.contains("Clients      : bluecaster-ui/2.0.2, encodeck/1.14.0\n"), "{with_clients}");
         input.clients = &[];
         assert!(text.contains("OS           : Windows build 26200 (x86_64)\n"));
+        let mac = Environment { windows_build: None, os: "macOS 15.1, build 24B83".into(), ..input.env.clone() };
+        let windows = std::mem::replace(&mut input.env, mac);
+        assert!(diag_text(&input).contains("OS           : macOS 15.1, build 24B83 (x86_64)\n"));
+        input.env = windows;
         assert!(
             text.contains(
                 "  Remote chip: Qualcomm (CSR) (0x000A), Bluetooth 5.2, LMP subversion 0x22BB; EDR 2/3 Mbps, up to 3-DH5\n"
@@ -3145,9 +3177,9 @@ mod tests {
         le_settings.debug_mode = false;
         input.settings = &le_settings;
         let text = diag_text(&input);
-        assert!(text.contains(
-            "[LE Audio (experimental)]\n  Setting: on, low latency off, hearing aids off; BTstack LE not running\n\n"
-        ));
+        assert!(
+            text.contains("[LE Audio]\n  Setting: on, low latency off, hearing aids off; BTstack LE not running\n\n")
+        );
         let le = LeAudioDiag {
             stream: Some("LC3 48 kHz 10 ms 100 octets (80 kbps/ch), 2 ch over 2 CIS, 48_4_2".into()),
             stats: Some(bt_api::LeStreamStats {

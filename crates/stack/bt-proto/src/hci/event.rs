@@ -143,6 +143,11 @@ pub enum Event {
     UserPasskeyRequest {
         addr: BdAddr,
     },
+    /// The number (below 1000000) the user is to type on the device
+    UserPasskeyNotification {
+        addr: BdAddr,
+        passkey: u32,
+    },
     RemoteOobDataRequest {
         addr: BdAddr,
     },
@@ -173,6 +178,11 @@ pub enum Event {
         lmp: u8,
         company: u16,
         subversion: u16,
+    },
+    /// The answer to QoS Setup, without the values
+    QosSetup {
+        status: u8,
+        handle: u16,
     },
     ModeChange {
         status: u8,
@@ -225,6 +235,7 @@ impl std::fmt::Debug for Event {
             Event::IoCapabilityRequest { .. } => f.write_str("IoCapabilityRequest"),
             Event::UserConfirmationRequest { .. } => f.write_str("UserConfirmationRequest"),
             Event::UserPasskeyRequest { .. } => f.write_str("UserPasskeyRequest"),
+            Event::UserPasskeyNotification { .. } => f.write_str("UserPasskeyNotification"),
             Event::RemoteOobDataRequest { .. } => f.write_str("RemoteOobDataRequest"),
             Event::SimplePairingComplete { status, .. } => write!(f, "SimplePairingComplete(status 0x{status:02X})"),
             Event::InquiryComplete { status } => write!(f, "InquiryComplete(status 0x{status:02X})"),
@@ -235,6 +246,9 @@ impl std::fmt::Debug for Event {
             }
             Event::RemoteVersion { status, handle, .. } => {
                 write!(f, "RemoteVersion(status 0x{status:02X}, handle 0x{handle:04X})")
+            }
+            Event::QosSetup { status, handle } => {
+                write!(f, "QosSetup(status 0x{status:02X}, handle 0x{handle:04X})")
             }
             Event::ModeChange { handle, mode, .. } => write!(f, "ModeChange(handle 0x{handle:04X}, mode {mode})"),
         }
@@ -305,6 +319,7 @@ impl Event {
             0x31 => Event::IoCapabilityRequest { addr: p.addr()? },
             0x33 => Event::UserConfirmationRequest { addr: p.addr()? },
             0x34 => Event::UserPasskeyRequest { addr: p.addr()? },
+            0x3B => Event::UserPasskeyNotification { addr: p.addr()?, passkey: p.u32_le()? },
             0x35 => Event::RemoteOobDataRequest { addr: p.addr()? },
             0x36 => Event::SimplePairingComplete { status: p.u8()?, addr: p.addr()? },
             0x01 => Event::InquiryComplete { status: p.u8()? },
@@ -325,6 +340,7 @@ impl Event {
                 company: p.u16_le()?,
                 subversion: p.u16_le()?,
             },
+            0x0D => Event::QosSetup { status: p.u8()?, handle: handle(&mut p)? },
             0x14 => {
                 Event::ModeChange { status: p.u8()?, handle: handle(&mut p)?, mode: p.u8()?, interval: p.u16_le()? }
             }
@@ -474,6 +490,9 @@ mod tests {
             Event::parse(&[0x14, 6, 0, 1, 0, 2, 0x20, 3]).unwrap(),
             Event::ModeChange { status: 0, handle: 1, mode: 2, interval: 800 }
         );
+        let mut qos = vec![0x0D, 21, 0x11, 1, 0];
+        qos.resize(23, 0);
+        assert_eq!(Event::parse(&qos).unwrap(), Event::QosSetup { status: 0x11, handle: 1 });
     }
 
     #[test]
@@ -484,6 +503,9 @@ mod tests {
         let e = Event::parse(&p).unwrap();
         assert_eq!(e, Event::LinkKeyNotification { addr: ADDR, key: [0x5A; 16], key_type: 4 });
         assert_eq!(format!("{e:?}"), "LinkKeyNotification(type 4)");
+        let e = Event::parse(&[0x3B, 10, 0x02, 0, 0, 0xD0, 0xA2, 0, 0x40, 0xE2, 0x01, 0]).unwrap();
+        assert_eq!(e, Event::UserPasskeyNotification { addr: ADDR, passkey: 123_456 });
+        assert_eq!(format!("{e:?}"), "UserPasskeyNotification");
     }
 
     #[test]

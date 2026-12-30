@@ -25,7 +25,8 @@
 //!
 //! Where the microphone goes is decided here for both kinds of device:
 //! [`resolve_mic_output`] (a render endpoint by id or name, a WAV file, the
-//! default output), [`mic_conflict`] (the feedback-loop refusal) and
+//! default output; on Linux BlueCaster's own microphone, [`own_microphone`],
+//! instead of the default output), [`mic_conflict`] (the feedback-loop refusal) and
 //! [`MicOutput`] (`voice_link`'s renderer or WAV writer, in this process or
 //! in the session agent: [`session_host::render::open_voice`]); the LE Audio session
 //! ([`crate::le_stream`]) uses them for its microphone too.
@@ -375,7 +376,8 @@ pub(crate) trait A2dp {
 /// Where the microphone goes
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MicTarget {
-    /// A Windows render endpoint (a virtual cable's playback side)
+    /// A Windows render endpoint (a virtual cable's playback side), or
+    /// [`own_microphone`]
     Device { id: String, name: String },
     /// A mono 16-bit WAV file (developer CLI, emulator tests)
     Wav(PathBuf),
@@ -418,14 +420,32 @@ impl std::fmt::Display for MicTarget {
     }
 }
 
+/// The input device BlueCaster makes for applications to record the
+/// microphone from while headset mode is on; None where it has none. On
+/// Linux, so that no virtual cable is needed there.
+pub fn own_microphone() -> Option<MicTarget> {
+    #[cfg(target_os = "linux")]
+    return Some(MicTarget::Device {
+        id: voice_link::OWN_MICROPHONE.into(),
+        name: voice_link::OWN_MICROPHONE_NAME.into(),
+    });
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// The microphone output of a request ([`crate::StreamRequest::mic_output`],
 /// `crate::le_request::LeRequest::mic_output`): a path ending in ".wav"; a render
 /// endpoint by id, or (command line) by a part of its friendly name; none
-/// or empty: the default output. None when there is no output device at all.
+/// or empty: [`own_microphone`], else the default output. None when there is no output device at all.
 pub fn resolve_mic_output(spec: Option<&str>) -> Option<MicTarget> {
     let spec = spec.unwrap_or("").trim();
     if spec.to_ascii_lowercase().ends_with(".wav") {
         return Some(MicTarget::Wav(PathBuf::from(spec)));
+    }
+    if let Some(MicTarget::Device { id, name }) = own_microphone()
+        && (spec.is_empty() || spec == id || spec.eq_ignore_ascii_case(&name))
+    {
+        return Some(MicTarget::Device { id, name });
     }
     let devices = session_host::devices::render_devices().unwrap_or_else(|e| {
         tracing::warn!("voice: cannot list the output devices: {e}");
@@ -483,6 +503,7 @@ fn uplink_source(source: &SourceRequest) -> Option<(Source, bool)> {
         // Paced on its own, silence while nothing is received
         SourceRequest::Received => (Source::Received, false),
         SourceRequest::PcLink => (Source::PcLink, false),
+        SourceRequest::Cable { number } => (Source::Cable { number: *number }, true),
         SourceRequest::SystemLoopback => (Source::SystemLoopback, true),
         SourceRequest::VirtualDevice { id, .. } | SourceRequest::OutputDevice { id, .. } if !id.is_empty() => {
             (Source::RenderDevice { id: id.clone() }, true)
@@ -1700,6 +1721,19 @@ mod tests {
     fn an_unknown_device_is_kept_for_opening_to_fail() {
         let id = "{0.0.0.00000000}.{not-a-device}";
         assert_eq!(resolve_mic_output(Some(id)), Some(MicTarget::Device { id: id.into(), name: id.into() }));
+    }
+
+    #[test]
+    fn the_own_microphone_needs_no_choice() {
+        let Some(own) = own_microphone() else { return };
+        for spec in [None, Some(""), Some(own.device_id()), Some("bluecaster microphone")] {
+            assert_eq!(resolve_mic_output(spec).as_ref(), Some(&own), "{spec:?}");
+        }
+        assert_eq!(mic_conflict(&own, &SourceRequest::SystemLoopback), None);
+        assert_eq!(
+            session_host::default_device::paired_capture_device(own.device_id()).as_deref(),
+            Some(own.device_id())
+        );
     }
 
     #[test]

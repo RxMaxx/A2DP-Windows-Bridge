@@ -18,7 +18,8 @@
 //! in `tests/fixtures` hold each format to the byte.
 //!
 //! The files that hold keys are encrypted by the platform layer, through the
-//! hook in [`secret_files`].
+//! hook in [`secret_files`]. [`saver`] writes them for threads that must not
+//! wait for the disk.
 //!
 //! Never add here: a dependency on a stack crate (btstack-sys, bt-host) or
 //! on win-sys, a decision about when to pair or forget a device, or a key in
@@ -35,4 +36,5 @@ pub mod le_gatt_cache;
 pub mod le_import;
 pub mod le_sets;
 pub mod link_keys;
+pub mod saver;
 pub mod secret_files;

@@ -17,6 +17,7 @@ pub mod gaia;
 pub mod hid_enable_dialog;
 pub mod hid_host;
 pub mod home;
+pub mod le_sink;
 pub mod measure;
 pub mod mixer;
 pub mod more_headphones;

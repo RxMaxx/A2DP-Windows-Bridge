@@ -9,19 +9,21 @@
 //! voice rate in the device's own channel layout with Windows converting
 //! the rate (AUTOCONVERTPCM); the mono sample goes to the front left and
 //! right (`upmix`). On macOS that thread owns the Core Audio stream, whose
-//! real-time callback reads the queue. What reads the queue writes silence
+//! real-time callback reads the queue; on Linux it owns the PipeWire stream,
+//! which works the same way. What reads the queue writes silence
 //! until the queue holds the prefill, silence on an underrun (and primes
 //! again), and a slow drift control keeps the queue near the prefill. The
 //! microphone's processing ([`Processing`]) runs there too, on what is
 //! written.
 //!
 //! What opens and feeds the device is the `output` module of each system
-//! (`src/windows/`, `src/macos/`, `src/portable/`): two thread functions with
+//! (`src/windows/`, `src/macos/`, `src/linux/`, `src/portable/`): two thread functions with
 //! the same signature. The queues, their feeding and the counters are here.
 
 #[cfg_attr(windows, path = "windows/output.rs")]
 #[cfg_attr(target_os = "macos", path = "macos/output.rs")]
-#[cfg_attr(not(any(windows, target_os = "macos")), path = "portable/output.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/output.rs")]
+#[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), path = "portable/output.rs")]
 mod output;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -48,6 +50,11 @@ pub enum RenderError {
     Wasapi { context: &'static str, message: String },
     #[error("{context} failed: {message}")]
     CoreAudio { context: &'static str, message: String },
+    /// Linux: PipeWire is not running, or not installed
+    #[error("cannot connect to PipeWire")]
+    NoAudioServer,
+    #[error("{context} failed: {message}")]
+    PipeWire { context: &'static str, message: String },
     #[error("opening the audio output timed out")]
     Timeout,
     #[error("cannot start the render thread: {0}")]
@@ -412,7 +419,9 @@ impl Renderer {
     /// Opens the output device `device_id` (empty: the default one) for mono
     /// i16 at `rate` Hz. On Windows: WASAPI shared mode, event driven, with
     /// Windows converting; the thread "voice-render" runs at MMCSS "Audio".
-    /// On macOS: a Core Audio stream. Silence until `prefill_ms` is queued;
+    /// On macOS: a Core Audio stream. On Linux: a PipeWire stream, or with
+    /// the ID `OWN_MICROPHONE` an input device that applications record.
+    /// Silence until `prefill_ms` is queued;
     /// silence on underrun; a slow drift control drops or repeats a sample when the queue drifts
     /// past the prefill by more than one device period.
     pub fn open(device_id: &str, rate: u32, prefill_ms: u32) -> Result<Renderer, RenderError> {

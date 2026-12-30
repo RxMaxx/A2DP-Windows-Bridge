@@ -830,7 +830,7 @@ fn a_voice_link_of_windows_device_is_refused() {
     let mut r = rig();
     r.windows_link(7, KEYBOARD);
     r.controller(&[&[EVENT, 0x04, 10], &KEYBOARD[..], &[0, 0, 0, 2]].concat());
-    assert_eq!(r.adapter_got(), [cmd(OP_REJECT_SYNC, &[&KEYBOARD[..], &[LIMITED_RESOURCES]].concat())]);
+    assert_eq!(r.adapter_got(), [cmd(super::super::voice::OP_REJECT, &[&KEYBOARD[..], &[LIMITED_RESOURCES]].concat())]);
     assert!(r.told().is_empty() && r.io.primary.is_empty());
 }
 

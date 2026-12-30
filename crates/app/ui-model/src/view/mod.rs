@@ -18,6 +18,7 @@ pub mod home;
 pub mod measure;
 pub mod measure_summary;
 pub mod media_eq;
+pub mod menu_bar;
 pub mod mic_processing;
 pub mod mixer;
 pub mod multi;

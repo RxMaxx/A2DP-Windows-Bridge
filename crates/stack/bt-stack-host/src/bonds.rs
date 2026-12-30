@@ -14,6 +14,12 @@
 //! A classic device gives its LE keys over the link it is paired on (cross-
 //! transport key derivation). When it is asked, and what came of it, is here
 //! too.
+//!
+//! The threads that pace audio change the store, and wait for its lock: LE
+//! Audio headphones subscribe to a dozen values while they play. So the file
+//! is written on a thread of its own ([`Saver`]), as every file of the stack
+//! is. The calls that make or remove bonds for a user wait for it, without the
+//! lock ([`Bonds::wait_saved`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -21,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use bt_api::store::TlvStore;
 use bt_api::{CtkdOutcome, ImportedLeBond, LeAddr, LeBondAdded, LeKeys, addr_str};
 use bt_stack::{BdAddr, Bond, CrossFailure, PairFailure, status};
+use bt_store::saver::Saver;
 use bt_store::{le_bond_file, le_import};
 
 use crate::keys::Keys;
@@ -145,7 +152,7 @@ fn bond_of(b: &Bond, addr: LeAddr) -> Option<ImportedLeBond> {
         key_size: b.key_size,
         ediv: b.ediv,
         rand: b.rand,
-        authenticated: false,
+        authenticated: b.authenticated,
         secure_connection: b.secure_connections,
     })
 }
@@ -153,6 +160,8 @@ fn bond_of(b: &Bond, addr: LeAddr) -> Option<ImportedLeBond> {
 struct Store {
     tlv: Box<dyn TlvStore + Send>,
     files: BondFiles,
+    /// Writes `tlv`'s file
+    saver: Option<Arc<Saver>>,
     /// The file `tlv` is, once it is the adapter's own
     held: Option<PathBuf>,
     /// Classic devices are asked for their keys
@@ -259,19 +268,35 @@ impl Store {
 pub struct Bonds(Option<Arc<Mutex<Store>>>);
 
 impl Bonds {
-    pub fn new(files: BondFiles, cross_keys: bool) -> Bonds {
+    pub fn new(files: BondFiles, cross_keys: bool, saver: Option<Arc<Saver>>) -> Bonds {
         let tlv: Box<dyn TlvStore + Send> = match &files.bonds {
-            Some(f) => Box::new(le_bond_file::TlvFile::open(f)),
+            Some(f) => Box::new(le_bond_file::TlvFile::open(f).saved_by(saver.clone())),
             None => Box::<Memory>::default(),
         };
-        let store =
-            Store { tlv, files, held: None, cross_keys, asked: Vec::new(), paired: Vec::new(), outcomes: Vec::new() };
+        let store = Store {
+            tlv,
+            files,
+            saver,
+            held: None,
+            cross_keys,
+            asked: Vec::new(),
+            paired: Vec::new(),
+            outcomes: Vec::new(),
+        };
         Bonds(Some(Arc::new(Mutex::new(store))))
     }
 
     /// As [`Keys::with`]: nothing slow, and no call of the stack
     fn with<R: Default>(&self, f: impl FnOnce(&mut Store) -> R) -> R {
         self.0.as_ref().map(|s| f(&mut lock(s))).unwrap_or_default()
+    }
+
+    /// The changes so far are on the disk after this. Not for a thread that
+    /// paces audio.
+    pub fn wait_saved(&self) {
+        if let Some(saver) = self.with(|s| s.saver.clone()) {
+            saver.wait();
+        }
     }
 
     pub fn is_on(&self) -> bool {
@@ -283,7 +308,8 @@ impl Bonds {
     pub fn open_for_adapter(&self, local: &Addr) {
         self.with(|s| {
             let Some(shared) = s.files.bonds.clone() else { return };
-            s.tlv = Box::new(le_bond_file::TlvFile::open_for_adapter(&shared, local));
+            let own = le_bond_file::TlvFile::open_for_adapter(&shared, local);
+            s.tlv = Box::new(own.saved_by(s.saver.clone()));
             s.held = Some(le_bond_file::adapter_file(&shared, local));
         });
         let Some(file) = self.with(|s| s.files.imported.clone()) else { return };
@@ -292,9 +318,12 @@ impl Bonds {
             let added = self.add_from_windows(&p.classic, &p.bond);
             tracing::info!(target: "le", "Windows' LE keys of a paired device: {added:?}");
         }
-        if !pending.is_empty()
-            && let Err(e) = std::fs::remove_file(&file)
-        {
+        if pending.is_empty() {
+            return;
+        }
+        // Before their only other copy goes
+        self.wait_saved();
+        if let Err(e) = le_import::remove(&file) {
             tracing::warn!("Windows' LE keys: cannot remove the file: {e}");
         }
     }
@@ -342,27 +371,42 @@ impl Bonds {
     /// Keeps what an LE pairing gave: the identity it is kept under, and how
     /// many bonds there are now
     pub fn store_pairing(&self, peer: LeAddr, bond: &Bond, keys: &Keys) -> (LeAddr, usize) {
-        let Some(b) = bond_of(bond, peer) else { return (peer, 0) };
-        let count = self.with(|s| {
-            s.add(&b);
-            s.bonds().len()
-        });
-        let identity = LeAddr { addr: b.identity_addr, addr_type: b.identity_addr_type };
+        let Some((identity, count)) = self.store_le_pairing(peer, bond) else { return (peer, 0) };
         if self.with(|s| s.cross_keys) {
+            if bond.link_key.is_some() {
+                // With CT2 on both sides the key comes from h7, else from h6
+                let function = if bond.link_key_h7 { "h7" } else { "h6" };
+                tracing::info!(target: "le", "LE pairing: BR/EDR link key made with the {function} key function");
+            }
             let outcome = keys.with(|k| from_le(k, &identity, bond));
             // No address here: logs go into public issues
             tracing::info!(target: "le", "LE pairing: BR/EDR link key {outcome}");
         }
+        self.wait_saved();
         (identity, count)
+    }
+
+    /// The same without the BR/EDR key: of a device that connected to the
+    /// sink tool, which is an LE device to it. None: it gave no key to keep.
+    /// Does not wait until the bond is saved: the LE Audio thread asks.
+    pub fn store_le_pairing(&self, peer: LeAddr, bond: &Bond) -> Option<(LeAddr, usize)> {
+        let b = bond_of(bond, peer)?;
+        let count = self.with(|s| {
+            s.add(&b);
+            s.bonds().len()
+        });
+        Some((LeAddr { addr: b.identity_addr, addr_type: b.identity_addr_type }, count))
     }
 
     /// From this adapter's file only
     pub fn delete(&self, identity: &Addr) -> Vec<ImportedLeBond> {
-        self.with(|s| {
+        let gone = self.with(|s| {
             let gone: Vec<_> = s.bonds().into_iter().filter(|b| b.2.identity_addr == *identity).collect();
             gone.iter().for_each(|b| s.drop_slot(b.0));
             gone.into_iter().map(|b| b.2).collect()
-        })
+        });
+        self.wait_saved();
+        gone
     }
 
     /// From every adapter's
@@ -380,7 +424,7 @@ impl Bonds {
         if !self.is_on() {
             return None;
         }
-        Some(self.with(|s| {
+        let back = self.with(|s| {
             if s.bonds().iter().any(|b| b.2.identity_addr == *identity) {
                 return 0;
             }
@@ -388,7 +432,9 @@ impl Bonds {
                 s.add(b);
             });
             bonds.len()
-        }))
+        });
+        self.wait_saved();
+        Some(back)
     }
 
     // ---- LE keys of classic devices ----
@@ -593,7 +639,7 @@ mod tests {
     }
 
     fn bonds() -> Bonds {
-        Bonds::new(BondFiles::default(), true)
+        Bonds::new(BondFiles::default(), true, None)
     }
 
     #[test]
@@ -688,7 +734,7 @@ mod tests {
 
     #[test]
     fn a_link_key_from_an_le_pairing_never_replaces_a_confirmed_one() {
-        let keys = Keys::new(None);
+        let keys = Keys::new(None, None);
         let public = LeAddr { addr: DEVICE, addr_type: 0 };
         let stored = |addr, b: &Bond| keys.with(|k| from_le(k, &addr, b));
         let now = || keys.with(|k| k.get(&DEVICE));

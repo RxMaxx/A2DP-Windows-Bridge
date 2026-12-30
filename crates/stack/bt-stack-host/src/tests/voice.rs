@@ -9,6 +9,7 @@ use bt_hci::UsbNeeds;
 
 use super::fake::World;
 use super::headset::{AHEAD, SCO};
+use super::shared_radio::SharedUsb;
 use super::usb::UsbFake;
 use super::*;
 
@@ -339,6 +340,37 @@ fn calls_over_usb() {
             calls.push("alt 1=0".into());
             until("the pipes stopped", || sco_log(&usb) == calls);
         }
+        s.host.shutdown();
+    }
+}
+
+/// The same with a shared radio in between: the stack goes by its count of
+/// the packets that are out
+#[test]
+fn calls_over_a_shared_adapter() {
+    for (codecs, codec, len, packet_len) in [("1", 1, 48, 17), ("1,2", 2, 24, 9)] {
+        let shared = SharedUsb::new(Behaviour { le: true, ..headset(codecs) });
+        let usb = &shared.usb;
+        let s = Session::new(Box::new(shared.clone()));
+        s.comes_up(codec);
+        until("the pipes", || sco_log(usb).last().is_some_and(|l| l.starts_with("isoch_out")));
+        let sent = || (usb.fake.world().headset.heard.len(), usb.state.isoch_writes());
+        for n in 1..=60 {
+            until("a packet on its way", || sent().1 > 0);
+            let (heard, waiting) = sent();
+            usb.frame(&received(len, n), packet_len);
+            until("it is out", || sent().0 > heard || sent().1 < waiting);
+        }
+        until("the received audio", || s.call.heard.lock().unwrap().len() == 60);
+        // The stack fills the controller's packets, and the broker cuts them
+        // to what USB carries at a time: nothing is lost in between
+        let heard = usb.fake.world().headset.heard.clone();
+        assert!(heard.len() > 40 && heard.iter().all(|p| p.len() == usize::from(len)), "{}", heard.len());
+        assert!(heard.concat().iter().enumerate().all(|(at, b)| usize::from(*b) == at / 60 + 1));
+        assert_eq!(s.call.heard.lock().unwrap()[41], (vec![42; len.into()], 0));
+        assert_eq!(s.host.voice_stop(), Ok(()));
+        assert!(matches!(s.next(), VoiceEvent::Released));
+        until("the pipes stopped", || sco_log(usb).last().is_some_and(|l| l == "alt 1=0"));
         s.host.shutdown();
     }
 }

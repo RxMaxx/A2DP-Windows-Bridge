@@ -25,7 +25,7 @@ pub mod capture;
 pub mod consts;
 pub mod source;
 
-pub use source::{TransportKind, TransportSource, UsbNeeds};
+pub use source::{Controller, TransportKind, TransportSource, UsbNeeds};
 
 /// An HCI transport, driven by the host stack on its own thread
 pub trait HciBackend: Send {

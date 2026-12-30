@@ -27,6 +27,7 @@ pub mod driver_port;
 pub mod elevation;
 pub mod environment;
 pub mod file_dialog;
+pub mod handle_notify;
 pub mod hid_guard;
 pub mod hotkey;
 pub mod input_desktop;

@@ -421,6 +421,10 @@ pub struct DeviceReport {
     pub version: String,
     /// [`adapter_field`]
     pub adapter: Option<String>,
+    /// ReportFacts::windows
+    pub windows: Option<String>,
+    /// The codecs that played without trouble, for how long
+    pub worked: Vec<ipc::WorksCodec>,
 }
 
 /// A new device report with what the app knows filled in
@@ -428,6 +432,21 @@ pub fn device_report_url(r: &DeviceReport) -> String {
     let mut q = Query::new(&[("template", "device_report.yml"), ("version", &r.version)]);
     if let Some(a) = given(&r.adapter) {
         q.set("adapter", a);
+    }
+    if let Some(w) = given(&r.windows) {
+        q.set("windows", w);
+    }
+    // Left open otherwise: only the user knows whether it was tried
+    if r.worked.iter().any(|c| c.le_audio) {
+        q.set("le_audio", "Yes");
+    }
+    if !r.worked.is_empty() {
+        // The form's codec checkboxes cannot be ticked from a URL
+        let mut text = "Played without dropouts, as measured by BlueCaster:\n".to_owned();
+        for c in &r.worked {
+            text.push_str(&format!("- {}: {} minutes\n", c.codec, c.minutes));
+        }
+        q.set("verification", &text);
     }
     format!("{REPO}/issues/new?{}", q.to_query())
 }
@@ -891,12 +910,28 @@ mod tests {
 
     #[test]
     fn device_report_has_version_and_adapter() {
-        let url =
-            device_report_url(&DeviceReport { version: "3.1.5".into(), adapter: Some(adapter_field(&adapter_info())) });
+        let worked = |codec: &str, le_audio, minutes| ipc::WorksCodec { codec: codec.into(), le_audio, minutes };
+        let url = device_report_url(&DeviceReport {
+            version: "3.1.5".into(),
+            adapter: Some(adapter_field(&adapter_info())),
+            windows: Some("Windows 11 Pro 24H2 (build 26100.2605, x64)".into()),
+            worked: vec![worked("LDAC", false, 45), worked("AAC", false, 31)],
+        });
         assert_eq!(get(&url, "template").as_deref(), Some("device_report.yml"));
         assert_eq!(get(&url, "version").as_deref(), Some("3.1.5"));
         assert_eq!(get(&url, "adapter").as_deref(), Some("TP-Link UB500 Adapter (Realtek RTL8761BU, 2357:0604)"));
         assert_eq!(get(&url, "headphones"), None);
-        assert_eq!(get(&device_report_url(&DeviceReport::default()), "adapter"), None);
+        assert_eq!(
+            get(&url, "verification").as_deref(),
+            Some("Played without dropouts, as measured by BlueCaster:\n- LDAC: 45 minutes\n- AAC: 31 minutes\n")
+        );
+        let bare = device_report_url(&DeviceReport::default());
+        assert_eq!((get(&bare, "adapter"), get(&bare, "verification")), (None, None));
+        assert_eq!((get(&bare, "windows"), get(&bare, "le_audio")), (None, None));
+        // LE Audio: only told when it played
+        assert_eq!(get(&url, "windows").as_deref(), Some("Windows 11 Pro 24H2 (build 26100.2605, x64)"));
+        assert_eq!(get(&url, "le_audio"), None);
+        let le = device_report_url(&DeviceReport { worked: vec![worked("LC3", true, 30)], ..Default::default() });
+        assert_eq!(get(&le, "le_audio").as_deref(), Some("Yes"));
     }
 }

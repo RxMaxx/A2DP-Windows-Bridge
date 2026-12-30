@@ -233,6 +233,20 @@ pub struct AdapterInfo {
     pub way: Option<AdapterWay>,
 }
 
+impl AdapterInfo {
+    /// BlueCaster can use it: bound to BlueCaster ([`DriverKind::usable`]) and
+    /// not another kind of device
+    pub fn usable(&self) -> bool {
+        self.driver.usable() && !self.not_bluetooth()
+    }
+
+    /// Another kind of device with a driver of BlueCaster's, listed for its
+    /// restore ([`AdapterIssue::NotBluetooth`])
+    pub fn not_bluetooth(&self) -> bool {
+        self.health.as_ref().is_some_and(|h| h.issue == AdapterIssue::NotBluetooth)
+    }
+}
+
 /// The way to an adapter ([`AdapterInfo::way`])
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -383,6 +397,9 @@ pub enum AdapterIssue {
     StartFailed,
     /// Another problem code
     Problem,
+    /// Fine by Windows' account, but its chip answered nothing (or stopped
+    /// answering) at the last start of the stack
+    NotResponding,
     /// A function of the composite adapter has WinUSB instead of the
     /// adapter itself (issue #674)
     WrongNode,
@@ -395,6 +412,9 @@ pub enum AdapterIssue {
     /// On BlueCaster's own driver, in an older version than this BlueCaster
     /// ships. The adapter may well work: the driver's handshake decides.
     OwnDriverOutdated,
+    /// Not a Bluetooth adapter but a network adapter with the USB ID of one,
+    /// bound to BlueCaster: no stack opens it, only its driver can be restored
+    NotBluetooth,
 }
 
 /// What adapter.repair does (administrator prompt)
@@ -404,7 +424,8 @@ pub enum RepairAction {
     /// Enables the disabled adapter
     Enable,
     /// Restarts it, has Windows retry its installation, then resets its USB
-    /// port, each once, until it runs; its driver stays
+    /// port, each once, until it runs; its driver stays. For a chip that
+    /// does not answer (`NotResponding`): the USB port reset only
     Restart,
     /// Gives the function's WinUSB back to Windows and assigns WinUSB to
     /// the adapter itself
@@ -1045,10 +1066,14 @@ pub struct LeStreamInfo {
     #[serde(default)]
     pub codec_delay_us: u32,
     /// The shift between the channels set for this stream
-    /// (stream.set_channel_shift), us: positive, the left one later. 0
-    /// again for the next stream
+    /// (stream.set_channel_shift), us: positive, the left one later
     #[serde(default)]
     pub channel_shift_us: i32,
+    /// The loudness balance between the channels set for this stream
+    /// (stream.set_channel_balance), millidecibels: positive, the right one
+    /// louder
+    #[serde(default)]
+    pub channel_balance_mdb: i32,
     /// Both channels play the mix of the two (stream.set_mono)
     #[serde(default)]
     pub mono: bool,
@@ -1177,6 +1202,29 @@ pub struct BudsStatus {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub low_latency: Option<bool>,
+    /// What the earbuds' LE Audio link favours (Sony earbuds); None: not
+    /// offered. stream.set_le_quality changes it.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub le_quality: Option<LeQualityStatus>,
+}
+
+/// The earbuds' own LE Audio setting (BudsStatus.le_quality)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LeQualityStatus {
+    pub mode: LeQuality,
+    /// Those the earbuds offer, in their order
+    pub modes: Vec<LeQuality>,
+}
+
+/// What the earbuds' LE Audio link favours
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum LeQuality {
+    HighReliability,
+    LowLatency,
+    /// Low latency, with less of the earbuds' own equalizer
+    LowLatencyLimitedEq,
 }
 
 /// The earbuds' equalizer (BudsStatus.eq)
@@ -1533,6 +1581,13 @@ pub struct AuracastMix {
     pub mono_front: bool,
     pub mono_rear: bool,
     pub mono_all: bool,
+    /// Tools > TWS, set by ear and not saved: the front pair's loudness balance
+    /// (mdB, positive: the right earbud louder, at most ±12 dB) and time shift
+    /// (us, positive: the left earbud later, at most 100 ms), on top of the matrix's own levels and delays,
+    /// and a Mono fold while setting them
+    pub pair_balance_mdb: i32,
+    pub pair_shift_us: i32,
+    pub pair_mono: bool,
 }
 
 /// The subwoofer of a broadcast, as the mixer feeds it
@@ -1935,7 +1990,9 @@ pub struct Profile {
     /// 0 = auto, 16, 24
     pub bit_depth: u32,
     /// loopback, virtual, output, app. "output" (issue #193): the output
-    /// device audio_device_id, whichever is the Windows default
+    /// device audio_device_id, whichever is the Windows default. Developer
+    /// mode: bluetooth, pc_link, and cable (BlueCaster's own cable number
+    /// audio_device_id, empty = the first)
     pub capture_mode: String,
     pub audio_device_id: String,
     pub audio_device_name: String,
@@ -2396,6 +2453,9 @@ pub struct DeviceModes {
     /// All of the device's equalizers off (both sides', the call codecs'
     /// own), their settings kept
     pub eq_off: bool,
+    /// BlueCaster never connects the device by itself (at startup, after a
+    /// lost connection or sleep, when it comes back); Connect still works
+    pub no_auto_connect: bool,
 }
 
 /// Developer mode's override of one vendor's protocol
@@ -2683,6 +2743,10 @@ pub struct DevFeatures {
     /// Tools > A2DP sink: the PC as a Bluetooth speaker for a
     /// phone or another PC
     pub a2dp_sink: bool,
+    /// Tools > LE Audio sink: the PC as a Bluetooth LE Audio
+    /// speaker (BAP unicast sink, LC3 over CIS) for a phone or another LE
+    /// Audio source
+    pub le_audio_sink: bool,
     /// Tools > More headphones: further headphones play the
     /// stream's audio at the same time
     pub multi_output: bool,
@@ -2707,6 +2771,9 @@ pub struct DevFeatures {
     /// through BlueCaster shows in Windows as a USB keyboard (usbip-win2),
     /// so Apple's own keyboard drivers work with it
     pub virtual_keyboard: bool,
+    /// BlueCaster's own virtual audio cable as an audio source, read from
+    /// its driver instead of through a loopback
+    pub own_cable: bool,
 }
 
 impl DevFeatures {
@@ -2724,6 +2791,7 @@ impl DevFeatures {
         measure: true,
         services: true,
         a2dp_sink: true,
+        le_audio_sink: true,
         multi_output: true,
         tray_battery: true,
         realtek_package_patch: true,
@@ -2731,6 +2799,7 @@ impl DevFeatures {
         gaia: true,
         rate_test: true,
         virtual_keyboard: true,
+        own_cable: true,
     };
 }
 
@@ -2764,12 +2833,29 @@ pub enum Crossfeed {
 pub enum HotkeyAction {
     /// Connects the device last used, or disconnects the one connected
     ConnectToggle,
+    /// Disconnects the device connected, and never connects one
+    Disconnect,
     /// Connects the next saved device, in the tray menu's order
     NextDevice,
     /// Mutes or unmutes the headset microphone (Home's microphone button)
     MicMute,
     /// Restarts the A2DP stream (stream.resync)
     Resync,
+    /// Turns the equalizers of the device in use off or on (Home's EQ button)
+    EqToggle,
+    /// Mutes Windows' default output while connected, or not (the volume
+    /// mixer's switch, developer mode)
+    MuteOutput,
+    /// Opens the main window, or brings it to the front
+    OpenWindow,
+    /// Opens the tray window (the flyout), or closes it
+    OpenFlyout,
+    /// Gives the adapter used before back to BlueCaster (an administrator
+    /// prompt), then connects the device last used
+    AdapterConnect,
+    /// Disconnects and gives the adapter back to Windows (an administrator
+    /// prompt)
+    AdapterToWindows,
     /// A listening mode of the earbuds: on, or off while it is on already
     NoiseCancellation,
     NoiseTransparency,
@@ -2782,11 +2868,18 @@ pub enum HotkeyAction {
 
 impl HotkeyAction {
     /// Every action, in the order Settings lists them
-    pub const ALL: [HotkeyAction; 9] = [
+    pub const ALL: [HotkeyAction; 16] = [
         HotkeyAction::ConnectToggle,
+        HotkeyAction::Disconnect,
         HotkeyAction::NextDevice,
         HotkeyAction::MicMute,
         HotkeyAction::Resync,
+        HotkeyAction::EqToggle,
+        HotkeyAction::MuteOutput,
+        HotkeyAction::OpenWindow,
+        HotkeyAction::OpenFlyout,
+        HotkeyAction::AdapterConnect,
+        HotkeyAction::AdapterToWindows,
         HotkeyAction::NoiseCancellation,
         HotkeyAction::NoiseTransparency,
         HotkeyAction::NoiseAdaptive,
@@ -2798,9 +2891,16 @@ impl HotkeyAction {
     pub fn as_str(self) -> &'static str {
         match self {
             HotkeyAction::ConnectToggle => "connect_toggle",
+            HotkeyAction::Disconnect => "disconnect",
             HotkeyAction::NextDevice => "next_device",
             HotkeyAction::MicMute => "mic_mute",
             HotkeyAction::Resync => "resync",
+            HotkeyAction::EqToggle => "eq_toggle",
+            HotkeyAction::MuteOutput => "mute_output",
+            HotkeyAction::OpenWindow => "open_window",
+            HotkeyAction::OpenFlyout => "open_flyout",
+            HotkeyAction::AdapterConnect => "adapter_connect",
+            HotkeyAction::AdapterToWindows => "adapter_to_windows",
             HotkeyAction::NoiseCancellation => "noise_cancellation",
             HotkeyAction::NoiseTransparency => "noise_transparency",
             HotkeyAction::NoiseAdaptive => "noise_adaptive",
@@ -2812,6 +2912,12 @@ impl HotkeyAction {
     /// None for a key this version does not know (a newer one wrote it)
     pub fn from_name(name: &str) -> Option<HotkeyAction> {
         HotkeyAction::ALL.into_iter().find(|a| a.as_str() == name)
+    }
+
+    /// An action that hands the adapter over between Windows and BlueCaster
+    /// (Settings lists them under a heading of their own)
+    pub fn is_adapter(self) -> bool {
+        matches!(self, HotkeyAction::AdapterConnect | HotkeyAction::AdapterToWindows)
     }
 
     /// A noise control action (Settings lists them under a heading of their own)
@@ -2855,6 +2961,11 @@ pub struct Settings {
     /// runs with, the battery (on by default)
     #[serde(default = "yes")]
     pub notify_connected: bool,
+    /// Home asks for a device report once headphones have worked without
+    /// trouble for a while (Snapshot.works_report; on by default). Off:
+    /// no playing time is recorded either
+    #[serde(default = "yes")]
+    pub ask_device_report: bool,
     /// The low-battery notification: below this level (percent), 0: never
     #[serde(default = "battery_low")]
     pub battery_low_percent: u8,
@@ -2949,6 +3060,10 @@ pub struct Settings {
     /// to be listed then
     #[serde(default)]
     pub shared_radio_all: bool,
+    /// Voice links while sharing (calls, headset microphones), for
+    /// BlueCaster and Windows
+    #[serde(default)]
+    pub shared_radio_voice: bool,
     /// Developer mode: overrides of the codec and media path, in force
     /// while developer_mode is on (read when the next stream is set up)
     #[serde(default)]
@@ -3136,6 +3251,11 @@ pub struct Snapshot {
     /// yet (diag.crashes_seen), newest first
     #[serde(default)]
     pub crashes: Vec<CrashReport>,
+    /// The headphones that play have worked without trouble for a while and
+    /// were not reported yet: Home asks for a device report
+    /// (report.works_answered, Settings.ask_device_report)
+    #[serde(default)]
+    pub works_report: Option<WorksReport>,
     /// Counts the changes to Windows' audio devices since the core started
     /// (one came, went, or a default changed): the UI reads its lists again
     #[serde(default)]
@@ -3169,6 +3289,9 @@ pub struct Snapshot {
     /// The A2DP sink tool (developer mode), while it is on
     #[serde(default)]
     pub sink: Option<SinkState>,
+    /// The LE Audio unicast sink tool (developer mode), while it is on
+    #[serde(default)]
+    pub le_sink: Option<LeSinkState>,
     /// More headphones (developer mode): the ones added, in order
     #[serde(default)]
     pub outputs: Vec<OutputState>,
@@ -3198,11 +3321,39 @@ pub struct Snapshot {
     /// has it. Names as in Settings.hotkeys.
     #[serde(default)]
     pub hotkeys_failed: Vec<String>,
+    /// Linux: the desktop shows the core's tray icon now. It can come and go
+    /// while the core runs. False on the other systems, where the window
+    /// knows without being told.
+    #[serde(default)]
+    pub tray: bool,
     /// The core's codecs as cards, in their default order: what the UI
     /// offers for each. Does not change while the core runs (no event).
     /// Empty: a core before the catalogue.
     #[serde(default)]
     pub codec_catalogue: Vec<CodecCard>,
+}
+
+/// Headphones that have worked without trouble (Snapshot.works_report)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct WorksReport {
+    /// The headphones' name, to show only: often the owner's, so it never
+    /// goes into a report
+    pub device: String,
+    /// The codecs that proved themselves, the one that plays first
+    pub codecs: Vec<WorksCodec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct WorksCodec {
+    /// As StreamInfo.codec: "LDAC"
+    pub codec: String,
+    /// Over LE Audio
+    #[serde(default)]
+    pub le_audio: bool,
+    /// Played without trouble
+    pub minutes: u32,
 }
 
 /// A crash report (logs\crash\<process>-<stamp>.txt): a panic or a crash
@@ -3891,6 +4042,18 @@ pub struct ButtonPress {
     pub le_audio: bool,
 }
 
+/// Something the user is told outside of the window (Event::Notification),
+/// in the language of the settings
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+
+pub struct Notification {
+    /// Empty: the text says it all
+    pub title: String,
+    pub text: String,
+    /// The web page a click opens; None: BlueCaster's window
+    pub url: Option<String>,
+}
+
 /// One part of the state changed, or a subscribed stream produced data
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
@@ -3920,6 +4083,9 @@ pub enum Event {
     Verbose(Option<VerboseState>),
     /// Crash reports appeared or were dismissed (state, crashes)
     Crashes(Vec<CrashReport>),
+    /// Home's question for a device report came or went (state,
+    /// works_report)
+    WorksReport(Option<WorksReport>),
     /// Windows' audio devices changed (state, audio_endpoints)
     AudioEndpoints(u32),
     /// Subscription (diag.subscribe receiver): the receiver test, once a
@@ -3941,6 +4107,10 @@ pub enum Event {
     /// A headphone button arrived (to every connection, not part of the
     /// state), also with the "media keys" setting off
     MediaButton(ButtonPress),
+    /// A notification for the client that is the application's window to
+    /// show (to every connection, not part of the state). Sent on macOS
+    /// only: on the other systems the core shows its own.
+    Notification(Notification),
     /// A keyboard or mouse was added, removed, connected or went away
     /// (state, hid_devices)
     HidDevices(Vec<HidDevice>),
@@ -3961,6 +4131,9 @@ pub enum Event {
     /// The A2DP sink tool turned on or off, or its state changed; about
     /// once a second while on (state, sink)
     Sink(Option<SinkState>),
+    /// The LE Audio unicast sink tool turned on or off, or its state
+    /// changed; about once a second while on (state, le_sink)
+    LeSink(Option<LeSinkState>),
     /// More headphones: one was added or removed, or its state changed
     /// (state, outputs)
     Outputs(Vec<OutputState>),
@@ -3976,6 +4149,9 @@ pub enum Event {
     RateTest(Option<RateTestState>),
     /// The shortcut keys were registered again (state, hotkeys_failed)
     HotkeysFailed(Vec<String>),
+    /// Linux: the desktop shows the core's tray icon, or no longer does
+    /// (state, tray)
+    Tray(bool),
     /// The core is shutting down
     Bye,
     /// Service mode: the user chose Exit (app.close, the tray). The UI
@@ -4160,6 +4336,12 @@ pub enum Method {
     /// Errors stream.no_multipoint (not offered).
     #[serde(rename = "stream.set_multipoint")]
     StreamSetMultipoint { on: bool },
+    /// Chooses what the earbuds' LE Audio link favours, one of
+    /// StreamStatus.buds.le_quality.modes. The earbuds drop the link for a
+    /// change; the stream reconnects, and le_quality.mode tells what they
+    /// have then. Errors stream.no_le_quality (not offered).
+    #[serde(rename = "stream.set_le_quality")]
+    StreamSetLeQuality { mode: LeQuality },
     /// Restarts the A2DP stream that streams (AVDTP Suspend and Start, about
     /// 50 ms of silence): headphones that grew their playout buffer start it
     /// from scratch, without the delay they added -> null. Error
@@ -4167,16 +4349,32 @@ pub enum Method {
     /// "stream_resync".
     #[serde(rename = "stream.resync")]
     StreamResync,
+    /// Does what a shortcut key is for, as when the core sees the key
+    /// itself -> null at once. The window sends it on macOS, where the
+    /// shortcut keys are the application's. No feature of its own.
+    #[serde(rename = "hotkey.press")]
+    HotkeyPress { action: HotkeyAction },
     /// Delays one channel of the LE Audio stream to a device that plays, by
     /// `shift_us` (positive: the left one, negative: the right one, at most
     /// 100 ms): earbuds that play out of step, corrected by ear. Not saved:
-    /// 0 again when the stream is set up anew. -> number: the shift in
-    /// force. Error stream.not_streaming when no such stream streams.
+    /// kept across a codec change, 0 again once the connection is lost and
+    /// for another device or an A2DP stream. -> number: the shift in force.
+    /// Error stream.not_streaming when no such stream streams.
     #[serde(rename = "stream.set_channel_shift")]
     StreamSetChannelShift { shift_us: i32 },
+    /// Trims the loudness of the left vs. the right channel of the LE Audio
+    /// stream to a device that plays, by `balance_mdb` (millidecibels,
+    /// positive: the right one louder, at most ±12 dB), by turning the
+    /// quieter one down: earbuds that play at different levels, corrected by
+    /// ear. Not saved: 0 again for another device or an A2DP stream.
+    /// -> number: the balance in force. Error stream.not_streaming when no
+    /// such stream streams.
+    #[serde(rename = "stream.set_channel_balance")]
+    StreamSetChannelBalance { balance_mdb: i32 },
     /// The LE Audio stream to a device that plays: both channels play the
     /// mix of the two, so the centre is easy to hear while the shift is
-    /// set. Not saved: off again with the next connection. -> null. Error
+    /// set. Not saved: off again for another device or an A2DP stream.
+    /// -> null. Error
     /// as stream.set_channel_shift.
     #[serde(rename = "stream.set_mono")]
     StreamSetMono { mono: bool },
@@ -4872,6 +5070,10 @@ pub enum Method {
     /// shown again, newer ones are -> null
     #[serde(rename = "diag.crashes_seen")]
     DiagCrashesSeen,
+    /// The question for a device report (state, works_report) was answered
+    /// or dismissed: not asked again for these headphones and codecs -> null
+    #[serde(rename = "report.works_answered")]
+    ReportWorksAnswered,
     /// A marker line in the log ("===== MARK n: note =====", info), to find
     /// a moment again (the stutter starts now) -> number (n)
     #[serde(rename = "diag.mark")]
@@ -4937,6 +5139,22 @@ pub enum Method {
     /// -> SinkState | null (off)
     #[serde(rename = "sink.status")]
     SinkStatus,
+    /// Turns the LE Audio unicast sink tool on (developer mode): the PC as a
+    /// Bluetooth LE Audio speaker for a phone or another LE Audio source.
+    /// `output`: the Windows output ("" the default one).
+    /// -> LeSinkState. Errors developer_only (also without Features > LE
+    /// Audio sink), le_sink.failed (the stack has no LE Audio / ISO buffers).
+    #[serde(rename = "le_sink.start")]
+    LeSinkStart {
+        #[serde(default)]
+        output: String,
+    },
+    /// Turns the LE Audio unicast sink tool off -> null
+    #[serde(rename = "le_sink.stop")]
+    LeSinkStop,
+    /// -> LeSinkState | null (off)
+    #[serde(rename = "le_sink.status")]
+    LeSinkStatus,
     /// -> RateTestPlan: what the bit rate test would step through for the
     /// A2DP stream that plays. Errors developer_only (also without
     /// Choose tools > Bit rate test); rate_test.no_stream (no A2DP stream
@@ -5857,6 +6075,44 @@ pub struct SinkState {
     pub codecs: Vec<String>,
 }
 
+/// The LE Audio unicast sink tool while it is on (le_sink.status,
+/// Event::LeSink)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct LeSinkState {
+    /// Other devices can find the PC (while the tool is on)
+    pub visible: bool,
+    /// A source is connected
+    pub connected: bool,
+    /// A source is sending (an ASE is Streaming)
+    pub streaming: bool,
+    /// The configured codec ("LC3 48 kHz, 10 ms, 2 stream(s)"), None before
+    /// a source configures the sink
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub codec: Option<String>,
+    pub sample_rate: u32,
+    pub frame_us: u32,
+    /// Configured ASEs (streams) of the stream
+    pub streams: u8,
+    /// ISO SDUs received, their bytes, and those dropped (decoder behind)
+    #[ts(type = "number")]
+    pub packets: u64,
+    #[ts(type = "number")]
+    pub bytes: u64,
+    #[ts(type = "number")]
+    pub dropped: u64,
+    /// Stereo frames decoded, concealed (lost SDUs), decoder errors
+    #[ts(type = "number")]
+    pub frames: u64,
+    #[ts(type = "number")]
+    pub concealed: u64,
+    #[ts(type = "number")]
+    pub errors: u64,
+    /// The Windows output: its id ("" the default one)
+    #[serde(default)]
+    pub output: String,
+}
+
 // ---------------------------------------------------------------------------
 // More headphones
 // ---------------------------------------------------------------------------
@@ -5932,7 +6188,7 @@ pub enum ReceiverConnection {
     Failed,
 }
 
-/// A measuring receiver (tools/linux_sink): from discovery or its hello
+/// A measuring receiver (tools/bluecaster-sink): from discovery or its hello
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
 
 pub struct ReceiverInfo {
@@ -6691,6 +6947,18 @@ mod tests {
         let stop: ClientMessage =
             serde_json::from_value(serde_json::json!({"type": "request", "id": 1, "method": "stream.stop"})).unwrap();
         assert_eq!(stop, ClientMessage::Request { id: 1, call: Method::StreamStop });
+        let press: Method =
+            serde_json::from_value(serde_json::json!({"method": "hotkey.press", "params": {"action": "mic_mute"}}))
+                .unwrap();
+        assert_eq!(press, Method::HotkeyPress { action: HotkeyAction::MicMute });
+        // One name for an action in Settings.hotkeys and on the wire
+        for a in HotkeyAction::ALL {
+            assert_eq!(HotkeyAction::from_name(a.as_str()), Some(a));
+            assert_eq!(serde_json::to_value(a).unwrap(), a.as_str());
+        }
+        assert_eq!(HotkeyAction::from_name("from_a_newer_version"), None);
+        // Each under one heading of Settings
+        assert!(HotkeyAction::ALL.iter().all(|a| !(a.is_adapter() && a.is_noise())));
         let e = ServerMessage::Event { rev: 3, event: Box::new(Event::Scanning(true)) };
         assert_eq!(
             serde_json::to_value(&e).unwrap(),
@@ -6945,6 +7213,7 @@ mod tests {
                 presentation_delay_us: 40000,
                 codec_delay_us: 12500,
                 channel_shift_us: -300,
+                channel_balance_mdb: 1500,
                 mono: true,
             }),
             ..info
@@ -6989,6 +7258,7 @@ mod tests {
             v1_running: false,
             verbose: None,
             crashes: Vec::new(),
+            works_report: None,
             audio_endpoints: 0,
             vendors: Vec::new(),
             hid_devices: Vec::new(),
@@ -6998,6 +7268,7 @@ mod tests {
             hid_rolled_back: None,
             hid_health: None,
             sink: None,
+            le_sink: None,
             outputs: Vec::new(),
             outputs_channel: String::new(),
             pc_link: None,
@@ -7005,6 +7276,7 @@ mod tests {
             rate_test: None,
             service_mode: false,
             hotkeys_failed: Vec::new(),
+            tray: false,
             codec_catalogue: vec![CodecCard { id: "sbc".into(), ..Default::default() }],
         })
         .unwrap();

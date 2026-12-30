@@ -1,6 +1,6 @@
 # bluecaster_decode - offline checker / decoder for the media stream recorded in
 # an BlueCaster debug-mode HCI capture (.pklg). Developer tool: not part of
-# the release package; tools/emu uses it to check what the app sent.
+# the release package; tools/bluecaster-emu-test uses it to check what the app sent.
 #
 # A project of its own (the app is built with Cargo):
 #   cmake -S tools/a2dp_decode -B build/a2dp_decode

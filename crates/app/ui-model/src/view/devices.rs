@@ -215,7 +215,7 @@ pub fn winusb_adapter(snap: &Snapshot) -> Option<String> {
     snap.adapter
         .adapters
         .iter()
-        .find(|a| a.driver.usable() && a.address.as_deref().is_some_and(|a| !a.is_empty()))
+        .find(|a| a.usable() && a.address.as_deref().is_some_and(|a| !a.is_empty()))
         .and_then(|a| a.address.clone())
 }
 
@@ -288,6 +288,7 @@ pub fn capture_value(p: &Profile) -> String {
         "app" => format!("app:{}", p.app_exe.to_lowercase()),
         "bluetooth" => "bluetooth".into(),
         "pc_link" => "pc_link".into(),
+        "cable" => "cable".into(),
         _ => "loopback".into(),
     }
 }
@@ -371,6 +372,11 @@ pub fn with_capture(p: &Profile, value: &str, devices: &[AudioDevice], apps: &[A
         out.capture_mode = "bluetooth".into();
     } else if value == "pc_link" {
         out.capture_mode = "pc_link".into();
+    } else if value == "cable" {
+        out.capture_mode = "cable".into();
+        // The first cable: a number would be here
+        out.audio_device_id.clear();
+        out.audio_device_name.clear();
     } else if let Some(exe) = value.strip_prefix("app:") {
         out.capture_mode = "app".into();
         if p.app_exe.to_lowercase() != exe {
@@ -442,6 +448,9 @@ pub struct AudioLists<'a> {
     /// What other PCs send over the PC audio link is offered (developer
     /// mode, view::pc_link::as_source)
     pub pc_link: bool,
+    /// BlueCaster's own cable is offered (developer mode,
+    /// view::developer::own_cable)
+    pub own_cable: bool,
 }
 
 /// The sound devices (the Windows default first), the virtual devices and
@@ -494,6 +503,9 @@ pub fn device_sources(p: &Profile, lists: AudioLists<'_>, all: bool, mic_id: &st
     if lists.pc_link || p.capture_mode == "pc_link" {
         out.push(ListOption::new("pc_link", t("capture.pc_link")));
     }
+    if lists.own_cable || p.capture_mode == "cable" {
+        out.push(ListOption::new("cable", t("capture.cable")));
+    }
     out
 }
 
@@ -505,6 +517,7 @@ pub fn capture_hint(mode: &str) -> String {
         "app" => format!("{}\n{}", t("capture.hint_app"), t("capture.app_hint")),
         "bluetooth" => t("capture.hint_bluetooth"),
         "pc_link" => t("capture.hint_pc_link"),
+        "cable" => t("capture.hint_cable"),
         _ => t("capture.hint_loopback"),
     }
 }

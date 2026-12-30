@@ -11,6 +11,7 @@
 //! and data packet is routed to this host or to Windows by its handle, or by
 //! its address while there is no handle. Commands to the controller go one
 //! at a time, whoever sent them. Its data buffers are split ([`credits`]).
+//! One host at a time has voice links ([`voice`]).
 //!
 //! Packets are H4: the packet type first.
 
@@ -24,6 +25,8 @@ use identities::{Identities, LeAddress};
 use le::{Attempt, Create};
 use nearby::Nearby;
 use on_air::OnAir;
+use voice::Voice;
+pub(crate) use voice::Way;
 
 mod classic;
 mod credits;
@@ -32,6 +35,7 @@ mod incoming;
 mod le;
 mod nearby;
 mod on_air;
+mod voice;
 
 /// Windows' links at a time, LE and classic: each takes airtime from audio
 pub(crate) const MAX_LINKS: usize = 3;
@@ -42,6 +46,7 @@ const QUEUE_MAX: usize = 128;
 
 const CMD: u8 = 1;
 const ACL: u8 = 2;
+const SCO: u8 = 3;
 const EVENT: u8 = 4;
 
 const OP_DISCONNECT: u16 = 0x0406;
@@ -297,6 +302,7 @@ pub(crate) struct Broker {
     classic: Classic,
     credits: Credits,
     on_air: OnAir,
+    voice: Voice,
 }
 
 impl Broker {
@@ -330,6 +336,7 @@ impl Broker {
             classic: Classic::default(),
             credits: Credits::default(),
             on_air: OnAir::default(),
+            voice: Voice::default(),
         }
     }
 
@@ -362,7 +369,7 @@ impl Broker {
         self.links() + self.classic.pages() + self.classic.incoming.of_windows()
     }
 
-    /// The link is Windows'
+    /// The data link is Windows'
     fn of_windows(&self, handle: u16) -> bool {
         self.link(handle).is_some() || self.classic.owner(handle) == Some(Owner::Windows)
     }
@@ -370,7 +377,8 @@ impl Broker {
     /// The link is not this host's: Windows', or being ended after Windows
     /// left
     fn not_ours(&self, handle: u16) -> bool {
-        self.link(handle).is_some() || matches!(self.classic.owner(handle), Some(Owner::Windows | Owner::Nobody))
+        let owner = self.classic.owner(handle).or_else(|| self.voice.owner(handle));
+        self.link(handle).is_some() || matches!(owner, Some(Owner::Windows | Owner::Nobody))
     }
 
     pub(crate) fn any_link(&self) -> bool {
@@ -406,6 +414,8 @@ impl Broker {
                     io.primary(&if ASYNC_COMMANDS.contains(&op) { status_event(op, 0x02) } else { complete(op, 0x02) });
                     return false;
                 }
+                let Some(for_voice) = self.voice_primary(io, op, packet) else { return false };
+                let packet = &for_voice[..];
                 if op == OP_LE_SCAN_ENABLE || op == OP_LE_EXT_SCAN_ENABLE {
                     self.scan_enable = Some(packet.to_vec());
                     if self.resume_scan.is_some() {
@@ -424,6 +434,7 @@ impl Broker {
                             self.credits.link_down(h);
                         }
                     }
+                    self.voice_reset(io);
                     self.classic_reset(io);
                     self.on_air.reset();
                     if had_links {
@@ -491,6 +502,9 @@ impl Broker {
             }
             return true;
         }
+        if packet.first() == Some(&SCO) {
+            return self.windows_voice_data(io, packet);
+        }
         if packet.first() != Some(&CMD) || packet.len() < 4 {
             return false;
         }
@@ -547,6 +561,9 @@ impl Broker {
             io.guest(&complete_with(op, &answer));
             return true;
         }
+        if self.voice_command(io, op, packet) {
+            return true;
+        }
         if LINK_COMMANDS.contains(&op) {
             tracing::debug!(target: "shared_radio", "Windows link command {op:04x}");
             if p.len() < 2 || !self.of_windows(u16_at(p, 0)) {
@@ -585,6 +602,7 @@ impl Broker {
             self.queue(io, Origin::Internal, cmd(OP_DISCONNECT, &[lo, hi, 0x13]));
         }
         self.on_air.windows_gone();
+        self.voice_guest_closed();
         self.classic_guest_closed(io);
         self.classic_step(io);
     }
@@ -676,6 +694,9 @@ impl Broker {
             }
             return;
         }
+        if packet.first() == Some(&SCO) && self.voice_data(io, packet) {
+            return;
+        }
         if packet.first() != Some(&EVENT) || packet.len() < 3 {
             io.primary(packet);
             return;
@@ -685,14 +706,22 @@ impl Broker {
             return;
         }
         if ev == 0x13 && packet.len() >= 4 && packet.len() == 4 + packet[3] as usize * 4 {
-            let items: Vec<(u16, u16)> =
-                packet[4..].as_chunks::<4>().0.iter().map(|c| (u16_at(c, 0), u16_at(c, 2))).collect();
-            let (mut guest, primary): (Vec<_>, Vec<_>) = items.into_iter().partition(|(h, _)| self.not_ours(*h));
-            for &(h, n) in &guest {
-                self.credits.completed(h & 0x0FFF, n);
+            let (mut guest, mut primary) = (Vec::new(), Vec::new());
+            for (h, n) in packet[4..].as_chunks::<4>().0.iter().map(|c| (u16_at(c, 0), u16_at(c, 2))) {
+                match self.voice_completed(h, n) {
+                    Some((Owner::Windows, true)) => guest.push((h, n)),
+                    Some((Owner::BlueCaster, true)) => primary.push((h, n)),
+                    Some(_) => {}
+                    None if self.not_ours(h) => {
+                        self.credits.completed(h & 0x0FFF, n);
+                        if self.of_windows(h) {
+                            guest.push((h, n));
+                        }
+                    }
+                    None => primary.push((h, n)),
+                }
             }
             self.send_guest_data(io);
-            guest.retain(|(h, _)| self.of_windows(*h));
             if !guest.is_empty() {
                 io.guest(&completed(&guest));
             }
@@ -767,6 +796,7 @@ impl Broker {
             tracing::warn!(target: "shared_radio", "controller management command {op:04x} returned {status:02x}");
         }
         self.classic_answer(io, origin, op, status);
+        self.voice_answer(origin, op, status);
         if status != 0 {
             self.classic.incoming.answer_refused(op, origin);
         }
@@ -793,6 +823,8 @@ impl Broker {
             let count = self.credits.adapter(u16_at(packet, 7), u16_at(packet, 10));
             let mut p = out.into_owned();
             p[10..12].copy_from_slice(&count.to_le_bytes());
+            let (_, count) = self.voice_adapter(io, packet[9], u16_at(packet, 12));
+            p[12..14].copy_from_slice(&count.to_le_bytes());
             out = p.into();
         }
         if origin == Origin::Primary

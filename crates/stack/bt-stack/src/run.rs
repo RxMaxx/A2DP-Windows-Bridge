@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -12,12 +12,13 @@ use bt_engine::avdtp::{Failure, SessionEvent, Step};
 use bt_engine::avrcp::AvrcpEvent;
 use bt_engine::hci::{ControllerInfo, Fault};
 use bt_engine::hfp::{HfpEvent, NO_SCO_PATH, ScoPath};
+use bt_engine::le::Event as LeEvent;
 use bt_engine::{Engine, Event, Time};
 use bt_hci::capture::{HciCapture, LOG_MESSAGE_PACKET};
 use bt_hci::consts::{
     HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET, HCI_ISO_DATA_PACKET, HCI_SCO_DATA_PACKET,
 };
-use bt_hci::{ControlRequest, HciBackend, Upstream};
+use bt_hci::{ControlRequest, HciBackend, Upstream, UsbNeeds};
 use bt_proto::BdAddr;
 use media_queue::LinkStats;
 use media_queue::media::RTP_HEADER_SIZE;
@@ -125,6 +126,9 @@ impl Outgoing {
 pub struct Runner {
     engine: Engine,
     backend: Box<dyn HciBackend>,
+    /// The shared radio, until the loader is done: it opens the adapter that
+    /// the loader has to itself first ([`Runner::load_alone`])
+    after_loader: Option<Box<dyn HciBackend>>,
     capture: HciCapture,
     keys: Box<dyn KeyStore>,
     media: Media,
@@ -166,10 +170,22 @@ pub struct Runner {
 
 impl Runner {
     pub fn new(setup: Setup, media: Media, ready: Ready) -> Runner {
+        // Firmware for a shared radio's adapter goes through the adapter's
+        // own link. A chip tool runs on what the transport opens.
+        let for_loader = setup.loader.as_ref().filter(|l| l.report.is_none()).and_then(|_| {
+            let needs = UsbNeeds { sco: false, ..setup.usb.clone() };
+            setup.transport.shared_adapter_backend(needs)
+        });
+        let own = setup.transport.backend(setup.usb);
+        let (backend, after_loader) = match for_loader {
+            Some(adapter) => (adapter, Some(own)),
+            None => (own, None),
+        };
         Runner {
             media_flush: setup.config.media_flush,
             engine: Engine::new(setup.config),
-            backend: setup.transport.backend(setup.usb),
+            backend,
+            after_loader,
             capture: setup.capture,
             keys: setup.keys,
             media,
@@ -232,15 +248,9 @@ impl Runner {
 
     pub fn run(mut self, host: &Arc<Inbox>, inbox: &Receiver<Message>) {
         self.capture.reset_tracking();
-        match self.backend.open(Upstream::new(host.clone())) {
-            Ok(()) => {
-                match self.loader.take() {
-                    Some(setup) => self.loading = Some(Loading::start(self.now(), setup)),
-                    None => self.start_engine(),
-                }
-                self.serve(inbox);
-            }
-            Err(e) => self.ended = Some(End::Open(e)),
+        self.load_alone(host, inbox);
+        if self.ended.is_none() {
+            self.open_and_serve(host, inbox);
         }
         host.running.store(false, Ordering::Release);
         self.all_media().for_each(Media::end);
@@ -270,6 +280,65 @@ impl Runner {
         }
     }
 
+    fn open_and_serve(&mut self, host: &Arc<Inbox>, inbox: &Receiver<Message>) {
+        match self.backend.open(Upstream::new(host.clone())) {
+            Ok(()) => {
+                match self.loader.take() {
+                    Some(setup) => self.loading = Some(Loading::start(self.now(), setup)),
+                    None => self.start_engine(),
+                }
+                self.serve(inbox);
+                // The adapter went away under a chip tool
+                if let Some(End::Transport(why)) = &self.ended {
+                    self.report(Some(why.clone()));
+                }
+            }
+            Err(e) => self.ended = Some(End::Open(e)),
+        }
+    }
+
+    /// The adapter behind a shared radio by itself: its loader runs, then the
+    /// adapter is closed for the shared radio to open. With a loader that
+    /// failed, nothing is shared.
+    fn load_alone(&mut self, host: &Inbox, inbox: &Receiver<Message>) {
+        if self.after_loader.is_none() {
+            return;
+        }
+        let alone = Arc::new(Inbox { messages: host.messages.clone(), running: AtomicBool::new(true) });
+        match self.backend.open(Upstream::new(alone.clone())) {
+            Ok(()) => {
+                self.loading = self.loader.take().map(|setup| Loading::start(self.now(), setup));
+                self.serve(inbox);
+            }
+            Err(e) => self.fail(End::Open(e)),
+        }
+        // Stopped meanwhile
+        if self.loading.is_some() {
+            self.fail(End::Asked);
+        }
+        if self.ended.is_some() {
+            // Closed as after any other start that failed
+            return alone.running.store(false, Ordering::Release);
+        }
+        self.backend.close();
+        alone.running.store(false, Ordering::Release);
+        // The last it said is not the shared radio's: an adapter that
+        // restarts with its firmware leaves USB for a moment
+        for m in inbox.try_iter() {
+            if !matches!(m, Message::Packet(..) | Message::Sent | Message::TransportFailed(_)) {
+                self.on_message(m);
+            }
+        }
+        self.outgoing = Outgoing::default();
+        self.send_failures = 0;
+        if self.stopping.is_some() {
+            self.fail(End::Asked);
+        }
+        if let Some(shared) = self.after_loader.take() {
+            self.backend = shared;
+        }
+    }
+
     fn start_engine(&mut self) {
         // The device descriptor: idVendor and idProduct at 8 and 10
         let device = self.backend.usb_descriptors().map(|d| d.device).unwrap_or_default();
@@ -289,7 +358,7 @@ impl Runner {
     fn serve(&mut self, inbox: &Receiver<Message>) {
         loop {
             self.advance();
-            if self.ended.is_some() {
+            if self.ended.is_some() || (self.after_loader.is_some() && self.loading.is_none()) {
                 return;
             }
             let now = self.now();
@@ -408,6 +477,9 @@ impl Runner {
             }
             Message::Command(opcode, params) => self.engine.send_command(opcode, params),
             Message::AfhChannels(map) => self.engine.set_afh_channels(map),
+            Message::ShortPoll(on) => self.engine.set_short_poll(on),
+            Message::QuietScan(on) => self.engine.set_quiet_scan(on),
+            Message::ReadChannels(addr) => self.engine.read_channels(now, addr),
             Message::FollowClock(addr) => {
                 if self.engine.follow_clock(now, addr) {
                     tracing::info!("role switch: asking to be the central of the A2DP link");
@@ -419,6 +491,7 @@ impl Runner {
             Message::CancelName => self.engine.cancel_name(now),
             Message::Channel(request) => self.channels.on_request(now, &mut self.engine, request),
             Message::Le(request) => self.le.on_request(now, &mut self.engine, request),
+            Message::Hid(request) => crate::hid::on_request(now, &mut self.engine, request),
             Message::Iso(iso::Request::Do(f)) => self.engine.iso(now, |iso| f(now, iso)),
             Message::Iso(iso::Request::Sdu { handle, sequence, data }) => {
                 self.engine.iso(now, |iso| iso.send_sdu(handle, sequence, &data));
@@ -442,6 +515,8 @@ impl Runner {
             Message::Stop { lost: true } => self.ended = Some(End::Asked),
             Message::Stop { lost: false } => {
                 self.stopping = Some(now + STOP_TIMEOUT);
+                self.engine.hid_set_devices(now, Vec::new());
+                self.engine.le_background_scan(now, None);
                 let connecting = self.waiters.iter().filter(|w| w.request == Request::Connect).map(|w| w.addr.0);
                 for a in self.links.iter().copied().chain(connecting).collect::<BTreeSet<_>>() {
                     self.flush_media(now, BdAddr(a));
@@ -596,6 +671,8 @@ impl Runner {
                 Next::Done(result) => {
                     self.loading = None;
                     match result {
+                        // The engine starts on the shared radio
+                        Ok(()) if self.after_loader.is_some() => return,
                         Ok(()) => self.start_engine(),
                         // Its bootloader still runs, if it has one: the
                         // transport closes without a reset
@@ -603,10 +680,22 @@ impl Runner {
                     }
                     true
                 }
+                Next::Report(error) => {
+                    self.report(error.map(|e| e.to_string()));
+                    self.fail(End::Asked);
+                    true
+                }
             };
             if let Some(l) = self.loading.as_mut().filter(|_| !taken) {
                 l.give_up("the adapter does not take commands");
             }
+        }
+    }
+
+    /// What a chip tool read so far goes to who asked for it
+    fn report(&mut self, error: Option<String>) {
+        if let Some(l) = self.loading.take() {
+            l.report(error, self.backend.usb_descriptors());
         }
     }
 
@@ -627,7 +716,7 @@ impl Runner {
     /// Everything that can be done now: events, audio, packets
     fn advance(&mut self) {
         self.load();
-        if self.loading.is_some() {
+        if self.loading.is_some() || self.after_loader.is_some() {
             return;
         }
         self.voice_left = VOICE_IN_A_TURN;
@@ -869,6 +958,11 @@ impl Runner {
             Event::KeyCreated { addr, key, key_type } => {
                 tracing::debug!("new link key (type {key_type})");
                 return self.keys.store(*addr, *key, *key_type);
+            }
+            Event::Le(LeEvent::KeyAsked { handle, peer, ediv, rand }) => {
+                let key = self.keys.le_key(*peer, *ediv, *rand);
+                tracing::debug!("LE key asked for: {}", if key.is_some() { "known" } else { "none" });
+                return self.engine.le_key_reply(now, *handle, key);
             }
             // Their owners' alone
             Event::Channel(event) => return self.channels.on_event(now, &mut self.engine, event),

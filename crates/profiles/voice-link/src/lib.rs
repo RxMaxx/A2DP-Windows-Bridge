@@ -30,6 +30,9 @@ pub use audio_render::{
     StereoFrame, StereoProducer, StereoRenderer, WavSink, pcm_channel,
 };
 
+#[cfg(target_os = "linux")]
+pub use audio_render::{OWN_MICROPHONE, OWN_MICROPHONE_NAME};
+
 pub use dsp::mic_live::{MicDsp, MicSettings};
 
 mod codec;

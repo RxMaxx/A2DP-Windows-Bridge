@@ -50,6 +50,8 @@ pub enum UpdateUnavailable {
     Portable,
     /// Built without the updater key
     Unsigned,
+    /// No installer for this system: the user replaces the app
+    Manual,
 }
 
 /// The service add-on (ui_host::service::Route)
@@ -126,13 +128,25 @@ pub fn init(host: Option<Arc<ui_host::Host>>, cx: &mut App) {
 
 /// What this system has of the things a screen can offer
 pub fn offers(cx: &App) -> Offers {
-    cx.global::<Globals>().offers
+    let offers = cx.global::<Globals>().offers;
+    if offers.desktop_tray {
+        let tray = app::core(cx).read(cx).snap().is_some_and(|s| s.tray);
+        return Offers { tray, ..offers };
+    }
+    offers
 }
 
-/// The screens as on a system with only `offers`
-#[cfg(test)]
+/// The screens show only `offers` from now on: the tests as on another
+/// system, macOS when the user allowed or denied notifications
+#[cfg(any(test, target_os = "macos"))]
 pub fn set_offers(offers: Offers, cx: &mut App) {
     cx.global_mut::<Globals>().offers = offers;
+}
+
+/// Looks again at what the user can turn on and off in the system's settings
+pub fn refresh_offers(_cx: &App) {
+    #[cfg(target_os = "macos")]
+    crate::notifications::refresh(_cx);
 }
 
 pub fn state(cx: &App) -> Entity<HostState> {
@@ -156,7 +170,11 @@ impl From<Phase> for UpdatePhase {
     fn from(p: Phase) -> UpdatePhase {
         match p {
             Phase::Unavailable { reason } => UpdatePhase::Unavailable {
-                reason: if reason == "unsigned" { UpdateUnavailable::Unsigned } else { UpdateUnavailable::Portable },
+                reason: match reason {
+                    "unsigned" => UpdateUnavailable::Unsigned,
+                    "manual" => UpdateUnavailable::Manual,
+                    _ => UpdateUnavailable::Portable,
+                },
             },
             Phase::Idle => UpdatePhase::Idle,
             Phase::Downloading { version, downloaded, total } => {
@@ -234,6 +252,10 @@ fn told(result: Result<(), String>, cx: &mut App) {
 /// the window a message while a click handler still holds the app: a panic
 /// that aborts the process (discussion #584).
 fn on_shell_thread(call: impl FnOnce() -> Result<(), String> + Send + 'static, cx: &mut App) {
+    // A test that presses a button opens no browser and no folder
+    if cfg!(test) {
+        return;
+    }
     let (tx, rx) = oneshot::channel();
     let spawned = std::thread::Builder::new().name("shell-open".into()).spawn(move || {
         let _ = tx.send(call());
@@ -268,32 +290,56 @@ pub fn reveal_path(path: &str, cx: &mut App) {
     on_shell_thread(move || ui_host::shell::reveal_path(Path::new(&path)), cx);
 }
 
-/// Saves `text` to a .txt file picked in the Save As dialog, `name`
+/// The system's Save dialog; a test cancels it
+fn pick_save_path(name: &str, extension: &'static str, cx: &App) -> Task<Result<Option<PathBuf>, String>> {
+    if cfg!(test) {
+        return Task::ready(Ok(None));
+    }
+    crate::system::pick_save_path(name, extension, cx)
+}
+
+/// The system's Open dialog; a test cancels it
+fn pick_open_path(extension: &'static str, cx: &App) -> Task<Result<Option<PathBuf>, String>> {
+    if cfg!(test) {
+        return Task::ready(Ok(None));
+    }
+    crate::system::pick_open_path(extension, cx)
+}
+
+/// Saves `text` to a .txt file picked in the Save dialog, `name`
 /// suggested -> false when cancelled; the error's text when it failed
 pub fn save_text_file(name: &str, text: String, cx: &App) -> Task<Result<bool, String>> {
-    let rx = ui_host::shell::save_text_file(crate::windows::main_hwnd(cx), name.to_owned(), text);
-    cx.background_spawn(async move { rx.await.unwrap_or_else(|_| Err("the dialog did not open".into())) })
+    if let Err(e) = ui_host::shell::check_save(name, &text) {
+        return Task::ready(Err(e));
+    }
+    let pick = pick_save_path(name, "txt", cx);
+    cx.background_spawn(async move {
+        let Some(path) = pick.await? else { return Ok(false) };
+        ui_host::shell::write_text(&path, &text).map(|()| true)
+    })
 }
 
 /// Reads a .txt file picked in the Open dialog -> its text, None when
 /// cancelled; the error's text when it failed
 pub fn open_text_file(cx: &App) -> Task<Result<Option<String>, String>> {
-    let rx = ui_host::shell::open_text_file(crate::windows::main_hwnd(cx));
-    cx.background_spawn(async move { rx.await.unwrap_or_else(|_| Err("the dialog did not open".into())) })
+    let pick = pick_open_path("txt", cx);
+    cx.background_spawn(async move {
+        let Some(path) = pick.await? else { return Ok(None) };
+        ui_host::shell::read_text(&path).map(Some)
+    })
 }
 
-/// Asks where a settings backup goes (Save As, `name` suggested) -> the
-/// path, None when cancelled; the error's text when the dialog failed
+/// Asks where a settings backup goes (the Save dialog, `name` suggested)
+/// -> the path, None when cancelled; the error's text when the dialog
+/// failed
 pub fn pick_backup_save_path(name: &str, cx: &App) -> Task<Result<Option<PathBuf>, String>> {
-    let rx = ui_host::shell::pick_save_path(crate::windows::main_hwnd(cx), name.to_owned(), "zip");
-    cx.background_spawn(async move { rx.await.unwrap_or_else(|_| Err("the dialog did not open".into())) })
+    pick_save_path(name, "zip", cx)
 }
 
-/// Asks for a settings backup to restore (Open, .zip files) -> its path,
+/// Asks for a settings backup to restore (the Open dialog) -> its path,
 /// None when cancelled
 pub fn pick_backup_open_path(cx: &App) -> Task<Result<Option<PathBuf>, String>> {
-    let rx = ui_host::shell::pick_open_path(crate::windows::main_hwnd(cx), "zip");
-    cx.background_spawn(async move { rx.await.unwrap_or_else(|_| Err("the dialog did not open".into())) })
+    pick_open_path("zip", cx)
 }
 
 /// Puts `text` on the clipboard

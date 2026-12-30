@@ -2,7 +2,7 @@
 //! it divides a packet among reads. Pure functions, tested here without a
 //! kernel; the lengths come from the I/O manager.
 
-use crate::{MAX_READ, MIN_READ, PacketHeader, Status, VersionInfo, ioctl};
+use crate::{MAX_READ, MIN_READ, PacketHeader, Status, VersionInfo, ioctl, rate};
 
 /// Why a request is refused
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,19 +17,35 @@ pub enum Invalid {
 
 /// Checks a request's lengths against its IOCTL
 pub const fn request(code: u32, input: usize, output: usize) -> Result<(), Invalid> {
-    let (min, max) = match code {
-        ioctl::GET_VERSION => (VersionInfo::SIZE, usize::MAX),
-        ioctl::READ => (MIN_READ, MAX_READ),
-        ioctl::GET_STATUS => (Status::SIZE, usize::MAX),
+    let (takes, min, max) = match code {
+        ioctl::GET_VERSION => (0, VersionInfo::SIZE, usize::MAX),
+        ioctl::READ => (0, MIN_READ, MAX_READ),
+        ioctl::GET_STATUS => (0, Status::SIZE, usize::MAX),
+        ioctl::SET_RATE => (size_of::<i32>(), 0, usize::MAX),
         _ => return Err(Invalid::Code),
     };
     if output < min {
         Err(Invalid::BufferTooSmall)
-    } else if input != 0 || output > max {
+    } else if input != takes || output > max {
         Err(Invalid::Parameter)
     } else {
         Ok(())
     }
+}
+
+/// As [`request`], for the device that only tells the status
+/// ([`STATUS_INTERFACE_GUID`](crate::STATUS_INTERFACE_GUID))
+pub const fn status_request(code: u32, input: usize, output: usize) -> Result<(), Invalid> {
+    match code {
+        ioctl::GET_VERSION | ioctl::GET_STATUS => request(code, input, output),
+        _ => Err(Invalid::Code),
+    }
+}
+
+/// The correction in the input of [`ioctl::SET_RATE`], if it is in range
+pub fn rate(input: [u8; 4]) -> Result<i32, Invalid> {
+    let ppb = i32::from_le_bytes(input);
+    if (-rate::MAX_PPB..=rate::MAX_PPB).contains(&ppb) { Ok(ppb) } else { Err(Invalid::Parameter) }
 }
 
 /// How many of `left` bytes of audio fit into a read with `output` bytes:
@@ -57,10 +73,33 @@ mod tests {
         assert_eq!(request(ioctl::READ, 0, MIN_READ - 1), Err(Invalid::BufferTooSmall));
         assert_eq!(request(ioctl::READ, 0, MAX_READ + 1), Err(Invalid::Parameter));
         assert_eq!(request(ioctl::READ, 4, MIN_READ), Err(Invalid::Parameter));
-        assert_eq!(request(ioctl::GET_STATUS, 0, 48), Ok(()));
-        assert_eq!(request(ioctl::GET_STATUS, 0, 47), Err(Invalid::BufferTooSmall));
-        assert_eq!(request(ioctl::GET_STATUS, 1, 48), Err(Invalid::Parameter));
-        assert_eq!(request(ioctl::GET_STATUS + 4, 0, MIN_READ), Err(Invalid::Code));
+        assert_eq!(request(ioctl::GET_STATUS, 0, 96), Ok(()));
+        assert_eq!(request(ioctl::GET_STATUS, 0, 95), Err(Invalid::BufferTooSmall));
+        assert_eq!(request(ioctl::GET_STATUS, 1, 96), Err(Invalid::Parameter));
+        assert_eq!(request(ioctl::SET_RATE, 4, 0), Ok(()));
+        assert_eq!(request(ioctl::SET_RATE, 0, 0), Err(Invalid::Parameter));
+        assert_eq!(request(ioctl::SET_RATE, 5, 0), Err(Invalid::Parameter));
+        assert_eq!(request(ioctl::SET_RATE + 4, 0, MIN_READ), Err(Invalid::Code));
+        assert_eq!(request(ioctl::GET_VERSION - 4, 0, MIN_READ), Err(Invalid::Code));
+    }
+
+    #[test]
+    fn the_status_device_neither_reads_nor_changes_anything() {
+        assert_eq!(status_request(ioctl::GET_VERSION, 0, 24), Ok(()));
+        assert_eq!(status_request(ioctl::GET_STATUS, 0, 96), Ok(()));
+        assert_eq!(status_request(ioctl::GET_STATUS, 0, 95), Err(Invalid::BufferTooSmall));
+        assert_eq!(status_request(ioctl::READ, 0, MIN_READ), Err(Invalid::Code));
+        assert_eq!(status_request(ioctl::SET_RATE, 4, 0), Err(Invalid::Code));
+    }
+
+    #[test]
+    fn a_rate_has_a_range() {
+        for ppb in [0, 1, -1, rate::MAX_PPB, -rate::MAX_PPB] {
+            assert_eq!(rate(ppb.to_le_bytes()), Ok(ppb));
+        }
+        for ppb in [rate::MAX_PPB + 1, -rate::MAX_PPB - 1, i32::MIN, i32::MAX] {
+            assert_eq!(rate(ppb.to_le_bytes()), Err(Invalid::Parameter));
+        }
     }
 
     #[test]

@@ -13,8 +13,11 @@
 //! and rewritten encrypted.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bt_api::store::TlvStore;
+
+use crate::saver::{self, Saver};
 
 /// The target of this module's log lines: its path from when it was in
 /// bt-host, which the diagnostics match on
@@ -148,6 +151,7 @@ pub fn forget(path: &Path, addr: &[u8; 6]) -> std::io::Result<usize> {
 /// not keep the bond in the files after it: every file is tried, then the
 /// first error is returned.
 pub fn forget_except(path: &Path, held: Option<&Path>, addr: &[u8; 6]) -> std::io::Result<usize> {
+    saver::settle();
     let mut dropped = 0;
     let mut failed = None;
     for file in std::iter::once(path.to_path_buf()).chain(adapter_files(path)) {
@@ -170,7 +174,7 @@ pub fn forget_except(path: &Path, held: Option<&Path>, addr: &[u8; 6]) -> std::i
 /// the shared file `shared` for an adapter that has none yet (None: the
 /// adapter is not known). Err as [`read`].
 pub fn read_for_adapter(shared: &Path, local: Option<&[u8; 6]>) -> std::io::Result<Vec<StoredLeBond>> {
-    match local.map(|l| adapter_file(shared, l)).filter(|own| own.exists()) {
+    match local.map(|l| adapter_file(shared, l)).filter(|own| saver::exists(own)) {
         Some(own) => read(&own),
         None => read(shared),
     }
@@ -197,6 +201,13 @@ fn forget_in(path: &Path, addr: &[u8; 6]) -> std::io::Result<usize> {
 pub struct TlvFile {
     path: PathBuf,
     entries: Vec<(u32, Vec<u8>)>,
+    /// None: a change waits until the file is written
+    saver: Option<Arc<Saver>>,
+}
+
+fn write(path: &Path, data: &[u8]) -> Result<(), ()> {
+    crate::secret_files::to_disk(path, data)
+        .map_err(|e| tracing::error!(target: LOG_TARGET, "LE Audio: cannot write the bonds file: {e}"))
 }
 
 impl TlvFile {
@@ -212,7 +223,13 @@ impl TlvFile {
         };
         let bonds = entries.iter().filter(|(t, _)| is_bond_tag(*t)).count();
         tracing::info!(target: LOG_TARGET, "LE Audio: {bonds} bond(s) loaded");
-        TlvFile { path: path.to_path_buf(), entries }
+        TlvFile { path: path.to_path_buf(), entries, saver: None }
+    }
+
+    /// Changes from now on wait for no disk
+    pub fn saved_by(mut self, saver: Option<Arc<Saver>>) -> TlvFile {
+        self.saver = saver;
+        self
     }
 
     /// The bonds of the adapter with the public address `local`
@@ -222,7 +239,7 @@ impl TlvFile {
     /// them; another adapter re-pairs a device whose keys were not its own.
     pub fn open_for_adapter(shared: &Path, local: &[u8; 6]) -> TlvFile {
         let path = adapter_file(shared, local);
-        if path.exists() {
+        if saver::exists(&path) {
             let file = TlvFile::open(&path);
             tracing::info!(target: LOG_TARGET, "LE Audio: the bonds of this adapter, its own file");
             return file;
@@ -237,9 +254,7 @@ impl TlvFile {
     }
 
     fn save(&self) {
-        if let Err(e) = crate::secret_files::write(&self.path, &format(&self.entries)) {
-            tracing::error!(target: LOG_TARGET, "LE Audio: cannot write the bonds file: {e}");
-        }
+        saver::save(self.saver.as_ref(), &self.path, format(&self.entries), write);
     }
 }
 

@@ -16,6 +16,8 @@ fn quoted(name: &str) -> String {
 /// (developer mode, the Auracast tab). Received: what the A2DP sink tool
 /// receives from a phone or another PC (developer mode). PcLink: what
 /// another PC sends over the PC audio link (developer mode, the core's pc_link.rs).
+/// Cable: what apps play to BlueCaster's own virtual audio cable, read from its
+/// driver (developer mode); `number` None: the one with the lowest number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceRequest {
     SystemLoopback,
@@ -26,6 +28,7 @@ pub enum SourceRequest {
     TestTone,
     Received,
     PcLink,
+    Cable { number: Option<u32> },
 }
 
 impl SourceRequest {
@@ -59,6 +62,7 @@ impl SourceRequest {
             SourceRequest::TestTone => ("tone", String::new()),
             SourceRequest::Received => ("bluetooth", String::new()),
             SourceRequest::PcLink => ("pc_link", String::new()),
+            SourceRequest::Cable { .. } => ("cable", String::new()),
         };
         SourceInfo { kind, name, waiting: false }
     }
@@ -75,6 +79,8 @@ impl std::fmt::Display for SourceRequest {
             SourceRequest::TestTone => f.write_str("test tone"),
             SourceRequest::Received => f.write_str("Bluetooth receive"),
             SourceRequest::PcLink => f.write_str("PC audio link"),
+            SourceRequest::Cable { number: Some(n) } => write!(f, "BlueCaster cable {n}"),
+            SourceRequest::Cable { number: None } => f.write_str("BlueCaster cable"),
         }
     }
 }

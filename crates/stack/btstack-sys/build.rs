@@ -1280,6 +1280,7 @@ fn patched_sm(btstack: &Path) -> PathBuf {
          #define ENABLE_CROSS_TRANSPORT_KEY_DERIVATION\n\
          int bluecaster_ctkd_enabled(void);\n\
          int bluecaster_ctkd_wanted(const unsigned char *addr);\n\
+         int bluecaster_ctkd_from_le_allowed(void);\n\
          void bluecaster_ctkd_note(const unsigned char *addr, int what);\n\
          void bluecaster_ctkd_from_le(int why, int addr_type, const unsigned char *addr, const unsigned char *key,\n\
                                       int key_type);\n\
@@ -1329,6 +1330,7 @@ fn patched_sm(btstack: &Path) -> PathBuf {
     );
     // A link key from an LE pairing only when both sides agreed to it: the
     // device derives one only then, so only then is ours the same as its
+    // (and never while the LE Audio sink runs: no classic bond then).
     let from_le = "static bool sm_ctkd_from_le(void) {";
     replace_once(
         &mut source,
@@ -1336,7 +1338,8 @@ fn patched_sm(btstack: &Path) -> PathBuf {
         from_le,
         &format!(
             "static int bluecaster_link_key_agreed(void) {{\n\
-             \x20   return (sm_pairing_packet_get_initiator_key_distribution(setup->sm_m_preq)\n\
+             \x20   return bluecaster_ctkd_from_le_allowed()\n\
+             \x20       && (sm_pairing_packet_get_initiator_key_distribution(setup->sm_m_preq)\n\
              \x20         & sm_pairing_packet_get_responder_key_distribution(setup->sm_m_preq)\n\
              \x20         & sm_pairing_packet_get_initiator_key_distribution(setup->sm_s_pres)\n\
              \x20         & sm_pairing_packet_get_responder_key_distribution(setup->sm_s_pres)\n\
@@ -1344,6 +1347,36 @@ fn patched_sm(btstack: &Path) -> PathBuf {
              }}\n\
              {from_le}\n    if (!bluecaster_link_key_agreed()) return false;"
         ),
+    );
+    // Do not even offer LinkKey / CT2 in the LE pairing packets while the
+    // LE Audio sink runs: the phone then derives no BR/EDR link key and does
+    // not consolidate a classic bond or try Classic SDP (page scan is off).
+    replace_once(
+        &mut source,
+        FILE,
+        "if (hci_classic_supported() && ((sm_auth_req & SM_AUTHREQ_SECURE_CONNECTION) != 0)){",
+        "if (bluecaster_ctkd_from_le_allowed() && hci_classic_supported() && ((sm_auth_req & SM_AUTHREQ_SECURE_CONNECTION) != 0)){",
+    );
+    replace_once(
+        &mut source,
+        FILE,
+        "if ((auth_req & auth_req_for_ct2) == auth_req_for_ct2){",
+        "if (bluecaster_ctkd_from_le_allowed() && (auth_req & auth_req_for_ct2) == auth_req_for_ct2){",
+    );
+    // The identity address of a link opened to an advertising set with a
+    // static random address of its own (the LE Audio sink) is that address,
+    // not the PC's: the device keeps the bond under what it connected to
+    replace_once(
+        &mut source,
+        FILE,
+        "gap_le_get_own_address(&buffer[1], local_address);",
+        "if (IS_RESPONDER(connection->sm_role) && (connection->sm_own_addr_type == BD_ADDR_TYPE_LE_RANDOM)\n\
+         \x20                   && ((connection->sm_own_address[0] & 0xC0u) == 0xC0u)){\n\
+         \x20                   buffer[1] = BD_ADDR_TYPE_LE_RANDOM;\n\
+         \x20                   memcpy(local_address, connection->sm_own_address, 6);\n\
+         \x20               } else {\n\
+         \x20                   gap_le_get_own_address(&buffer[1], local_address);\n\
+         \x20               }",
     );
     // Stored by Rust, not here (BTstack: under the identity address of any
     // type, kept back when the stored key is authenticated and the derived

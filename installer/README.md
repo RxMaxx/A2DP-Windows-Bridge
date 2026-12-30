@@ -239,7 +239,7 @@ The set-up tool copies these files from the per-user folder:
 | File | Role in the service folder |
 | --- | --- |
 | `bluecaster-core.exe` | The service, the session agent, the input helper and the elevated helper |
-| `bluecaster-driver.exe` | The driver helper (WinUSB assignment, VB-CABLE setup) |
+| `bluecaster-driver.exe` | The driver helper: assigns an adapter to WinUSB or the BlueCaster driver, restores, repairs and updates its driver, and uninstalls VB-Audio's cables |
 | `licenses\` | The licence files; data, so compared but not signed |
 | `driver\` | BlueCaster driver's package, if the release has one; compared here, and Windows checks its signature when it installs the driver |
 
@@ -406,7 +406,7 @@ earlier versions first, and the app takes their settings over at its first start
   removes `BlueCaster` when it points at that installation.
 - The uninstall wizard has a page with these choices:
   - **Restore the original Bluetooth driver** (on when there are records): the core
-    keeps one record per adapter it put on WinUSB in `%APPDATA%\BlueCaster\adapters\driver\` (the
+    keeps one record per adapter it put on WinUSB or the BlueCaster driver in `%APPDATA%\BlueCaster\adapters\driver\` (the
     `assign` result, deleted by **Restore driver**; before 3.0.0 `driver\` in the settings folder,
     which the uninstaller still reads when it has the records); the uninstaller runs
     `bluecaster-driver.exe restore --records <folder>` elevated: one UAC prompt for all adapters, and
@@ -414,7 +414,7 @@ earlier versions first, and the app takes their settings over at its first start
     the uninstaller points to Device Manager. An adapter that already had WinUSB (Zadig) when
     BlueCaster was asked to assign it is left alone.
   - Without records, the same choice is shown **off** when Bluetooth adapters are on WinUSB
-    anyway (Zadig, v1, by hand): `bluecaster-driver.exe unrecorded --records <folder>` lists them
+    or the BlueCaster driver anyway (Zadig, v1, by hand): `bluecaster-driver.exe unrecorded --records <folder>` lists them
     without a UAC prompt (exit code 0 when there is one; a Bluetooth class ID or an HCI interface
     read through WinUSB, not any WinUSB device). Chosen, the uninstaller adds `--unrecorded` and
     Windows chooses their driver. Off by default: an adapter may be on WinUSB for another program.

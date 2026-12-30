@@ -58,6 +58,12 @@ services: boolean,
  */
 a2dp_sink: boolean, 
 /**
+ * Tools > LE Audio sink: the PC as a Bluetooth LE Audio
+ * speaker (BAP unicast sink, LC3 over CIS) for a phone or another LE
+ * Audio source
+ */
+le_audio_sink: boolean, 
+/**
  * Tools > More headphones: further headphones play the
  * stream's audio at the same time
  */
@@ -94,4 +100,9 @@ rate_test: boolean,
  * through BlueCaster shows in Windows as a USB keyboard (usbip-win2),
  * so Apple's own keyboard drivers work with it
  */
-virtual_keyboard: boolean, };
+virtual_keyboard: boolean, 
+/**
+ * BlueCaster's own virtual audio cable as an audio source, read from
+ * its driver instead of through a loopback
+ */
+own_cable: boolean, };

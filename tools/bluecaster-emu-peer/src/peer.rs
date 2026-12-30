@@ -21,6 +21,7 @@ use crate::reports::{
     CONTROL_PSM, GAMEPAD, HID_RECORD, INTERRUPT_PSM, KEYBOARD_AND_MOUSE, LE_REPORTS, OBJECT_PUSH_RECORD, hid_record,
     object_push_record,
 };
+use crate::voice::VoiceLink;
 
 /// The address with `le_address` "static", and the key of the private ones
 const STATIC_ADDRESS: Address = Address { bytes: [0xF0, 0xA2, 0xD0, 0, 0, 0x21], random: true };
@@ -156,6 +157,7 @@ pub struct Peer {
     /// What came on the streams files are sent on
     pub answers: BTreeMap<StreamId, Answers>,
     pub central: Central,
+    pub voice: VoiceLink,
 }
 
 pub fn transport(link: &Link) -> &'static str {
@@ -205,6 +207,7 @@ impl Peer {
             receivers: BTreeMap::new(),
             answers: BTreeMap::new(),
             central: Central::default(),
+            voice: VoiceLink::default(),
         }
     }
 
@@ -282,17 +285,20 @@ impl Peer {
         self.update_visibility(host);
     }
 
-    /// Returns whether it can be connected to, and found
-    pub fn update_visibility(&mut self, host: &mut Host) -> (bool, bool) {
-        let needed = !self.stay_away && (self.classic.active.is_some() || self.serving.is_some());
-        let (connectable, discoverable) = self.scans.unwrap_or((needed, needed));
+    pub fn update_visibility(&mut self, host: &mut Host) {
+        let (connectable, discoverable) = self.visibility();
         self.tell_services(host);
         host.set_scan(connectable, discoverable);
-        (connectable, discoverable)
+    }
+
+    /// Whether it can be connected to, and found
+    pub fn visibility(&self) -> (bool, bool) {
+        let needed = !self.stay_away && (self.classic.active.is_some() || self.serving.is_some());
+        self.scans.unwrap_or((needed, needed))
     }
 
     /// To those who find it by an inquiry
-    fn tell_services(&self, host: &mut Host) {
+    pub fn tell_services(&self, host: &mut Host) {
         let input = self.classic.active.map(|_| HID_SERVICE);
         let files = self.serving.as_ref().map(|_| OBJECT_PUSH_SERVICE);
         host.set_inquiry_response(&input.into_iter().chain(files).collect::<Vec<u16>>());
@@ -451,7 +457,7 @@ impl Peer {
         if self.serving.take().is_some() {
             host.stop_listening_rfcomm(PUSH_CHANNEL);
             host.remove_record(OBJECT_PUSH_RECORD);
-            // Still there for connections, as the Python peer
+            // Still there for connections
             self.tell_services(host);
         }
     }
@@ -567,7 +573,7 @@ impl Application for Peer {
                 self.central.on_inquiry_result(address, class_of_device, rssi, &data);
             }
             Event::InquiryEnded => {}
-            Event::Advertisement { address, connectable, rssi, data } => {
+            Event::Advertisement { address, connectable, rssi, data, .. } => {
                 self.central.on_advertisement(address, connectable, rssi, &data);
             }
             Event::Written { link, handle, value } => {
@@ -593,7 +599,45 @@ impl Application for Peer {
             }
             // It lists no channel for them
             Event::LeKeysAsked(_) | Event::LeKeysMade { .. } | Event::LeKeysFailed { .. } => {}
+            // Its LE pairings leave none
+            Event::LinkKeyMade { .. } => {}
+            // It takes no streams
+            Event::IsoAsked { .. }
+            | Event::IsoUp { .. }
+            | Event::IsoDown { .. }
+            | Event::IsoData { .. }
+            | Event::SduReceived(_)
+            | Event::IsoSent { .. }
+            | Event::WriteAsked { .. }
+            | Event::Read { .. } => {}
+            // Nor broadcasts
+            Event::TrainFound { .. }
+            | Event::TrainNotFound { .. }
+            | Event::TrainData { .. }
+            | Event::GroupTold { .. }
+            | Event::TrainLost { .. }
+            | Event::GroupUp { .. }
+            | Event::GroupDown { .. } => {}
+            Event::VoiceAsked { link, .. } => {
+                let taken = self.voice.asked(host, &link);
+                self.event("voice_asked", with(about(&link), json!({"taken": taken})));
+            }
+            Event::VoiceUp { link, voice, .. } => {
+                self.voice.up(&link, voice);
+                self.event("voice_up", about(&link));
+            }
+            Event::VoiceFailed { link, reason } => {
+                self.event("voice_failed", with(about(&link), json!({"reason": format!("0x{reason:02X}")})));
+            }
+            Event::VoiceDown { voice, reason } => {
+                if let Some(address) = self.voice.down(voice) {
+                    self.event("voice_down", json!({"address": address, "reason": format!("0x{reason:02X}")}));
+                }
+            }
+            Event::VoiceData { voice, status, data } => self.voice.data(voice, status, &data),
             Event::Problem(problem) => self.event("problem", json!({"error": problem})),
+            // Not asked for here
+            Event::ChannelRequested(_) | Event::CloseHeld(_) | Event::Searched(_) | Event::EarlySent { .. } => {}
         }
     }
 

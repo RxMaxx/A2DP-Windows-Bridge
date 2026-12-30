@@ -13,8 +13,12 @@
 //! The samples are never resampled. A recorder with another sample rate than
 //! the player gets silence. One with other sample sizes gets the same values
 //! in its own containers; only a recorder with fewer bits loses the lowest.
+//!
+//! The speaker's volume works on the way out of the ring, so what is recorded
+//! follows it at once. At full volume the samples pass through as they are.
 
 use audio_driver_proto::Format;
+use audio_driver_proto::volume::{self, Control, Ramp, UNITY};
 
 use crate::PacketClock;
 use crate::hold::Hold;
@@ -23,6 +27,9 @@ use crate::rights::Protection;
 /// How far a recorder stays behind the player, in frames: the two clocks
 /// round to whole frames at different moments, so one can be a frame ahead
 const MARGIN: i64 = 1;
+
+/// What to multiply the left and the right channel with ([`UNITY`]: nothing)
+type Gains = [u32; volume::CHANNELS];
 
 /// Audio on its way from the player to the recorders. The memory is passed
 /// in with every call, because the driver allocates it.
@@ -81,30 +88,43 @@ impl Ring {
         self.written += frames;
     }
 
-    /// Frame `frame` in the format `to`; None if it is not there (any more)
-    fn frame(&self, memory: &[u8], frame: u64, to: &Format, out: &mut [u8]) -> Option<()> {
+    /// Frame `frame` in the format `to`, as loud as `gains` say; None if it is
+    /// not there (any more)
+    fn frame(&self, memory: &[u8], frame: u64, to: &Format, gains: Gains, out: &mut [u8]) -> Option<()> {
         let from = self.format?;
         let capacity = Self::capacity(memory, from.block());
         if frame < self.valid || frame >= self.written || self.written - frame > capacity {
             return None;
         }
         let source = &memory[(frame % capacity) as usize * from.block()..][..from.block()];
-        convert(source, &from, out, to);
+        convert(source, &from, out, to, gains);
         Some(())
     }
 }
 
 /// One frame from one sample size to another. The valid bits are at the top
 /// of a container, so a wider one takes the value unchanged.
-fn convert(from: &[u8], source: &Format, out: &mut [u8], target: &Format) {
+fn convert(from: &[u8], source: &Format, out: &mut [u8], target: &Format, gains: Gains) {
     let (wide, narrow) = (usize::from(source.container_bits / 8), usize::from(target.container_bits / 8));
     let unused = 32 - u32::from(target.valid_bits.clamp(1, 32));
-    for (sample, place) in from.chunks_exact(wide).zip(out.chunks_exact_mut(narrow)) {
+    for (i, (sample, place)) in from.chunks_exact(wide).zip(out.chunks_exact_mut(narrow)).enumerate() {
         let mut bytes = [0; 4];
         bytes[4 - wide..].copy_from_slice(sample);
-        let value = u32::from_le_bytes(bytes) >> unused << unused;
+        let value = match gains[i % gains.len()] {
+            UNITY => i32::from_le_bytes(bytes) >> unused << unused,
+            gain => scale(i32::from_le_bytes(bytes), gain, unused),
+        };
         place.copy_from_slice(&value.to_le_bytes()[4 - narrow..]);
     }
+}
+
+/// `sample` times `gain`, rounded to a value whose `unused` lowest bits are 0
+fn scale(sample: i32, gain: u32, unused: u32) -> i32 {
+    // UNITY is 2^31
+    let shift = 31 + unused;
+    let value = (i64::from(sample) * i64::from(gain) + (1 << (shift - 1))) >> shift << unused;
+    // Rounding up can leave the range by one step
+    value.min(i64::from(i32::MAX >> unused << unused)) as i32
 }
 
 /// How a playing stream's buffer is laid out
@@ -166,6 +186,8 @@ impl Player {
 pub struct Cable {
     /// The time both ends count
     pub hold: Hold,
+    /// What Windows set the speaker's volume and mute to
+    pub volume: Control,
     ring: Ring,
     player: Option<Player>,
     /// Recording streams that run
@@ -328,6 +350,8 @@ pub struct Recorder {
     /// Frames of the ring before this one are not for this recorder, or it
     /// has them already
     from: u64,
+    /// The volume of the next frame
+    ramp: Ramp,
 }
 
 impl Recorder {
@@ -344,6 +368,7 @@ impl Recorder {
             distance: 0,
             run: None,
             from: 0,
+            ramp: Ramp::new(format.sample_rate, [volume::MAX_LEVEL; volume::CHANNELS]),
         })
     }
 
@@ -355,6 +380,7 @@ impl Recorder {
         if !self.clock.running() {
             self.clock.run(now);
             self.run = None;
+            self.ramp = Ramp::new(self.format.sample_rate, cable.volume.levels());
             cable.recorder_starts(self.format);
             cable.hold.recorder_starts(self.clock, self.completed);
         }
@@ -398,6 +424,7 @@ impl Recorder {
         } else {
             self.run = None;
         }
+        let volume = cable.volume.levels().map(volume::gain);
         let mut chunk = [0; 512];
         while self.filled < end {
             let offset = self.filled % packet;
@@ -407,8 +434,9 @@ impl Recorder {
             if fits {
                 let first = (self.filled / block).cast_signed() + self.distance;
                 for (frame, out) in (first..).zip(part.chunks_exact_mut(block as usize)) {
+                    let gains = self.ramp.next(volume);
                     let Some(frame) = u64::try_from(frame).ok().filter(|&f| f >= self.from) else { continue };
-                    let there = cable.ring.frame(memory, frame, &self.format, out).is_some();
+                    let there = cable.ring.frame(memory, frame, &self.format, gains, out).is_some();
                     if !there && frame < cable.ring.written && frame >= cable.ring.valid {
                         cable.lost += 1;
                     }

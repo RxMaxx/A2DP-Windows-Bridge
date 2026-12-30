@@ -59,7 +59,7 @@ impl Links for StackHost {
     fn release_classic_link(&self, addr: [u8; 6]) -> bool {
         let released = self.end_link(addr);
         if released {
-            tracing::info!("{}: closed its classic link, its LE side to connect", addr_str(&addr));
+            tracing::info!("{}: closed its classic link", addr_str(&addr));
         }
         released
     }

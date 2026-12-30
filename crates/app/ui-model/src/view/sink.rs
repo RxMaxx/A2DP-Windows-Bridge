@@ -17,7 +17,7 @@ pub fn headphones_adapter<'a>(
     chosen: &str,
     active: Option<&ActiveAdapter>,
 ) -> Option<&'a AdapterInfo> {
-    let winusb = || list.iter().filter(|a| a.driver.usable());
+    let winusb = || list.iter().filter(|a| a.usable());
     let chosen = chosen.trim();
     if !chosen.is_empty() {
         return winusb().find(|a| a.instance_id.eq_ignore_ascii_case(chosen));
@@ -45,10 +45,10 @@ pub fn sink_adapter_choices(
     let headphones = headphones_adapter(list, chosen, active).map(|a| a.instance_id.as_str());
     let others: Vec<&AdapterInfo> = list
         .iter()
-        .filter(|a| a.driver.usable())
+        .filter(|a| a.usable())
         .filter(|a| headphones.is_none_or(|h| !a.instance_id.eq_ignore_ascii_case(h)))
         .collect();
-    let winusb = list.iter().filter(|a| a.driver.usable()).count();
+    let winusb = list.iter().filter(|a| a.usable()).count();
     if (winusb < 2 || others.is_empty()) && current.trim().is_empty() {
         return None;
     }
@@ -82,7 +82,7 @@ pub fn headphones_adapter_name(
 
 /// The codecs the tool can offer, as the core's codec::caps::SINK_CODECS:
 /// key (sink.start's `codecs`) and name
-pub const SINK_CODECS: [(&str, &str); 9] = [
+pub const SINK_CODECS: [(&str, &str); 11] = [
     ("sbc", "SBC"),
     ("aac", "AAC"),
     ("aptx", "aptX"),
@@ -92,6 +92,8 @@ pub const SINK_CODECS: [(&str, &str); 9] = [
     ("opus", "Opus"),
     ("opus05", "Opus 05"),
     ("ssc", "SSC"),
+    ("ldac", "LDAC"),
+    ("lhdcv5", "LHDC V5"),
 ];
 
 /// SBC, the codec every A2DP device has: always offered
@@ -209,6 +211,6 @@ mod tests {
         assert_eq!(sink_codecs_with(&with_opus, "opus", false), default);
         // SBC cannot be taken out; unknown keys go
         assert!(sink_codecs_with(&default, "sbc", false).contains(&"sbc".to_string()));
-        assert_eq!(sink_codecs_with(&["LDAC".into(), "AAC".into()], "ssc", true), ["sbc", "aac", "ssc"]);
+        assert_eq!(sink_codecs_with(&["LDAC".into(), "AAC".into()], "ssc", true), ["sbc", "aac", "ssc", "ldac"]);
     }
 }

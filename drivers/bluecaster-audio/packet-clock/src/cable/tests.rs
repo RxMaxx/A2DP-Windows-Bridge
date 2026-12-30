@@ -17,6 +17,8 @@ fn pcm(sample_rate: u32, valid_bits: u16, container_bits: u16) -> Format {
     Format { sample_rate, channels: 2, container_bits, valid_bits }
 }
 
+const FULL: Gains = [UNITY; 2];
+
 const DEFAULT: Format = Format { sample_rate: 48_000, channels: 2, container_bits: 32, valid_bits: 24 };
 
 fn clock(format: Format, packet_frames: u32) -> PacketClock {
@@ -214,7 +216,7 @@ impl Sim {
             }
             let expected = |n| {
                 let mut out = vec![0; record.format.block()];
-                convert(&sound(n, seed, played), &played, &mut out, &record.format);
+                convert(&sound(n, seed, played), &played, &mut out, &record.format, FULL);
                 out
             };
             let next = match found.last() {
@@ -367,13 +369,82 @@ fn another_rate_is_silence_and_another_size_is_converted() {
 #[test]
 fn samples_change_their_container_only() {
     let mut out = [0; 8];
-    convert(&[0x34, 0x12, 0xFF, 0xFF], &pcm(1, 16, 16), &mut out, &pcm(1, 24, 32));
+    convert(&[0x34, 0x12, 0xFF, 0xFF], &pcm(1, 16, 16), &mut out, &pcm(1, 24, 32), FULL);
     assert_eq!(out, [0, 0, 0x34, 0x12, 0, 0, 0xFF, 0xFF]);
     // A 24-bit recorder never sees more than 24 bits
-    convert(&[1, 2, 3, 4, 5, 6, 7, 8], &pcm(1, 32, 32), &mut out, &pcm(1, 24, 32));
+    convert(&[1, 2, 3, 4, 5, 6, 7, 8], &pcm(1, 32, 32), &mut out, &pcm(1, 24, 32), FULL);
     assert_eq!(out, [0, 2, 3, 4, 0, 6, 7, 8]);
-    convert(&[1, 2, 3, 4, 5, 6, 7, 8], &pcm(1, 32, 32), &mut out[..4], &pcm(1, 16, 16));
+    convert(&[1, 2, 3, 4, 5, 6, 7, 8], &pcm(1, 32, 32), &mut out[..4], &pcm(1, 16, 16), FULL);
     assert_eq!(out[..4], [3, 4, 7, 8]);
+}
+
+#[test]
+fn a_volume_scales_and_rounds() {
+    let (half, mut out) = (UNITY / 2, [0; 4]);
+    let mut scaled = |left: i16, right: i16, gains| {
+        let from = [left.to_le_bytes(), right.to_le_bytes()].concat();
+        convert(&from, &pcm(1, 16, 16), &mut out, &pcm(1, 16, 16), gains);
+        [i16::from_le_bytes([out[0], out[1]]), i16::from_le_bytes([out[2], out[3]])]
+    };
+    assert_eq!(scaled(1000, -1000, [half, UNITY]), [500, -1000]);
+    assert_eq!(scaled(3, -3, [half; 2]), [2, -1]);
+    assert_eq!(scaled(i16::MIN, i16::MAX, [half; 2]), [-16384, 16384]);
+    assert_eq!(scaled(i16::MIN, i16::MAX, [0; 2]), [0, 0]);
+    // Almost full volume does not wrap around
+    assert_eq!(scaled(i16::MIN, i16::MAX, [UNITY - 1; 2]), [i16::MIN, i16::MAX]);
+    assert_eq!(scale(i32::MAX, UNITY - 1, 0), i32::MAX - 1);
+    // A 24-bit recorder still gets 24 bits
+    assert_eq!(scale(0x1234_5700, half, 8) & 0xFF, 0);
+}
+
+#[test]
+fn the_recorder_hears_the_volume_and_the_mute() {
+    let mut sim = Sim::new();
+    sim.start_recording(0, DEFAULT, 480, 2);
+    sim.play = Some(Play::new(1, 5, DEFAULT, 480, false));
+    sim.run_player(0);
+    sim.run(500 * MS);
+    sim.cable.volume.set_level(1, -20 * volume::DECIBEL);
+    sim.run(1000 * MS);
+    sim.cable.volume.set_mute(volume::ALL_CHANNELS, true);
+    sim.run(1500 * MS);
+    sim.cable.volume.set_mute(volume::ALL_CHANNELS, false);
+    sim.cable.volume.set_level(1, 0);
+    sim.run(2000 * MS);
+
+    let heard = &sim.record.as_ref().unwrap().heard;
+    let frame = |n: usize| -> [i32; 2] {
+        std::array::from_fn(|c| i32::from_le_bytes(heard[n * 8 + c * 4..][..4].try_into().unwrap()))
+    };
+    let number = |n: usize| (frame(n)[0] >> 8) as u32;
+    let first = (0..).find(|&n| number(n) == 1).unwrap();
+    let played = |n: usize| {
+        let sound = sound((n - first) as u64, 5, DEFAULT);
+        [0, 4].map(|at| i32::from_le_bytes(sound[at..at + 4].try_into().unwrap()))
+    };
+    let ms = |n: usize| n * 48;
+    // Well inside each part: untouched, right channel at a tenth, silence,
+    // untouched again
+    assert!((first..ms(450)).chain(ms(1600)..ms(1900)).all(|n| frame(n) == played(n)));
+    for n in ms(600)..ms(950) {
+        let ([left, right], [was_left, was_right]) = (frame(n), played(n));
+        assert_eq!(left, was_left);
+        assert!((f64::from(right) - f64::from(was_right) / 10.0).abs() <= 129.0, "{right} for {was_right}");
+        assert_eq!(right & 0xFF, 0);
+    }
+    assert!((ms(1100)..ms(1450)).all(|n| frame(n) == [0; 2]));
+}
+
+#[test]
+fn a_recording_starts_at_the_volume() {
+    let mut sim = Sim::new();
+    sim.cable.volume.set_mute(volume::ALL_CHANNELS, true);
+    sim.start_recording(0, DEFAULT, 480, 2);
+    sim.play = Some(Play::new(1, 5, DEFAULT, 480, false));
+    sim.run_player(0);
+    sim.run(300 * MS);
+    // Not even a fade of the first frames
+    assert!(sim.record.unwrap().heard.iter().all(|&b| b == 0));
 }
 
 #[test]
@@ -656,6 +727,28 @@ fn a_smooth_pc_never_waits() {
     pc.run(20_000, |pc| [pc.random(8 * MS), pc.random(8 * MS)]);
     assert_eq!(pc.sim.cable.hold.held(), 0);
     assert_all(&pc.sim.heard(5, DEFAULT), 48 * 19_900);
+}
+
+/// A correction that changes all the time, up to its limits, loses nothing
+/// and is no reason to wait
+#[test]
+fn another_rate_loses_nothing() {
+    let mut pc = Pc::new(DEFAULT, DEFAULT, 480);
+    let max = audio_driver_proto::rate::MAX_PPB;
+    for i in 0..200 {
+        let ppb = pc.random(2 * max as u64 + 1) as i32 - max;
+        pc.sim.cable.hold.set_rate(pc.counter, if i % 10 == 0 { ppb.signum() * max } else { ppb });
+        pc.run(100, |pc| [pc.random(6 * MS), pc.random(6 * MS)]);
+    }
+    assert_eq!((pc.sim.cable.missed, pc.sim.cable.lost, pc.sim.cable.hold.held()), (0, 0, 0));
+    assert_all(&pc.sim.heard(5, DEFAULT), 48 * 19_850);
+    // At the limit, 100 s are 100 ms longer
+    let written = |pc: &Pc| pc.sim.play.as_ref().unwrap().written;
+    let before = written(&pc);
+    pc.sim.cable.hold.set_rate(pc.counter, max);
+    pc.run(100_000, |_| [MS / 5; 2]);
+    let more = (written(&pc) - before).cast_signed() - 48 * 100_000;
+    assert!((4_800 - 480..=4_800 + 480).contains(&more), "{more}");
 }
 
 /// If the whole PC stood still, the recording is as long as the playback:

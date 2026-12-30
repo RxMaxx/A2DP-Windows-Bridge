@@ -18,9 +18,13 @@ use super::StatusCell;
 #[cfg(debug_assertions)]
 use super::usbip;
 use super::usbip::ToRadio;
+#[cfg(debug_assertions)]
+use crate::source::StandIn;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(debug_assertions)]
+mod packets;
 #[cfg(windows)]
 pub(super) mod windows;
 
@@ -79,22 +83,29 @@ impl Presenter for Nobody {
     }
 }
 
-/// The emulator's: any program on this computer may import the controller
-/// from this loopback port, and the system itself never gets it
+/// The emulator's: any program on this computer may take the controller from
+/// this loopback port, and the system itself never gets it
 #[cfg(debug_assertions)]
 pub(super) struct Emulator {
-    pub port: u16,
+    pub stand_in: StandIn,
 }
 
 #[cfg(debug_assertions)]
 impl Presenter for Emulator {
     fn prepare(&self) -> Result<Start, String> {
-        let (listener, _) = usbip::listen(self.port)?;
+        let (StandIn::UsbIp(port) | StandIn::Packets(port)) = self.stand_in;
+        let (listener, port) = usbip::listen(port)?;
+        // bluecaster-emu-test asks for any port and reads this line
+        tracing::info!(target: "shared_radio", "the stand-in's port: {port}");
+        let whole = matches!(self.stand_in, StandIn::Packets(_));
         Ok(Box::new(move |s| {
             vec![std::thread::spawn(move || {
                 // As the attach waits for the address: Windows reads it at once
                 while !s.addressed.load(Ordering::Acquire) && !s.stop.load(Ordering::Acquire) {
                     std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                if whole {
+                    return packets::serve(&listener, &s.radio, &s.stop);
                 }
                 // The stand-in for Windows is an ordinary program, and no HCI
                 // traffic of the system's is there to protect

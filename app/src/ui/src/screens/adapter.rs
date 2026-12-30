@@ -106,6 +106,17 @@ pub(crate) fn key_id(prefix: &str, key: &str) -> ElementId {
     ElementId::Name(SharedString::from(format!("{prefix}-{key}")))
 }
 
+/// Shown while no adapter is there. Where the computer's built-in one would do,
+/// nothing is said against it.
+pub fn no_adapter_banner(cx: &App) -> AnyElement {
+    let (title, body) = if host::offers(cx).system_adapters {
+        ("error.adapter_none", None)
+    } else {
+        ("firmware.no_adapters", Some(div().child(t("ui.adapter.none_hint")).into_any_element()))
+    };
+    ui::banner(BannerKind::Warn, Some(t(title).into()), body, None, None, cx).test_support().into_any_element()
+}
+
 /// A small rounded tag (`.tag`, `.tag.st-*`), its title on hover
 pub fn tag(
     id: ElementId,
@@ -516,13 +527,14 @@ impl Adapter {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .font_family(theme::FONT_DISPLAY)
                     .text_size(theme::FS_PAGE)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(t("ui.nav.adapter")),
             )
             .child(
-                div().flex().flex_wrap().gap(theme::S2).child(
+                div().min_w_0().flex().flex_wrap().gap(theme::S2).child(
                     ui::button("adapter-restart", t("ui.adapter.restart"), ButtonKind::Default)
                         .icon(icon(IconName::ArrowReset))
                         .on_click(|_, _, cx| app::send(Method::AdapterRestart, cx)),
@@ -584,10 +596,10 @@ impl Adapter {
             None => a.device_name.clone(),
         };
         let winusb = a.driver.usable();
-        let firmware_needed = winusb && fw.status != TagStatus::Good;
+        let firmware_needed = a.usable() && fw.status != TagStatus::Good;
         // Open by default: an adapter on the WinUSB driver, or the first
         // one while none is (where setup starts)
-        let open = winusb || (i == 0 && !adapter.adapters.iter().any(|x| x.driver.usable()));
+        let open = winusb || (i == 0 && !adapter.adapters.iter().any(|x| x.usable()));
         let folded = *self.folded.get(id).unwrap_or(&!open);
         let rename_label = format!("{}: {title_text}", t("ui.adapter.rename"));
         let to_rename = a.clone();
@@ -694,14 +706,18 @@ impl Adapter {
             div().id(key_id("health", id)).test_support().child(banner)
         });
 
-        // Open: the driver box and the firmware box
+        // Open: the driver box and the firmware box (none on what is no
+        // Bluetooth adapter)
         let (driver_box, firmware_box) = self.adapter_boxes(snap, a, i, chip_at, true, cx);
         ui::card(cx)
             // The adapter BlueCaster has open
             .when(active, |d| d.border_color(p.accent_fill))
             .child(head)
             .children(refused)
-            .when(!folded, |d| d.when(offers.adapter_drivers, |d| d.child(driver_box)).child(firmware_box))
+            .when(!folded, |d| {
+                d.when(offers.adapter_drivers, |d| d.child(driver_box))
+                    .when(!a.not_bluetooth(), |d| d.child(firmware_box))
+            })
     }
 
     /// An adapter's driver box and firmware box. `anchored`: the firmware
@@ -783,12 +799,7 @@ impl Adapter {
                         }))
                         .into_any_element()
                 });
-                d.child(ui::banner_line(
-                    BannerKind::Warn,
-                    line.text.into(),
-                    action.unwrap_or_else(|| div().into_any_element()),
-                    cx,
-                ))
+                d.child(ui::banner_line(BannerKind::Warn, line.text.into(), action, cx))
             })
             .map(|d| {
                 let target = a.clone();
@@ -824,9 +835,7 @@ impl Adapter {
                     // The running stack found it on its ROM code (issue #81)
                     // (issue #808: also a Realtek chip no table knows)
                     .when(
-                        adapter.rom_firmware
-                            && (a.realtek_chip.is_some() || a.vendor == "Realtek")
-                            && a.driver.usable(),
+                        adapter.rom_firmware && (a.realtek_chip.is_some() || a.vendor == "Realtek") && a.usable(),
                         |d| {
                             d.child(tag(
                                 key_id("rom", id),
@@ -896,7 +905,7 @@ impl Adapter {
                 )
                 .child(ui::hint(t("firmware.vendor_unsupported"), cx))
             })
-            .when(chip_tools && a.driver.usable(), |d| {
+            .when(chip_tools && a.usable(), |d| {
                 let target = a.clone();
                 let probe = ui::button(key_id("probe", id), t("ui.adapter.probe"), ButtonKind::Default)
                     .icon(icon(IconName::Search))
@@ -1381,14 +1390,7 @@ impl Render for Adapter {
             page = page.child(dev);
         } else if adapter.adapters.is_empty() {
             if !adapter.hung {
-                page = page.child(ui::banner(
-                    BannerKind::Warn,
-                    Some(t("firmware.no_adapters").into()),
-                    Some(div().child(t("ui.adapter.none_hint")).into_any_element()),
-                    None,
-                    None,
-                    cx,
-                ));
+                page = page.child(no_adapter_banner(cx));
             }
         } else {
             for (i, a) in sorted.iter().enumerate() {

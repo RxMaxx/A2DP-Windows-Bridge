@@ -288,7 +288,7 @@ BlueCaster 会使用找到的第一个使用 WinUSB 的适配器。要使用另�
 
 ## Linux（实验性） {#linux}
 
-目前还没有发布 Linux 版本。你可以[从源代码构建](building#linux) BlueCaster 的命令行程序 `bluecaster-core`。BlueCaster 尚未在 Linux 上用真实的 USB 适配器测试过。
+目前还没有发布 Linux 版本，但你可以[从源代码构建](building#linux) BlueCaster。BlueCaster 尚未在 Linux 上用真实的 USB 适配器测试过，窗口也尚未在真实的 Linux 桌面上测试过。本指南使用 BlueCaster 的命令行程序 `bluecaster-core`。
 
 在 Linux 上无需安装驱动程序。BlueCaster 可以通过两种方式使用适配器，并会自动选择其中一种：
 
@@ -308,6 +308,69 @@ BlueCaster 会使用找到的第一个使用 WinUSB 的适配器。要使用另�
 
 {: .warning }
 BlueCaster 使用适配器期间，系统自带的蓝牙无法使用该适配器。通过该适配器连接的键盘、鼠标和其他设备会断开连接。
+
+### 安装 Debian 软件包 {#linux-package}
+
+在 Debian 和 Ubuntu 上，安装两个软件包就能装好 BlueCaster，并同时准备好两种方式，因此可以跳过下面的手动步骤。
+
+- **`bluecaster`**：BlueCaster 的窗口。
+- **`bluecaster-core`**：播放声音的程序，并负责设置适配器。要使用窗口，必须安装此软件包。
+
+目前还没有可供下载的软件包，但你可以自行构建：
+
+1. 安装[构建所需的软件](building#linux)和 cargo-about：
+
+   ```bash
+   cargo install cargo-about --locked
+   ```
+
+2. 先构建 BlueCaster，再构建软件包：
+
+   ```bash
+   cargo build --release --locked -p bluecaster-core-exe -p bluecaster-hci-open
+   cargo build --release --locked -p bluecaster-ui
+   sh packaging/linux/build-deb.sh
+   ```
+
+3. 安装软件包：
+
+   ```bash
+   sudo apt install ./target/dist/bluecaster_*.deb ./target/dist/bluecaster-core_*.deb
+   ```
+
+4. 如果适配器之前已经插入，请拔下后重新插入。
+
+现在可以从应用菜单打开 BlueCaster。要使用命令行，可在任意文件夹中运行 `bluecaster-core`。
+
+- **没有桌面环境**：只安装 `bluecaster-core` 软件包。BlueCaster 会在后台或命令行中运行。
+- **更新**：构建并安装新的软件包。之后无需运行任何脚本。
+- **卸载**：运行 `sudo apt remove bluecaster bluecaster-core`。你的设置和配对信息会保留。
+- **以前手动设置过**：请使用 `sudo rm -rf /usr/local/libexec/bluecaster /etc/udev/rules.d/60-bluecaster.rules` 删除旧文件。
+
+### 登录时启动 BlueCaster {#linux-autostart}
+
+如果安装了软件包，BlueCaster 可以从你登录时起在后台运行。请选择以下方法之一：
+
+- **使用 BlueCaster 窗口**：开启**设置 > 常规 > 登录时启动**。如果同时开启**在托盘中启动**，则只显示托盘图标。桌面没有系统托盘时，会改为打开窗口。
+
+- **使用 systemd**：BlueCaster 崩溃后也会自动重启。
+
+  ```bash
+  systemctl --user enable --now bluecaster.service
+  ```
+
+  要关闭此功能，请运行 `systemctl --user disable --now bluecaster.service`。
+
+- **使用桌面环境的自动启动功能**：如果没有安装窗口程序，且系统没有 systemd，请使用此方法。
+
+  ```bash
+  mkdir -p ~/.config/autostart
+  cp /usr/share/doc/bluecaster-core/examples/BlueCaster.desktop ~/.config/autostart/
+  ```
+
+  要关闭此功能，请从该文件夹中删除 `BlueCaster.desktop`。
+
+BlueCaster 在后台运行时，其他程序可以通过它的[套接字](integration#socket)控制 BlueCaster。要退出 BlueCaster，请运行 `bluecaster-core --quit`。
 
 ### 通过系统的驱动程序使用 {#linux-system-driver}
 
@@ -331,9 +394,12 @@ BlueCaster 使用适配器期间，系统自带的蓝牙无法使用该适配器
 
    如果你还安装了 udev 规则，并且适配器的芯片不需要固件，请加上 `--adapter-way system`。
 
+   如果耳机已在系统的蓝牙设置中配对，可以省略 `-d`，BlueCaster 会连接第一个已配对的音频设备。运行 `target/release/bluecaster-core -l` 可列出已配对的设备及其地址。耳机仍需与 BlueCaster 单独配对，因此首次连接时请让耳机进入配对模式。
+
 - **权限**：辅助程序替 BlueCaster 打开适配器，因此运行 BlueCaster 时无需 `sudo`。这台计算机上的所有用户都可以使用辅助程序。
 - **更新**：更新 BlueCaster 后，请重新运行安装脚本。
 - **适配器正在使用中**：如果 BlueCaster 提示适配器正在使用中，请在系统设置中关闭蓝牙，然后重试。
+- **蓝牙已关闭**：如果 BlueCaster 提示蓝牙已关闭，请关闭飞行模式，或在系统设置中打开蓝牙，然后重试。
 - **把适配器交还给系统**：退出 BlueCaster。如果蓝牙仍处于关闭状态，请在系统设置中打开蓝牙。
 
 ### 直接使用适配器 {#linux-direct}
@@ -348,7 +414,7 @@ BlueCaster 使用适配器期间，系统自带的蓝牙无法使用该适配器
 2. 拔下适配器后重新插入。
 
 - **把适配器交还给系统**：退出 BlueCaster。如果系统的蓝牙仍然无法使用适配器，请拔下适配器后重新插入。
-- **固件**：BlueCaster 先在自己的固件文件夹中查找，然后在 `/lib/firmware` 中查找。BlueCaster 无法读取压缩文件（`.zst`、`.xz`）。请把这些文件解压到 BlueCaster 的固件文件夹中。
+- **固件**：BlueCaster 先在自己的固件文件夹中查找，然后在 `/lib/firmware` 中查找。`/lib/firmware` 中的压缩文件（`.zst`、`.xz`）也可以使用。
 - **Realtek 适配器**：用于 TP-Link UB500 等适配器的固件加载程序是新编写的，尚未在实际硬件上测试。请参阅 [Linux 上的 Realtek 芯片](chip-support#realtek-chips-on-linux)。
 
 ### 选择适配器 {#linux-choose-adapter}
@@ -374,11 +440,52 @@ BlueCaster 需要 [PipeWire](https://pipewire.org) 和 WirePlumber 会话管理�
 | 无 | 默认输出设备的声音 | 继续播放 |
 | `-m virtual` | 应用向 **BlueCaster** 输出设备播放的所有声音 | 无声 |
 | `-m virtual --audio-device <name>` | PipeWire 节点名称为 `<name>` 的输出设备的声音 | 无声，除非选择的是扬声器自身的设备 |
+| `-m app --app <name>` | 单个应用的声音，例如 `firefox` | 继续播放 |
 
 - **如果只想在耳机中听到声音**，请使用 `-m virtual`。BlueCaster 会添加一个名为 **BlueCaster** 的输出设备，并在串流期间把它设为默认设备。串流结束后，BlueCaster 会恢复之前的默认输出设备。
 - **不带选项时**，扬声器也会继续播放。即使把扬声器静音，耳机仍会继续播放。
 - 如果在串流期间更改默认输出设备，BlueCaster 会切换到新设备。
-- 在 Linux 上，BlueCaster 目前还不能只捕获单个应用。
+- **音量**：BlueCaster [在后台运行](integration#socket)时，扬声器的音量滑块也会调节耳机的音量，按耳机上的音量键时滑块也会随之移动。串流结束后，扬声器会恢复之前的音量。使用 `--cli` 时，两者的音量互不影响。
+- **使用 `-m virtual` 时的音量**：**BlueCaster** 输出设备的音量滑块会改变发送到耳机的音频的音量。耳机自身的音量保持不变。
+- **只发送一个应用的声音**：`<name>` 是应用的可执行文件名，例如 `firefox`。如果应用尚未运行，BlueCaster 会等待它启动。
+- **如果电脑繁忙时声音断断续续**，请在 BlueCaster 的日志中查找 `normal priority`。如果找到这段文字，请安装 `rtkit` 软件包，然后重启 BlueCaster。
+
+### 使用耳机的麦克风 {#linux-microphone}
+
+要使用耳机的麦克风，BlueCaster 需要[直接使用适配器](#linux-direct)。请加上 `--headset-mic`：
+
+```bash
+target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX --headset-mic
+```
+
+麦克风开启期间，系统中会有一个名为 **BlueCaster Microphone** 的输入设备。请在应用或系统的声音设置中选择该设备作为麦克风。不需要虚拟线缆。
+
+| 选项 | 麦克风声音的去向 |
+|:-------|:------|
+| 无 | **BlueCaster Microphone** 输入设备 |
+| `--mic-output <name>` | 使用该名称的输出设备 |
+| `--mic-output <file>.wav` | WAV 文件 |
+
+- `--headset-mic auto` 目前在 Linux 上还不可用。该选项仅在有应用录音时开启麦克风。
+- BlueCaster 在 Linux 上的麦克风功能尚未用真实的耳机测试过。
+
+### 解锁密钥环 {#linux-keyring}
+
+BlueCaster 会加密已保存的配对信息。加密所用的密钥保存在桌面的密钥环中，例如 GNOME Keyring 或 KWallet。
+
+- **如果桌面要求解锁密钥环**，请输入密钥环的密码。它通常与你的登录密码相同。
+- **如果一分钟内没有解锁密钥环**，BlueCaster 将无法读取已保存的配对信息，也无法保存新的配对信息。要再次显示解锁提示，请重新启动 BlueCaster。
+- **如果系统没有密钥环**，BlueCaster 会将配对信息以未加密的形式保存在 `~/.config/bluecaster/pairing` 中。只有你的用户帐户可以读取这些文件。
+
+### 媒体按键、通知和睡眠 {#linux-desktop}
+
+- **媒体按键**：耳机上的播放、暂停、停止和切歌键可以控制正在播放的媒体播放器，或你上次使用的播放器。播放器需要支持桌面的媒体控制。
+- **曲目信息**：LE Audio 耳机还可以读取当前曲目的标题、时长和播放位置。
+- **通知**：BlueCaster [在后台运行](integration#socket)时，桌面会在耳机连接或电量不足时显示通知。
+- **睡眠**：计算机从睡眠中唤醒后，BlueCaster 会重新连接耳机。此功能需要 systemd 或 elogind。
+- **系统托盘**：如果桌面带有系统托盘，BlueCaster 会在其中显示图标。你可以通过图标的菜单连接或断开设备，以及退出 BlueCaster。在 GNOME 上，显示托盘图标需要安装扩展。
+
+这些功能尚未在真实的耳机或桌面环境中测试。
 
 ## macOS（实验性） {#macos}
 
@@ -411,6 +518,7 @@ macOS 可能会请求以下权限：
 | 麦克风 | 发送麦克风或其他音频输入的声音 |
 | 本地网络 | 与网络中的其他电脑共享声音 |
 | 钥匙串 | 保护已保存的配对信息 |
+| 通知 | 在设备连接或电量低时提醒你 |
 
 - **如果耳机没有声音**，请在**系统设置 > 隐私与安全性**中检查是否已允许 BlueCaster 录制系统音频。
 - **更新后**，macOS 会再次请求访问钥匙串。请点按**始终允许**。macOS 也可能会再次请求系统录音和麦克风权限。
@@ -424,7 +532,7 @@ macOS 可能会请求以下权限：
 
 ### 与 Windows 版的区别 {#macos-differences}
 
-- **菜单栏**：BlueCaster 在菜单栏中显示图标，而不是托盘图标。菜单中有连接状态、**打开 BlueCaster** 和**退出 BlueCaster**。
+- **菜单栏**：BlueCaster 在菜单栏中显示图标，而不是托盘图标。菜单中显示连接状态和电池电量。你还可以从菜单连接或断开设备、切换噪声控制模式，以及打开或退出 BlueCaster。
 - **关闭窗口**：声音会继续播放，BlueCaster 也会留在程序坞中。要停止 BlueCaster，请选择**退出 BlueCaster** 或按 Cmd+Q。
-- **更新**：在 macOS 上，BlueCaster 无法自动更新。请用新版本替换应用。
-- **尚不支持**：发送单个应用的声音、登录时自动启动、快捷键，以及耳机的播放/暂停键和切歌键。
+- **更新**：在 macOS 上，BlueCaster 不会检查更新。要更新，请用新版本替换应用。
+- **尚不支持**：发送单个应用的声音，以及耳机的播放/暂停键和切歌键。

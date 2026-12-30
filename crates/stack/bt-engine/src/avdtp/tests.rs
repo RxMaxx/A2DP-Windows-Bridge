@@ -347,6 +347,21 @@ fn the_device_may_set_up_the_stream_during_our_discovery() {
 }
 
 #[test]
+fn the_endpoint_of_the_devices_own_stream_is_not_in_use_by_another() {
+    let mut s = session();
+    s.discover(T0, true);
+    out(&mut s);
+    command(&mut s, signal::SET_CONFIGURATION, &DEVICE_SET);
+    // 5 is the stream's, 6 plays for a phone
+    answer(&mut s, MessageKind::Accept, &[5 << 2 | 2, 8, 6 << 2 | 2, 8]);
+    let sbc = [1, 0, 7, 6, 0, 0, 0xFF, 0xFF, 2, 53];
+    answer(&mut s, MessageKind::Accept, &sbc);
+    let found = answer(&mut s, MessageKind::Accept, &sbc);
+    let [Event(SessionEvent::Discovered(found))] = &found[..] else { panic!("{found:?}") };
+    assert_eq!(found.iter().map(|e| (e.seid, e.in_use)).collect::<Vec<_>>(), [(5, false), (6, true)]);
+}
+
+#[test]
 fn rejects_name_what_is_wrong() {
     let mut s = session();
     let set = |change: &dyn Fn(&mut Vec<u8>)| {

@@ -220,6 +220,7 @@ mod tests {
             presentation_delay_us,
             codec_delay_us,
             channel_shift_us: 0,
+            channel_balance_mdb: 0,
             mono: false,
         }
     }

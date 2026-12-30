@@ -244,7 +244,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         if let Some(p) = playing.take() {
             tear_down(&host, p);
         }
-        if !inner.auto_reconnect() {
+        if !inner.reconnects(req.device) {
             inner.notify(StreamState::Idle, Msg::new("status.device_off"));
             reported = true;
             break 'session;

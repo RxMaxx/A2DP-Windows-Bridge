@@ -173,6 +173,26 @@ fn ub500() -> (SimChip, Folder) {
     (SimChip::of(chip("RTL8761BU")), folder(&files))
 }
 
+/// TP-Link's UB600 and the two IDs beside it in its driver: from the USB ID
+/// to firmware that runs. Silent after a bad shutdown, it is told as a
+/// timeout, and loads once a port reset has it back in its ROM.
+#[test]
+fn the_ub600_and_its_siblings_load_also_after_a_hang() {
+    for pid in [0x0600, 0x0601, 0x0602] {
+        let realtek = crate::chips::resolve_realtek_pid(0x37AD, pid, table::USB_FIRMWARE).unwrap();
+        let known = crate::chips::REALTEK_CHIPS.iter().find(|c| c.pid == realtek).unwrap();
+        let c = table::named(known.chip_name).unwrap();
+        assert_eq!(c.name, "RTL8761BU", "37AD:{pid:04X}");
+        let (_, files) = ub500();
+        let mut hung = SimChip { fault: Fault::Silent(0x1001), ..SimChip::of(c) };
+        assert!(matches!(load(&mut hung, &files).result, Err(LoadError::Timeout(_))), "37AD:{pid:04X}");
+        assert!(hung.received.is_empty());
+        hung.fault = Fault::None;
+        assert_eq!(load(&mut hung, &files).result, loaded("rtl8761bu_fw.bin", true), "37AD:{pid:04X}");
+        assert!(hung.running);
+    }
+}
+
 #[test]
 fn the_index_skips_0_when_it_starts_again() {
     let (mut sim, mut files) = ub500();

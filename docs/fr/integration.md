@@ -48,7 +48,7 @@ Jusqu'à la 2.0.x, le canal s'appelait `\\.\pipe\a2dpwb-<user SID>`. BlueCaster 
 
 ### Le socket sous Linux et macOS {#socket}
 
-La prise en charge de Linux et macOS est expérimentale, et il n'y a encore ni fenêtre ni icône de zone de notification sous Linux. Démarrez le cœur avec `bluecaster-core` et arrêtez-le avec `bluecaster-core --quit`. Le cœur écoute sur un socket de domaine Unix de type flux :
+La prise en charge de Linux et macOS est expérimentale. Démarrez le cœur avec `bluecaster-core` et arrêtez-le avec `bluecaster-core --quit`. Le cœur écoute sur un socket de domaine Unix de type flux :
 
 | Système | Chemin |
 |:-------|:-----|
@@ -155,7 +155,7 @@ Un client n'a pas besoin de gérer son propre état. Le client garde le dernier 
 | `update` | `update` |
 | `capture` | `capture` |
 | `hid_check` | `hid_checks` et `hid_rolled_back` |
-| `v1_running`, `verbose`, `crashes`, `hotkeys_failed`, `audio_endpoints`, `outputs`, `outputs_channel`, `sink`, `pc_link`, `gaia`, `rate_test`, `hid_devices`, `hid_candidates`, `hid_passkey`, `hid_health` | le champ du même nom |
+| `v1_running`, `verbose`, `crashes`, `hotkeys_failed`, `tray`, `audio_endpoints`, `outputs`, `outputs_channel`, `sink`, `pc_link`, `gaia`, `rate_test`, `hid_devices`, `hid_candidates`, `hid_passkey`, `hid_health` | le champ du même nom |
 
 - `stream.state` vaut `idle`, `connecting`, `streaming`, `reconnecting` ou `error`.
 - `stream.message` en donne la raison, sous forme de [clé de message](#errors-and-messages).
@@ -193,11 +193,13 @@ Un client n'a pas besoin de gérer son propre état. Le client garde le dernier 
 - Chaque événement d'état porte la révision suivante (`rev` + 1).
 - Un écart signifie qu'un événement a été perdu : envoyez `state.snapshot` pour en obtenir un nouveau.
 - Si un client lit trop lentement, le cœur lui envoie aussi de lui-même un nouveau `snapshot`.
-- Les événements qui ne sont pas des états (`link`, `log`, `receiver`, `rfcomm_data`, `rfcomm_closed`, `gatt_notification`, `gatt_closed`, `media_button`, `ui_close`) portent la révision actuelle et ne la font pas avancer.
+- Les événements qui ne sont pas des états (`link`, `log`, `receiver`, `rfcomm_data`, `rfcomm_closed`, `gatt_notification`, `gatt_closed`, `media_button`, `notification`, `ui_close`) portent la révision actuelle et ne la font pas avancer.
 
 Quand le cœur s'arrête, il envoie l'événement `bye` et ferme le canal.
 
 `ui_close` demande à la fenêtre de BlueCaster de se fermer pendant que le cœur continue de s'exécuter en tant que service. Les outils peuvent ignorer cet événement.
+
+`notification` contient un message que la fenêtre de BlueCaster affiche comme notification macOS. Les outils peuvent ignorer cet événement.
 
 ## Requêtes {#requests}
 
@@ -397,7 +399,7 @@ Disponible quand `welcome.features` contient `"media_button"`. Chaque fois qu'un
 | `le_audio` | `true` quand l'événement vient d'un casque LE Audio |
 
 - Les casques envoient `play` ou `pause` selon qu'ils pensent ou non qu'une lecture est en cours. Cette information peut être périmée. Pour basculer la lecture, traitez les deux de la même façon.
-- BlueCaster continue de transmettre lecture/pause, suivant, précédent et arrêt à Windows sous forme de touches multimédias. Si votre outil gère lui-même les boutons, demandez à l'utilisateur de désactiver **Périphériques audio > Contrôler la lecture avec les boutons de l'appareil audio**. Les événements arrivent aussi quand ce réglage est désactivé.
+- BlueCaster continue de transmettre lecture/pause, suivant, précédent et arrêt à Windows sous forme de touches multimédias. Sous Linux, ces boutons contrôlent directement le lecteur multimédia. Sous macOS, BlueCaster ne les transmet pas encore. Si votre outil gère lui-même les boutons, demandez à l'utilisateur de désactiver **Périphériques audio > Contrôler la lecture avec les boutons de l'appareil audio**. Les événements arrivent aussi quand ce réglage est désactivé.
 
 ## Commandes rapides {#quick-controls}
 

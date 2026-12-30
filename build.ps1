@@ -12,7 +12,7 @@ Run from any folder (PowerShell 7):
     pwsh ./build.ps1 -Debug           # dev profile: target/debug/*.exe
     pwsh ./build.ps1 -Test            # build, then the checks of a pull request
     pwsh ./build.ps1 -Decoder         # build, and tools/a2dp_decode -> build/a2dp_decode
-    pwsh ./build.ps1 -Emu             # build, the decoder, then tools/emu/run_test.py
+    pwsh ./build.ps1 -Emu             # build, the decoder, then the emulator tests
     pwsh ./build.ps1 -Emu -Codecs sbc,ldac
     pwsh ./build.ps1 -Release -Arch x64   # installer/build-release.ps1 only
 
@@ -26,14 +26,14 @@ Steps:
   - -Decoder (also -Emu): configures and builds tools/a2dp_decode (Release)
     in build/a2dp_decode with cmake from PATH, or else the CMake bundled with
     Visual Studio (found with vswhere).
-  - -Emu: tools/emu/run_test.py with tools/emu/.venv (create it once with
-    `python tools/emu/setup_env.py`) against the core just built, output
-    in tools/emu/out; -Codecs sbc,ldac tests only these codecs (default: all).
+  - -Emu: builds the emulated devices and runs the suite "codecs" of
+    bluecaster-emu-test against the core just built, output in
+    tools/emu/out; -Codecs sbc,ldac runs only these cases (default: all).
   - -Release: only installer/build-release.ps1 -Arch <x64|arm64> (it builds
     everything itself; with -Test the checks run first).
 
 Needs: Rust (rustup), Visual Studio 2022 or later with the C++ desktop
-workload, the submodules under extern/; Python for -Test and -Emu. See
+workload, the submodules under extern/; Python for -Test. See
 docs/building.md.
 #>
 # No [CmdletBinding()]: it would add the common parameter -Debug
@@ -86,10 +86,6 @@ if ($emptySubmodules) {
 }
 if ($Test -and -not (Get-Command python -ErrorAction Ignore)) {
     $missing += 'Python is not on PATH (needed by -Test for tools/check_lang.py): install Python 3.11 or later'
-}
-$emuPython = Join-Path $repo 'tools/emu/.venv/Scripts/python.exe'
-if ($Emu -and -not (Test-Path -LiteralPath $emuPython)) {
-    $missing += 'tools/emu/.venv is missing (needed by -Emu): run "python tools/emu/setup_env.py" once'
 }
 if ($missing) {
     $missing | ForEach-Object { Write-Host "error: $_" -ForegroundColor Red }
@@ -149,14 +145,18 @@ if ($Test) {
 
 # --- Emulator end-to-end test ---
 if ($Emu) {
-    Write-Step 'Emulator test: tools/emu/run_test.py'
+    Write-Step 'Emulator test: bluecaster-emu-test'
+    # Always optimized: the devices must keep the pace of the audio
+    Invoke-Checked 'cargo build' {
+        cargo build --release --manifest-path (Join-Path $repo 'Cargo.toml') `
+            -p bluecaster-emu -p bluecaster-emu-headset -p bluecaster-emu-test
+    }
+    $emuTest = Join-Path $meta.target_directory 'release/bluecaster-emu-test.exe'
     $core = Join-Path $targetDir 'bluecaster-core.exe'
     # "sbc,ldac" arrives as one string with pwsh -File: split it here
-    $more = @($Codecs -split '[,\s]+' | Where-Object { $_ })
-    if ($more) { $more = @('--codecs') + $more }
-    Invoke-Checked 'run_test.py' {
-        & $emuPython (Join-Path $repo 'tools/emu/run_test.py') --bluecaster $core --decoder $decoderExe @more
-    }
+    $cases = @($Codecs -split '[,\s]+' | Where-Object { $_ } | ForEach-Object { "codecs/$_" })
+    if (-not $cases) { $cases = @('codecs/*') }
+    Invoke-Checked 'bluecaster-emu-test' { & $emuTest @cases --bluecaster $core --decoder $decoderExe }
 }
 
 # --- Release files ---

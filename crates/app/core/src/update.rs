@@ -13,6 +13,9 @@
 //! next betas (3.0.1-alpha.1 < 3.0.1-beta.1). Copies before the alpha channel
 //! (3.0.0-beta.2 and older) take alphas on their beta channel.
 //!
+//! Off Windows only a release with a file for this system counts
+//! ([`built_for`]): the app cannot be updated to one without.
+//!
 //! Blocking (ureq with rustls; the system proxy as v1's WinHTTP): call from a
 //! worker thread. The automatic check runs at most once a day
 //! ([`automatic_check_due`] with Settings.last_update_check).
@@ -61,6 +64,40 @@ pub struct Release {
     pub prerelease: bool,
     /// What the app shows of its notes ([`in_app_notes`]); empty without
     pub notes: String,
+    /// It has a file for this system ([`built_for`])
+    pub for_this_system: bool,
+}
+
+/// A system a release may have a file for
+#[derive(Debug, Clone, Copy)]
+struct System {
+    /// As std::env::consts::OS ("macos")
+    os: &'static str,
+    /// As std::env::consts::ARCH ("aarch64")
+    arch: &'static str,
+}
+
+const THIS_SYSTEM: System = System { os: std::env::consts::OS, arch: std::env::consts::ARCH };
+
+/// Whether one of a release's `files` (their names) is for `system`:
+/// "BlueCaster-3.2.0-macos-arm64.dmg" (packaging/macos/build-bundle.sh), and
+/// on Linux, which has no package yet, a name built the same way. Every
+/// release has its files for Windows, so none is looked for there.
+fn built_for<'a>(system: System, files: impl IntoIterator<Item = &'a str>) -> bool {
+    if system.os == "windows" {
+        return true;
+    }
+    let arch: &[&str] = match system.arch {
+        "x86_64" => &["x64", "x86_64", "amd64", "universal"],
+        "aarch64" => &["arm64", "aarch64", "universal"],
+        _ => &[],
+    };
+    files.into_iter().any(|name| {
+        let name = name.to_ascii_lowercase();
+        // The rest of the name after the system: "arm64.dmg"
+        name.split_once(&format!("-{}-", system.os))
+            .is_some_and(|(_, rest)| arch.iter().any(|a| rest.strip_prefix(a).is_some_and(|r| r.starts_with('.'))))
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -121,7 +158,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     parse_version(candidate).is_some() && compare_versions(candidate, current) == Ordering::Greater
 }
 
-fn release_of(j: &Value) -> Option<Release> {
+fn release_of(j: &Value, system: System) -> Option<Release> {
     let tag = j.get("tag_name")?.as_str()?.trim();
     if tag.is_empty() {
         return None;
@@ -133,7 +170,9 @@ fn release_of(j: &Value) -> Option<Release> {
         .and_then(Value::as_bool)
         .unwrap_or_else(|| parse_version(&version).is_some_and(|v| !v.pre.is_empty()));
     let notes = in_app_notes(j.get("body").and_then(Value::as_str).unwrap_or_default());
-    Some(Release { version, tag: tag.to_string(), url, prerelease, notes })
+    let assets = j.get("assets").and_then(Value::as_array).into_iter().flatten();
+    let for_this_system = built_for(system, assets.filter_map(|a| a.get("name")?.as_str()));
+    Some(Release { version, tag: tag.to_string(), url, prerelease, notes, for_this_system })
 }
 
 /// Marks the part of a release's notes the app shows with its update
@@ -168,22 +207,31 @@ pub fn manifest_url(tag: &str) -> String {
 
 /// The answer of `/releases/latest`
 pub fn parse_latest(json: &str) -> Result<Release, UpdateError> {
+    latest_for(json, THIS_SYSTEM)
+}
+
+fn latest_for(json: &str, system: System) -> Result<Release, UpdateError> {
     let j: Value = serde_json::from_str(json).map_err(|e| UpdateError::Response(format!("JSON: {e}")))?;
-    release_of(&j).ok_or_else(|| UpdateError::Response("no tag_name".into()))
+    release_of(&j, system).ok_or_else(|| UpdateError::Response("no tag_name".into()))
 }
 
 /// The answer of `/releases?per_page=n`: the highest version among the
 /// published releases, pre-release or not, alphas only with `alphas` (drafts
-/// are listed only to maintainers; tags that are no version are skipped)
+/// are listed only to maintainers; tags that are no version are skipped).
+/// Those with a file for this system go before all others.
 pub fn parse_list(json: &str, alphas: bool) -> Result<Release, UpdateError> {
+    list_for(json, alphas, THIS_SYSTEM)
+}
+
+fn list_for(json: &str, alphas: bool, system: System) -> Result<Release, UpdateError> {
     let j: Value = serde_json::from_str(json).map_err(|e| UpdateError::Response(format!("JSON: {e}")))?;
     let list = j.as_array().ok_or_else(|| UpdateError::Response("not a list".into()))?;
     list.iter()
         .filter(|r| !r.get("draft").and_then(Value::as_bool).unwrap_or(false))
-        .filter_map(release_of)
+        .filter_map(|r| release_of(r, system))
         .filter(|r| alphas || !is_alpha(&r.version))
         .filter_map(|r| parse_version(&r.version).map(|v| (v, r)))
-        .max_by(|(a, _), (b, _)| a.cmp_precedence(b))
+        .max_by(|(a, x), (b, y)| x.for_this_system.cmp(&y.for_this_system).then_with(|| a.cmp_precedence(b)))
         .map(|(_, r)| r)
         .ok_or_else(|| UpdateError::Response("no releases".into()))
 }
@@ -229,14 +277,16 @@ pub fn latest_release(channel: Channel) -> Result<Release, UpdateError> {
     }
 }
 
-/// A release newer than `current_version`, if there is one (blocking)
+/// A release newer than `current_version` with a file for this system, if
+/// there is one (blocking)
 pub fn check(current_version: &str, channel: Channel) -> Result<Option<Release>, UpdateError> {
     tracing::debug!("update check: running {current_version}, channel {channel:?}");
     let latest = latest_release(channel)?;
     tracing::info!(
-        "update check: latest {}{} (running {current_version})",
+        "update check: latest {}{}{} (running {current_version})",
         latest.version,
-        if latest.prerelease { " (pre-release)" } else { "" }
+        if latest.prerelease { " (pre-release)" } else { "" },
+        if latest.for_this_system { "" } else { ", not for this system" }
     );
     tracing::debug!(
         "update check: {} ({}) vs {current_version}: {:?}, newer {}",
@@ -245,7 +295,7 @@ pub fn check(current_version: &str, channel: Channel) -> Result<Option<Release>,
         compare_versions(&latest.version, current_version),
         is_newer(&latest.version, current_version)
     );
-    Ok(is_newer(&latest.version, current_version).then_some(latest))
+    Ok((latest.for_this_system && is_newer(&latest.version, current_version)).then_some(latest))
 }
 
 /// The running version (the workspace's)
@@ -325,6 +375,7 @@ mod tests {
                 url: "https://github.com/SeiyaFunaokaJP/BlueCaster/releases/tag/v1.1.0".into(),
                 prerelease: false,
                 notes: String::new(),
+                for_this_system: cfg!(windows),
             }
         );
         assert_eq!(
@@ -383,6 +434,41 @@ mod tests {
         assert_eq!(parse_list(json, false).unwrap().version, "3.0.0-beta.2");
         // Only alphas listed: nothing for the beta channel
         assert!(parse_list(r#"[{"tag_name":"v3.0.1-alpha.1","prerelease":true}]"#, false).is_err());
+    }
+
+    const MAC: System = System { os: "macos", arch: "aarch64" };
+    const LINUX: System = System { os: "linux", arch: "x86_64" };
+    const WINDOWS: System = System { os: "windows", arch: "x86_64" };
+
+    #[test]
+    fn a_file_for_this_system() {
+        let windows = ["BlueCaster-3.2.0-arm64-setup.exe", "BlueCaster-3.2.0-win64-portable.zip", "latest.json"];
+        assert!(built_for(WINDOWS, windows) && built_for(WINDOWS, []));
+        assert!(!built_for(MAC, windows) && !built_for(LINUX, windows));
+        assert!(built_for(MAC, ["latest.json", "BlueCaster-3.2.0-beta.1-macos-arm64.dmg"]));
+        assert!(built_for(MAC, ["BlueCaster-3.2.0-macos-universal.dmg"]));
+        // Another processor's
+        assert!(!built_for(MAC, ["BlueCaster-3.2.0-macos-x64.dmg"]));
+        assert!(built_for(System { arch: "x86_64", ..MAC }, ["BlueCaster-3.2.0-macos-x64.dmg"]));
+        assert!(!built_for(LINUX, ["BlueCaster-3.2.0-macos-x64.dmg"]));
+        assert!(built_for(LINUX, ["BlueCaster-3.2.0-linux-x86_64.tar.gz"]));
+    }
+
+    #[test]
+    fn releases_with_a_file_for_this_system_go_first() {
+        let json = r#"[
+            {"tag_name":"v3.3.0","prerelease":false,"assets":[{"name":"BlueCaster-3.3.0-win64-setup.exe"}]},
+            {"tag_name":"v3.2.1","prerelease":false,"assets":[{"name":"BlueCaster-3.2.1-macos-arm64.dmg"}]},
+            {"tag_name":"v3.2.0","prerelease":false,"assets":[{"name":"BlueCaster-3.2.0-macos-arm64.dmg"}]}
+        ]"#;
+        let newest = |system| list_for(json, false, system).map(|r| (r.version, r.for_this_system)).unwrap();
+        assert_eq!(newest(WINDOWS), ("3.3.0".into(), true));
+        assert_eq!(newest(MAC), ("3.2.1".into(), true));
+        // None at all: an answer, not a failed check
+        assert_eq!(newest(LINUX), ("3.3.0".into(), false));
+        let json = r#"{"tag_name":"v3.3.0","assets":[{"name":"BlueCaster-3.3.0-win64-setup.exe"}]}"#;
+        assert!(latest_for(json, WINDOWS).unwrap().for_this_system);
+        assert!(!latest_for(json, MAC).unwrap().for_this_system);
     }
 
     #[test]

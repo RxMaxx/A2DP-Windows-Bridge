@@ -96,6 +96,11 @@ pub fn add(file: &Path, bond: PendingLeBond) {
     }
 }
 
+/// The bonds are taken
+pub fn remove(file: &Path) -> std::io::Result<()> {
+    crate::saver::delete(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

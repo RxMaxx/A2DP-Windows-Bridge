@@ -674,7 +674,7 @@ impl DevicePicker {
                     .flex()
                     .flex_col()
                     .gap(theme::S2)
-                    .child(div().child(t("ui.device.forget_confirm")))
+                    .child(div().min_w_0().child(t("ui.device.forget_confirm")))
                     .child(
                         div()
                             .flex()
@@ -713,7 +713,7 @@ impl DevicePicker {
                     .flex_col()
                     .gap(theme::S2)
                     .child(div().font_weight(FontWeight::BOLD).child(label.clone()))
-                    .child(div().child(t("ui.device.repair_confirm")))
+                    .child(div().min_w_0().child(t("ui.device.repair_confirm")))
                     .into_any_element()
             },
             move |window, cx| {

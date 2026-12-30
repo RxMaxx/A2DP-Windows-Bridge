@@ -20,7 +20,7 @@ nav_order: 2
 
 Lancez **BlueCaster** depuis le menu Démarrer, ou exécutez `bluecaster.exe`.
 
-Sur un Mac, certaines choses fonctionnent différemment. Voir [macOS](#macos).
+Cette page décrit BlueCaster sous Windows. Certaines choses fonctionnent différemment sous [Linux](#linux) et [macOS](#macos).
 
 Le mode développeur ajoute d'autres écrans (voir [Options avancées et mode développeur](advanced)).
 
@@ -109,7 +109,7 @@ Sélection automatique désactivée, cliquez sur une carte pour choisir le codec
 
 Les débits d'AAC et de LHDC V5 restent dans le maximum annoncé par l'appareil.
 
-**Faible latence** de LHDC V5 : avec l'ABR désactivé, le débit descend tant que la connexion ne suit pas (1000, 900, puis 500 kbps), et remonte après une minute sans problème.
+**Faible latence** de LHDC V5 : avec l'ABR désactivé, le débit commence à 500 kbps, puis passe à 900 et à 1000 kbps tant que la connexion suit. Si la connexion ne suit plus, le débit descend par paliers, puis remonte après un moment sans problème.
 
 Le mode développeur ajoute d'autres options de codec, comme la structure des trames SBC (voir [Options des codecs](advanced#developer-codec-options)).
 
@@ -278,7 +278,7 @@ En mode développeur, **Tous les appareils audio** comporte aussi un onglet **D�
 | **Démarrer la capture HCI** | Enregistre le trafic Bluetooth (voir [Vérifier le flux média](advanced#verify-stream)) |
 | **Copier le diagnostic** | Un résumé pour un rapport de bogue : version, système, adaptateur, appareil audio, déroulement, avertissements et journal récent |
 
-**Masquer les adresses Bluetooth** (activé par défaut) remplace les adresses et les noms d'appareils par `<addr-1>`, `<device-1>`, etc. Le masquage cache aussi les numéros de série USB, les chemins de fichiers et votre compte Windows. Les rapports de plantage et les textes d'erreur copiés sont masqués de la même façon.
+**Masquer les adresses Bluetooth** (activé par défaut) remplace les adresses et les noms d'appareils par `<addr-1>`, `<device-1>`, etc. Le masquage cache aussi les numéros de série USB, les chemins de fichiers et votre nom d'utilisateur. Les rapports de plantage et les textes d'erreur copiés sont masqués de la même façon.
 
 #### Signaler un problème {#report-a-problem}
 
@@ -298,7 +298,7 @@ Laissez les captures HCI désactivées, sauf si on vous les a demandées. Les ca
 BlueCaster enregistre aussi certaines données en permanence, pour qu'un problème survenu une seule fois puisse quand même être analysé :
 
 - **Enregistreur HCI permanent** : les dernières minutes de trafic Bluetooth, sans les clés d'association, enregistrées dans `logs\hci\` quand un flux échoue ou qu'une connexion est perdue. Les 10 fichiers les plus récents sont conservés.
-- **Rapports de plantage** : un minidump et un fichier texte dans `logs\crash\`. Les 5 plus récents par programme sont conservés.
+- **Rapports de plantage** : un fichier texte dans `logs\crash\` et, sous Windows, un minidump. Les 5 plus récents par programme sont conservés.
 - **Journaux** : le journal d'une journée normale fait bien moins de 1 Mo, et 7 jours sont conservés. Avec la journalisation détaillée, le fichier d'une journée contient au plus 100 Mo de lignes debug.
 
 ### Adaptateur
@@ -337,13 +337,14 @@ Un adaptateur que BlueCaster ne peut pas utiliser (certains modèles MediaTek, Q
 
 | Onglet | Paramètres |
 |:--------|:-----------|
-| Général | Apparence: Langue, thème (Système / Clair / Sombre), ordre des appareils (Par nom / Par date d'ajout)<br>Démarrage: **Démarrer avec Windows** et **Démarrer dans la zone de notification** (voir [Démarrer avec Windows](#autostart)), **Réduire dans la zone de notification** et **Ouvrir la petite fenêtre depuis** (voir [Zone de notification et volet](#tray))<br>Notifications: **Notifier lorsqu'un appareil se connecte** (activé par défaut) ; **Prévenir quand la batterie est faible** : **Sous 20%** (par défaut), **Sous 10%**, **Sous 5%** ou **Jamais**, une fois par connexion |
-| Raccourcis | Raccourcis pour **Connecter ou déconnecter**, **Passer à l’appareil suivant**, **Activer ou désactiver le micro** et **Réinitialiser le retard audio** (voir [Délai qui augmente](#growing-delay)). |
+| Général | Apparence: Langue, thème (Système / Clair / Sombre), ordre des appareils (Par nom / Par date d'ajout)<br>Démarrage: **Démarrer avec Windows** et **Démarrer dans la zone de notification** (voir [Démarrer avec Windows](#autostart)), **Réduire dans la zone de notification** et **Ouvrir la petite fenêtre depuis** (voir [Zone de notification et volet](#tray))<br>Notifications: **Notifier lorsqu'un appareil se connecte** (activé par défaut) ; **Prévenir quand la batterie est faible** : **Sous 20%** (par défaut), **Sous 10%**, **Sous 5%** ou **Jamais**, une fois par connexion<br>**Demander un rapport lorsqu'un appareil fonctionne bien** (activé par défaut) : l'accueil pose la question après 30 minutes de lecture sans problème sur au moins deux jours. Le rapport s'ouvre dans le navigateur, et rien n'est envoyé tant que vous ne l'envoyez pas |
+| Raccourcis | Raccourcis pour **Connecter ou déconnecter**, **Déconnecter**, **Passer à l’appareil suivant**, **Activer ou désactiver le micro**, **Activer ou désactiver l'égaliseur**, **Ouvrir BlueCaster**, **Ouvrir ou fermer la petite fenêtre** et **Réinitialiser le retard audio** (voir [Délai qui augmente](#growing-delay)). |
 | Mises à jour | **Rechercher des mises à jour**, **Rechercher les mises à jour au démarrage**, **Inclure les préversions dans les mises à jour**, **Mettre à jour maintenant** (voir [Mises à jour](#updates)) |
 | Avancé | **Mode développeur** (voir [Options avancées et mode développeur](advanced#developer-mode)), **Ouvrir le dossier des paramètres**, **Lancer la configuration**, **Sauvegarder**, **Restaurer**, **Réinitialiser tous les paramètres** |
 
 - Les raccourcis fonctionnent dans toutes les applications, y compris les jeux.
 - Pour définir un raccourci, sélectionnez son bouton et appuyez sur les touches : Ctrl, Alt, Maj ou Win avec une lettre, un chiffre, F1 à F24, Espace, une touche de direction, Inser, Suppr, Début, Fin, Page préc., Page suiv. ou une touche du pavé numérique autre qu’Entrée. Les chiffres et la touche décimale du pavé numérique ne fonctionnent que si Verr Num est activé.
+- Sous **Adaptateur Bluetooth**, il y a un raccourci pour chacune des deux [options de l'adaptateur dans le menu de la zone de notification](#tray-adapter).
 - Sous **Contrôle du bruit**, les écouteurs avec contrôle du bruit ont un raccourci pour chaque mode, ainsi que **Mode suivant** et **Désactivé**. Appuyez une fois sur le raccourci d'un mode pour l'activer, puis de nouveau pour désactiver le contrôle du bruit. **Mode suivant** passe au mode suivant pris en charge par les écouteurs. Ces raccourcis apparaissent en mode développeur ou quand les écouteurs connectés proposent le contrôle du bruit.
 
 **À propos** affiche la version, les licences et la fenêtre des câbles audio virtuels.
@@ -355,8 +356,18 @@ L'**Assistant de configuration** s'ouvre au premier démarrage, jusqu'à ce que 
 ## Zone de notification et volet {#tray}
 
 - **Clic gauche** sur l'icône pour ouvrir le volet.
-- **Clic droit** pour le menu : **Ouvrir BlueCaster**, les 10 premiers appareils (cliquez sur un appareil pour le connecter), les modes de **Contrôle du bruit** pendant la diffusion vers des écouteurs avec contrôle du bruit, **Déconnecter** et **Quitter**.
+- **Clic droit** pour le menu : **Ouvrir BlueCaster**, vos appareils (cliquez sur un appareil pour le connecter ; au-delà de 10, les suivants sont sous **Autres appareils**), les modes de **Contrôle du bruit** pendant la diffusion vers des écouteurs avec contrôle du bruit, **Déconnecter** et **Quitter**.
+- Pendant la diffusion, le menu peut aussi proposer **Couper le micro** (si un micro de casque est configuré), **Égaliseur** (si un [égaliseur](#equalizer) est configuré pour l'appareil) et **Réinitialiser le retard audio** (voir [Délai qui augmente](#growing-delay)).
 - En mode développeur, activez **Développeur > Fonctionnalités > Afficher le niveau de batterie sur l'icône de la zone de notification** pour afficher sous forme de nombre le niveau de batterie de l'appareil vers lequel vous diffusez. Si l'appareil n'indique pas son niveau de batterie, l'icône BlueCaster reste affichée.
+
+### Basculer l'adaptateur depuis la zone de notification {#tray-adapter}
+
+Le menu de la zone de notification permet de passer l'adaptateur Bluetooth de BlueCaster à Windows, et inversement :
+
+- **Rendre l'adaptateur à Windows** arrête la diffusion, puis Windows peut de nouveau utiliser l'adaptateur.
+- **Utiliser l'adaptateur avec BlueCaster et connecter** reprend l'adaptateur et connecte le dernier appareil utilisé. Cette option apparaît si BlueCaster a déjà utilisé l'adaptateur. Les appareils associés à Windows par cet adaptateur ne fonctionnent plus tant que vous ne le rendez pas à Windows.
+
+Windows demande chaque fois l'autorisation de l'administrateur. Si vous devez d'abord faire un choix, l'écran **Adaptateur** s'ouvre à la place. C'est le cas, par exemple, s'il faut supprimer un package de pilotes ou si une souris cesserait de fonctionner dans Windows.
 
 ### Où s'ouvre le volet {#flyout-position}
 
@@ -378,23 +389,42 @@ L'**Assistant de configuration** s'ouvre au premier démarrage, jusqu'à ce que 
 
 Avec **Paramètres > Général > Démarrer avec Windows** activé, BlueCaster démarre à l'ouverture de votre session et ouvre la fenêtre principale. Si **Démarrer dans la zone de notification** est aussi activé, seule l'icône de la zone de notification apparaît. Ces deux options sont désactivées jusqu'à ce que la [première configuration](setup#first-run) les active.
 
+## Linux (expérimental) {#linux}
+
+La fenêtre de BlueCaster n'a pas encore été testée sur un vrai bureau Linux ni avec un vrai casque. Pour installer BlueCaster et préparer votre adaptateur, consultez [Installation](setup#linux).
+
+Sous Linux, voici ce qui change par rapport à Windows :
+
+- **Ouverture de la fenêtre :** Ouvrez BlueCaster depuis le menu des applications. Si vous n'avez pas installé les [paquets Debian](setup#linux-package), exécutez `target/release/bluecaster` dans le dossier des sources. La fenêtre prend en charge Wayland et X11.
+- **Zone de notification :** Si votre bureau possède une zone de notification, BlueCaster y affiche une icône. Sous GNOME, ces icônes nécessitent une extension. Cliquez sur l'icône pour ouvrir la fenêtre. Il n'y a pas de volet sous Linux.
+- **Fermeture de la fenêtre :** Le son continue. Pour arrêter BlueCaster, choisissez **Paramètres > Quitter BlueCaster** ou exécutez `bluecaster-core --quit`. Si votre bureau possède une zone de notification, vous pouvez aussi désactiver **Paramètres > Général > Réduire dans la zone de notification à la fermeture**. Fermer la fenêtre quitte alors BlueCaster.
+- **Démarrage automatique :** Activez **Paramètres > Général > Lancer à l'ouverture de session**. La fenêtre de BlueCaster s'ouvre à chaque ouverture de session. Si votre bureau possède une zone de notification, vous pouvez aussi activer **Démarrer dans la zone de notification** pour n'afficher que l'icône.
+- **Source de sortie :** Choisissez **Sortie par défaut du système**, une sortie audio, une application ou le périphérique virtuel **BlueCaster**. Avec le périphérique virtuel, vous n'entendez le son que dans votre casque. Vous n'avez pas besoin de câble virtuel. La capture du son nécessite [PipeWire](setup#linux-sound).
+- **Volume :** **Synchro du volume Windows** s'appelle **Synchro du volume système**.
+- **Boutons du casque :** Les boutons contrôlent le lecteur multimédia en cours de lecture, ou le dernier utilisé. Le lecteur doit prendre en charge les commandes multimédias de votre bureau.
+- **Mises à jour :** Sous Linux, BlueCaster ne recherche pas les mises à jour. Pour le mettre à jour, compilez la nouvelle version, puis [installez ses paquets](setup#linux-package).
+- **Dossier des paramètres :** BlueCaster conserve ses paramètres dans `~/.config/bluecaster`.
+- **Pilotes :** Linux n'a besoin d'aucun pilote. BlueCaster n'affiche donc pas les boutons de pilote et ne peut pas importer les associations de Windows.
+- **Pas encore disponible :** Les raccourcis clavier, ainsi que l'utilisation du micro du casque depuis la fenêtre. Pour utiliser le micro, lancez BlueCaster en [ligne de commande](setup#linux-microphone).
+
 ## macOS (expérimental) {#macos}
 
 BlueCaster pour macOS n'a pas encore été testé avec de vrais adaptateurs Bluetooth ni de vrais casques. Pour commencer, consultez [Installation](setup#macos).
 
-Le reste de cette page décrit BlueCaster sous Windows. Sur un Mac, voici ce qui change :
+Sur un Mac, voici ce qui change par rapport à Windows :
 
-- **Barre des menus :** BlueCaster a une icône dans la barre des menus au lieu de l'icône de zone de notification et du volet. Le menu affiche l'état de la connexion, **Ouvrir BlueCaster** et **Quitter BlueCaster**.
+- **Barre des menus :** BlueCaster a une icône dans la barre des menus au lieu de l'icône de zone de notification et du volet. Le menu affiche l'état de la connexion et le niveau de batterie. Il permet aussi de connecter ou déconnecter un appareil, de couper le micro, de réinitialiser le retard audio, de changer de mode de contrôle du bruit, d'ouvrir BlueCaster et de le quitter.
 - **Fermeture de la fenêtre :** Le son continue et BlueCaster reste dans le Dock. Cliquez sur l'icône du Dock pour rouvrir la fenêtre. Pour arrêter BlueCaster, choisissez **Quitter BlueCaster** ou appuyez sur Cmd+Q.
+- **Démarrage automatique :** Activez **Paramètres > Général > Lancer à l'ouverture de session**. La fenêtre de BlueCaster s'ouvre à chaque ouverture de session sur votre Mac.
 - **Réglages :** Vous pouvez aussi choisir **BlueCaster > Réglages…** dans la barre des menus ou appuyer sur Cmd+, (virgule).
+- **Raccourcis clavier :** Utilisez Contrôle, Option et Commande au lieu de Ctrl, Alt et Win.
+- **Notifications :** macOS vous demande l'autorisation lorsque BlueCaster doit afficher sa première notification. Si vous refusez les notifications, les options correspondantes n'apparaissent pas dans les **Paramètres**. Vous pouvez modifier votre choix dans **Réglages Système > Notifications**.
 - **Source de sortie :** Choisissez **Sortie par défaut du système**, une sortie audio ou un périphérique virtuel. BlueCaster ne peut pas envoyer le son d'une seule application, ni celui d'un périphérique de sortie qui possède aussi un micro, comme un micro-casque USB.
 - **Volume :** **Synchro du volume Windows** s'appelle **Synchro du volume système**.
-- **Micro du casque :** **Auto** n'active pas encore le micro des casques Bluetooth classiques.
-- **Canaux Wi-Fi :** **Auto** ne peut pas encore détecter le canal Wi-Fi de votre Mac. Pour éviter un canal, choisissez **Manuel** et saisissez le canal.
-- **Mises à jour :** BlueCaster ne peut pas se mettre à jour lui-même sous macOS. Remplacez l'application par la nouvelle version.
+- **Mises à jour :** Sous macOS, BlueCaster ne recherche pas les mises à jour. Pour le mettre à jour, remplacez l'application par la nouvelle version.
 - **Dossier des paramètres :** BlueCaster conserve ses paramètres dans `~/Library/Application Support/BlueCaster`.
 - **Pilotes :** macOS n'a besoin d'aucun pilote. BlueCaster n'affiche donc pas les boutons de pilote et ne peut pas importer les associations de Windows.
-- **Pas encore disponible :** Le démarrage automatique à l'ouverture de session, les raccourcis clavier, les notifications, les boutons lecture/pause et de changement de piste du casque, la sauvegarde et la restauration des paramètres, ainsi que l'importation et l'exportation de fichiers d'égaliseur.
+- **Pas encore disponible :** L'envoi du son d'une seule application, ainsi que les boutons lecture/pause et de changement de piste du casque.
 
 ## Dossier des paramètres {#settings-folder}
 
@@ -415,7 +445,7 @@ N'exécutez pas BlueCaster dans deux installations avec le même dossier en mêm
 
 **Paramètres > Avancé > Sauvegarde** enregistre vos paramètres, profils, appareils enregistrés et fichiers de firmware dans un seul fichier .zip.
 
-- **Sauvegarder** : activez **Inclure les associations** pour conserver aussi les associations de votre casque. Les clés d'association restent chiffrées : seul le même compte Windows peut les restaurer.
+- **Sauvegarder** : activez **Inclure les associations** pour conserver aussi les associations de votre casque. Les clés d'association restent chiffrées : seul le même compte d'utilisateur peut les restaurer.
 - **Restaurer** remplace vos paramètres et appareils enregistrés actuels, ainsi que les associations si la sauvegarde en contient. Les associations absentes de la sauvegarde sont conservées. Une sauvegarde d'une version plus récente de BlueCaster ne peut pas être restaurée.
 - **Réinitialiser tous les paramètres** supprime vos paramètres, profils, appareils enregistrés et associations. Vous devrez associer de nouveau votre casque. Les fichiers de firmware, les journaux et le pilote de l'adaptateur sont conservés.
 
@@ -663,6 +693,8 @@ Faire apparaître le casque Bluetooth comme périphérique de sortie de Windows 
 | aptX LL | Jeux, vidéo (faible latence) | Qualité audio moindre (16 bits) |
 | AAC | Appareils Apple, bonne efficacité | Qualité moyenne |
 | SSC | Samsung Galaxy Buds | La sélection automatique ne le choisit jamais |
+| LC3 | Casques et écouteurs LE Audio | Nécessite un adaptateur compatible LE Audio |
+| LC3 LL | Jeux avec un casque LE Audio (faible latence) | Coupures plus probables si la connexion est faible |
 | SBC XQ | Bien meilleur que SBC sur tout appareil dont le SBC le permet | Nécessite le double canal et un bitpool ≥ 29 ; ~385-552 kbps |
 | SBC | Compatibilité maximale | Qualité audio la plus faible |
 
@@ -784,6 +816,7 @@ Le Bluetooth évite automatiquement les canaux encombrés (AFH), mais il ne dét
 | Manuel, p. ex. `6,11` | Ces canaux Wi-Fi (1 à 14) |
 
 - Pour les réseaux que le PC ne fait que capter, Auto s'en remet à l'AFH de l'adaptateur. Éviter le canal d'un voisin retire 22 MHz aux sauts de fréquence et peut dégrader la liaison. Pour éviter malgré tout un tel canal, utilisez Manuel.
+- Sous Linux, Auto nécessite NetworkManager, que la plupart des environnements de bureau utilisent.
 - Au moins 20 canaux Bluetooth restent toujours utilisés.
 - L'efficacité dépend de votre environnement. Pour la mesurer, utilisez le [test avec récepteur pair](advanced#receiver).
 
@@ -831,12 +864,12 @@ Le mode développeur permet de changer la durée pendant laquelle un paquet peut
 
 Les clés d'association et les services d'un appareil se trouvent sous son étiquette **Services** (voir [Services et clés d'association](advanced#shared-pairing)).
 
-## LE Audio (expérimental) {#le-audio}
+## LE Audio {#le-audio}
 
 BlueCaster peut aussi diffuser vers des casques et écouteurs LE Audio (LC3), avec le volume du casque, les boutons multimédias, les deux écouteurs d'une paire et un mode faible latence pour les casques gaming.
 
 {: .warning }
-LE Audio est **expérimental**. Il fonctionne avec certains adaptateurs, comme ceux à puce Realtek RTL8761C, Realtek RTL8922A ou MediaTek MT7922, mais n'est pas encore fiable avec le MediaTek MT7925 (voir [Matériel vérifié](hardware#bluetooth-adapters)). Pour l'écoute au quotidien, utilisez l'audio Bluetooth classique.
+LE Audio fonctionne avec certains adaptateurs, comme ceux à puce Realtek RTL8761C, Realtek RTL8922A ou MediaTek MT7922, mais n'est pas encore fiable avec le MediaTek MT7925 (voir [Matériel vérifié](hardware#bluetooth-adapters)). Pour l'écoute au quotidien, utilisez l'audio Bluetooth classique.
 
 Ce qu'il faut :
 
@@ -944,3 +977,4 @@ Dans le journal, `signaling connection failed (0x66)` signifie que le casque a g
 - Pour que BlueCaster connecte le dernier casque utilisé à chaque démarrage, y compris après **Déconnecter** ou **Quitter**, activez **Périphériques audio > Se connecter au dernier appareil utilisé au démarrage**.
 - Un casque enregistré que vous allumez pendant que rien n'est en lecture se connecte automatiquement. Un casque LE Audio se connecte aussi dès qu'il demande à se connecter au PC. Un casque en cours d'utilisation avec un téléphone reste sur le téléphone.
 - Désactivez **Périphériques audio > Reconnecter automatiquement** si vous faites passer le casque du PC à un téléphone en l'éteignant puis en le rallumant. BlueCaster libère alors l'adaptateur après une connexion perdue. Reconnectez le casque avec **Connecter** dans l'Accueil.
+- Pour que BlueCaster ne connecte pas automatiquement un appareil donné, désactivez **Connecter automatiquement** pour cet appareil dans **Périphériques audio**. BlueCaster ne le connecte alors que lorsque vous cliquez sur **Connecter**, et non au démarrage, à la sortie de veille, après une connexion perdue ou quand vous allumez l'appareil. Vos autres appareils se connectent toujours automatiquement.

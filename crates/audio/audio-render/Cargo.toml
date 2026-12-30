@@ -28,5 +28,17 @@ cpal.workspace = true
 # pull.rs: from the stream's rate to the device's
 resample.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Whether a chosen device is there
+audio-devices.workspace = true
+# The feature: how many frames a stream is asked for (PipeWire 0.3.49)
+pipewire = { workspace = true, features = ["v0_3_49"] }
+# pull.rs, which reads the audio in short blocks
+resample.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# tests/pipewire.rs: records what plays
+audio-capture.workspace = true
+
 [lints]
 workspace = true

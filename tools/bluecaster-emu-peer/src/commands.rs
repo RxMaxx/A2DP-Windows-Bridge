@@ -135,6 +135,16 @@ const COMMANDS: &[Command] = &[
         does: "Sends an HCI command as given in hex (opcode first) to the virtual controller" },
     Command { name: "broker", arguments: "since=0, source=null, opcode=null, limit=null, count_only=false", turn: Turn::Now, run: Commands::broker,
         does: "What BlueCaster's broker did with each packet (needs --broker-trace)" },
+    Command { name: "broker_wait", arguments: "to=null, event=null, opcode=null, status=null, count=1, seconds=10", turn: Turn::Now, run: Commands::broker_wait,
+        does: "Waits until that many such packets went from the broker to \"windows\", \"bluecaster\" or the \"controller\"" },
+    Command { name: "voice_take", arguments: "on=true, tone=1000", turn: Turn::Now, run: Commands::voice_take,
+        does: "Takes voice links other devices open, and sends them a tone" },
+    Command { name: "voice_open", arguments: "address=null, tone=1000, connect_timeout=20", turn: Turn::Now, run: Commands::voice_open,
+        does: "Opens a voice link and sends a tone; connects to the classic device and pairs first if needed" },
+    Command { name: "voice_close", arguments: "", turn: Turn::Now, run: Commands::voice_close,
+        does: "Ends the voice link; the classic link stays" },
+    Command { name: "voice_listen", arguments: "tone=1000, seconds=3", turn: Turn::Now, run: Commands::voice_listen,
+        does: "Listens to the voice link that long and tells whether this tone came in" },
 ];
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -212,6 +222,7 @@ impl Commands {
                 "pc_address": self.pc_address,
                 "roles": roles,
                 "links": links,
+                "voice": peer.voice.json(),
                 "serving": peer.serving.as_ref().map(|s| s.json()),
                 "files": peer.inbox.as_ref().map_or(0, |i| i.files.len()),
                 "private_address": peer.le.next_private.to_string(),
@@ -320,10 +331,14 @@ impl Commands {
         if connectable.is_some() != discoverable.is_some() {
             return Err("give both, or none".into());
         }
-        let (connectable, discoverable) = self.runtime.with(|peer, host| {
+        let ((connectable, discoverable), ticket) = self.runtime.with(|peer, host| {
             peer.scans = connectable.zip(discoverable);
-            peer.update_visibility(host)
+            peer.tell_services(host);
+            let (connectable, discoverable) = peer.visibility();
+            ((connectable, discoverable), host.set_scan_and_tell(connectable, discoverable))
         });
+        // Whoever is told next to connect must find it so
+        self.runtime.wait(ticket, Duration::from_secs(5)).map_err(|e| format!("the scans were not set ({e})"))?;
         Ok(json!({"connectable": connectable, "discoverable": discoverable}))
     }
 

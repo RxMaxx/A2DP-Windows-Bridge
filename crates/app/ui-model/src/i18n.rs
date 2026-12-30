@@ -155,7 +155,36 @@ fn lookup<'a>(dict: &'a Dict, key: &str, windows: bool) -> Option<&'a str> {
     if windows { text(key) } else { text(&format!("{key}{SYSTEM_SUFFIX}")).or_else(|| text(key)) }
 }
 
+/// Texts for this thread only, in place of the current language's: tests
+/// that share the process keep theirs
+#[cfg(feature = "test-support")]
+pub mod for_tests {
+    use super::*;
+
+    thread_local! {
+        static TEXTS: std::cell::RefCell<Option<Arc<Dict>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Shows the language `code` on this thread, each text `times` over (a
+    /// language far longer than any there is)
+    pub fn show(code: &str, times: usize) {
+        let dict = parse(code).unwrap_or_else(|| panic!("no language {code}"));
+        // Every key: one the language lacks shows its English text
+        let texts = ENGLISH.keys().filter_map(|key| lookup(&dict, key, true).map(|t| (*key, t)));
+        let texts = texts.map(|(key, t)| (key, Cow::Owned(vec![t; times].join(" ")))).collect();
+        TEXTS.with(|c| *c.borrow_mut() = Some(Arc::new(texts)));
+    }
+
+    pub(super) fn template(key: &str) -> Option<String> {
+        TEXTS.with(|c| c.borrow().as_ref().map(|d| lookup(d, key, cfg!(windows)).unwrap_or(key).to_owned()))
+    }
+}
+
 fn template(key: &str) -> String {
+    #[cfg(feature = "test-support")]
+    if let Some(text) = for_tests::template(key) {
+        return text;
+    }
     let cur = CURRENT.read().unwrap_or_else(|e| e.into_inner());
     lookup(&cur.dict, key, cfg!(windows)).unwrap_or(key).to_owned()
 }

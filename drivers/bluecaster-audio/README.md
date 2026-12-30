@@ -15,7 +15,7 @@ record from the microphone.
 
 > **Status for developers:** the cable works in a test VM on Windows 11, also
 > with 64 cables. See [Test results](#test-results). Windows 10, ARM64 and a
-> real PC are untested. BlueCaster does not use the driver yet.
+> real PC are untested. BlueCaster has not been tested with the driver yet.
 
 It is a Windows kernel-mode driver written in Rust with Microsoft's
 [windows-drivers-rs](https://github.com/microsoft/windows-drivers-rs), and
@@ -29,13 +29,18 @@ What the driver has today:
 - any number of cables, each with a stereo speaker and a stereo microphone
 - 44.1, 48, 88.2 and 96 kHz at both ends, each with 16-bit, 24-bit in 32-bit
   and 32-bit samples
-- streams that run on the PC's clock. If a program is late, the cable waits
-  for it. The microphone delivers silence while nothing plays
+- streams that run on the PC's clock. To match the headphones' clock, the program that
+  reads the private device can make the streams up to 0.1 % faster or slower. If a
+  program is late, the cable waits for it. The microphone delivers silence while nothing plays
 - a private device per cable that hands the audio to one program directly. The
   contract is in the crate
   [`audio-driver-proto`](../../crates/audio/audio-driver-proto).
 
 Only SYSTEM and Administrators can open the private device.
+
+**Every signed-in user can see what a cable does.** A second private device per cable
+reports only the status, such as formats, volume and counters. This part has been
+built but never loaded.
 
 **Both ends need the same sample rate.** The driver does not convert it. If the
 rates differ, the recording is silent or does not start. You can limit a cable
@@ -44,12 +49,16 @@ to one rate, as described below.
 **Copy-protected audio is silent** at both ends, as Microsoft's rules require. No
 setting changes this.
 
-The driver has no volume control, and no installer contains it.
+**The speaker has its own volume and mute.** Recordings from the microphone have
+that volume. The private device gets the unchanged samples and the volume as a
+number. This part has only been built, never loaded.
+
+No installer contains the driver.
 
 ## Managing cables
 
 `audio-cable.exe` adds and removes cables. The driver package has to be in
-Windows' driver store. Commands that change a cable need an elevated prompt.
+Windows' driver store. Commands that change a cable need an elevated prompt. `list` and `status` do not.
 
 | Command | What it does |
 |---|---|
@@ -58,7 +67,7 @@ Windows' driver store. Commands that change a cable need an elevated prompt.
 | `remove <number>` | Removes a cable |
 | `rename <number> <name>` | Renames a cable and restarts it |
 | `rate <number> <Hz>\|all` | Limits both ends to one sample rate, or offers all of them again. Restarts the cable and gives it new endpoints |
-| `status <number>` | Shows what plays and records, whether the audio is copy-protected, whether any was lost, and how long the cable waited for late programs |
+| `status <number>` | Shows what plays and records, whether the audio is copy-protected, whether any was lost or not read in time, how loud the speaker is, how fast the cable runs, and how long the cable waited for late programs |
 | `remove-all` | Removes all cables and what Windows recorded about them |
 
 A change to one cable does not interrupt the others. If a program is using the
@@ -70,7 +79,8 @@ Apps that remember the old IDs no longer find the devices. Windows 11 24H2 and n
 also have a stable ID, which does not change.
 
 Other programs can use the same functions through the library `audio-cables`,
-in `cables/`.
+in `cables/`. BlueCaster's helper `bluecaster-driver.exe` does so for its
+[`audio-cable` commands](../../docs/virtual-audio-driver-dev.md#commands-of-bluecasters-helper).
 
 ## Before you load it: read this
 
@@ -98,7 +108,9 @@ cargo wdk build --profile release --sign-mode off
 
 The package lands in `target\release\bluecasteraudio_package\`:
 `bluecasteraudio.sys`, `bluecasteraudio.inf`, `bluecasteraudio.cat` and the
-PDB. The files are unsigned. Add `--target-arch arm64` for ARM64.
+PDB. The files are unsigned. Add `--target-arch arm64` for ARM64. For a package
+that ships, set `STAMPINF_VERSION` first, as for the
+[USB driver](../bluecaster-usb/README.md#building).
 
 Do not set `CARGO_TARGET_DIR`: wdk-build looks for `Cargo.lock` above the
 target folder and stops when the folder is somewhere else.
@@ -134,6 +146,10 @@ this driver too. Build the package, then the tools with
 `vm.ps1` needs both tools in the guest: list `audio-check.exe` and
 `audio-cable.exe` under `AudioAppFiles` in `vm.config.psd1`.
 
+To copy the files to a test machine yourself, run
+`..\package-dev.ps1 -Driver audio` in the same folder. The script puts a
+test-signed package into a `driver` folder beside the tools.
+
 The [VM checklist](../../docs/virtual-audio-driver-dev.md#vm-checklist) lists what
 is still open.
 
@@ -151,8 +167,11 @@ need someone signed in to the guest, because Windows plays silence until then.
 | `both` with the options of `play` | `compare` and `loop` at the same time |
 | `record` with the options of `play` | Records without playing, and compares the length with the PC's clock |
 | `restarts exclusive event\|timer <times> [<format> [<period in us>]]` | Starts and stops playing many times during one recording, and compares every frame |
+| `volume exclusive event\|timer <seconds> [<format> [<period in us>]]` | Sets several volumes and the mute, and checks that both ways out follow them. Restores the volume afterwards |
 | `protected copy\|digital\|both` with the options of `play` | Plays a known pattern that is copy-protected in the middle, and checks that this part is silent at both ends. Up to half a second more may be silent. In shared mode, checks several players instead |
-| `misuse` | Sends requests the driver must refuse, tries a second reader, and cancels pending reads 200 times |
+| `rate exclusive\|shared event\|timer <seconds> <ppm>` | As `play`, while a reader makes the cable faster by this many ppm (at most 1000, slower if negative) |
+| `status <seconds>` | Shows what every cable does, once a second. Checks that the status device refuses everything else. Needs no administrator rights |
+| `misuse` | Sends requests the driver must refuse, tries a second reader and a rate from another program, and cancels pending reads 200 times |
 | `abandon` | Exits with reads pending |
 | `meter <seconds>` | Shows the loudest sample any program plays |
 | `cycle <times>` | Opens, starts, stops, resets and closes streams of every kind |
@@ -174,7 +193,7 @@ and I/O verification of Driver Verifier on. Windows used 4 virtual processors. T
 driver caused no blue screen. The guest froze several times, even without the
 driver. See [Freezes of the guest](#freezes-of-the-guest).
 
-The results are from the newest driver version, commit `5c0b35143`, tested on
+The results are from the newest version we have tested, commit `5c0b35143`, on
 2026-12-25. Results marked with ‡ are from the version just before it. Results marked
 with † are even older, from before the cable waited for late programs.
 
@@ -342,6 +361,8 @@ waiting works, and what waiting cannot fix.
 - **Sleep and wake-up on a real PC.** One attempt in the VM showed no crash, but the
   test programs gave up. The [checklist](../../docs/virtual-audio-driver-dev.md#vm-checklist)
   says why the VM is not suitable.
+- **The speaker's volume and mute, the rate correction, and the status without
+  administrator rights.** All three are newer than the results above.
 - **Windows 10, ARM64 and a real PC.**
 
 ### Freezes of the guest
@@ -388,16 +409,17 @@ The driver's own memory (pool tag `BCau`) stayed at 8 blocks and 524,288 bytes w
 | `src/lib.rs` | `DriverEntry`: registers the driver with WDF and ACX |
 | `src/device.rs` | Device add, hardware prepare and release |
 | `src/endpoint.rs` | The speaker and the microphone: their ACX circuits, pins and formats |
+| `src/volume.rs` | The speaker's volume and mute |
 | `src/interface.rs` | The names under which Windows finds the speaker and the microphone, one pair per cable |
 | `src/stream.rs` | A playing stream: states, position and packet timer |
 | `src/capture.rs` | A recording stream |
 | `src/packets.rs` | The buffers Windows shares with both kinds of stream |
 | `src/cable.rs` | The way from the speaker to the microphone, with its lock and memory |
-| `src/reader.rs` | The private device and its pending reads |
+| `src/reader.rs` | The private device with its pending reads, and the device that reports the status |
 | `src/format.rs` | The audio formats and the kernel streaming GUIDs |
 | `src/acx.rs`, `src/wdf.rs` | ACX and WDF helpers for Rust |
-| `packet-clock/` | Clock and packet arithmetic, a cable's internals, cable time (`hold.rs`) and protected audio (`rights.rs`); needs no WDK |
-| `cables/` | The library `audio-cables` and the tool `audio-cable` |
+| `packet-clock/` | Clock and packet arithmetic, a cable's internals, cable time (`hold.rs`), the rate correction (`pace.rs`) and protected audio (`rights.rs`); needs no WDK |
+| `cables/` | The library `audio-cables` and the tool `audio-cable`. The module `package` has the rules for installers |
 | `audio-check/` | The test tool for the VM; an ordinary Windows program |
 | `build.rs`, `acx-bindings.h` | The bindings described below |
 | `bluecasteraudio.inx` | The INF template |

@@ -40,6 +40,9 @@ pub const CCC_INDICATE: u16 = 2;
 
 pub const ATT_DEFAULT_MTU: u16 = 23;
 
+/// GAP Appearance: Generic Computer
+pub const APPEARANCE_COMPUTER: u16 = 0x0080;
+
 /// ATT error codes
 pub mod error {
     pub const INVALID_HANDLE: u8 = 0x01;
@@ -90,7 +93,7 @@ pub struct AttWrite<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     Fixed(Vec<u8>),
-    /// A characteristic's value; of no module: Service Changed
+    /// A characteristic's value; of no module: Service Changed, Appearance
     Value {
         owner: Option<usize>,
     },
@@ -214,6 +217,8 @@ pub struct GattServer {
     indicating: HashMap<u16, u32>,
     started: bool,
     service_changed: u16,
+    appearance: u16,
+    appearance_value: u16,
 }
 
 impl GattServer {
@@ -254,8 +259,9 @@ impl GattServer {
         self.add_service(AttUuid::Uuid16(UUID_SERVICE_GAP), true);
         let name = fixed(device_name.as_bytes());
         self.add_char(AttUuid::Uuid16(UUID_CHR_DEVICE_NAME), ATT_PROPERTY_READ, 0, 0, name);
-        // Generic Computer
-        self.add_char(AttUuid::Uuid16(UUID_CHR_APPEARANCE), ATT_PROPERTY_READ, 0, 0, fixed(&[0x80, 0]));
+        self.set_appearance(APPEARANCE_COMPUTER);
+        let owned = Kind::Value { owner: None };
+        self.appearance = self.add_char(AttUuid::Uuid16(UUID_CHR_APPEARANCE), ATT_PROPERTY_READ, 0, 0, owned);
         self.add_service(AttUuid::Uuid16(UUID_SERVICE_GATT), true);
         let of_ours = Kind::Value { owner: None };
         self.service_changed =
@@ -308,6 +314,11 @@ impl GattServer {
 
     pub fn database(&self) -> Arc<Database> {
         self.db.clone()
+    }
+
+    /// GAP's Appearance: what kind of device this side is
+    pub fn set_appearance(&mut self, value: u16) {
+        self.appearance_value = value;
     }
 
     // ---- links ----
@@ -387,12 +398,13 @@ impl GattServer {
 
     // ---- for an [`Access`] ----
 
-    /// The value of a CCC, or of Service Changed (nothing). None: a
-    /// module's.
+    /// The value of a CCC, of the Appearance, or of Service Changed
+    /// (nothing). None: a module's.
     pub fn read_own(&self, con: u16, handle: u16) -> Option<Vec<u8>> {
         match self.db.at(handle)?.kind {
             Kind::Ccc(value) => Some(self.client_config(con, value).to_le_bytes().to_vec()),
             Kind::Value { owner: Some(_) } => None,
+            _ if handle == self.appearance => Some(self.appearance_value.to_le_bytes().to_vec()),
             _ => Some(Vec::new()),
         }
     }
@@ -755,6 +767,8 @@ mod tests {
         assert_eq!(ask(v, &[0x20, 16, 0, 5, 0]), Some(vec![0x21, 1, 0, 9, 2, 0, 0x80, 0]));
         assert_eq!(ask(v, &[0x12, 16, 0, 1, 2]), Some(vec![0x13]));
         assert_eq!(ask(v, &[0x0A, 16, 0]), Some(vec![0x0B, 1, 2]));
+        v.0.set_appearance(0x0940);
+        assert_eq!(ask(v, &[0x0A, 5, 0]), Some(vec![0x0B, 0x40, 0x09]));
         // Read only, not there, no property for a command
         assert_eq!(ask(v, &[0x12, 3, 0, 1]), Some(vec![1, 0x12, 3, 0, 3]));
         assert_eq!(ask(v, &[0x12, 99, 0, 1]), Some(vec![1, 0x12, 99, 0, 1]));

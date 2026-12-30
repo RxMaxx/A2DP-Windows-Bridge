@@ -1,6 +1,6 @@
 //! [`ioctl::GET_STATUS`](crate::ioctl::GET_STATUS): what a cable is doing.
 
-use crate::{Format, put, u16_at, u32_at, u64_at};
+use crate::{Format, i32_at, put, u16_at, u32_at, u64_at, volume};
 
 const SPEAKER_RUNS: u32 = 1 << 0;
 const MICROPHONE_RUNS: u32 = 1 << 1;
@@ -13,7 +13,6 @@ pub struct Status {
     /// The format of what is played to the cable now; None while nothing is
     pub speaker: Option<Format>,
     /// What plays is copy-protected: recordings and the reader get silence.
-    /// Always false from a driver before protocol 1.3.
     pub protected: bool,
     /// The format of the recording that started last; None while there is none
     pub microphone: Option<Format>,
@@ -25,13 +24,22 @@ pub struct Status {
     /// Frames that were gone before a recording got them
     pub lost: u64,
     /// How long the cable stood still, in ms, to wait for a program that came
-    /// too late. No audio got lost in this time. 0 from a driver before
-    /// protocol 1.2.
+    /// too late. No audio got lost in this time.
     pub held_ms: u32,
+    /// The speaker's volume, as in
+    /// [`PacketHeader::levels`](crate::PacketHeader::levels)
+    pub levels: [i32; volume::CHANNELS],
+    /// How much faster than the PC's clock the cable runs, in parts per
+    /// billion ([`ioctl::SET_RATE`](crate::ioctl::SET_RATE))
+    pub rate_ppb: i32,
+    /// Frames that never reached the reading program, because it had no read
+    /// pending
+    pub dropped: u64,
 }
 
 impl Status {
-    pub const SIZE: usize = 48;
+    /// The end is reserved for later minor versions; it is 0.
+    pub const SIZE: usize = 96;
 
     /// Something plays and something records, but at different rates: the
     /// recording gets silence.
@@ -61,6 +69,10 @@ impl Status {
         }
         put(&mut b, 32, &self.missed.to_le_bytes());
         put(&mut b, 40, &self.lost.to_le_bytes());
+        put(&mut b, 48, &self.levels[0].to_le_bytes());
+        put(&mut b, 52, &self.levels[1].to_le_bytes());
+        put(&mut b, 56, &self.rate_ppb.to_le_bytes());
+        put(&mut b, 64, &self.dropped.to_le_bytes());
         b
     }
 
@@ -86,6 +98,9 @@ impl Status {
             missed: u64_at(b, 32),
             lost: u64_at(b, 40),
             held_ms: u32_at(b, 4),
+            levels: [i32_at(b, 48), i32_at(b, 52)],
+            rate_ppb: i32_at(b, 56),
+            dropped: u64_at(b, 64),
         })
     }
 }
@@ -106,6 +121,9 @@ mod tests {
             missed: 0x0102_0304_0506_0708,
             lost: 9,
             held_ms: 0x0A0B_0C0D,
+            levels: [-3, volume::SILENT],
+            rate_ppb: -70_000,
+            dropped: 1 << 40,
         };
         for s in [Status::default(), all, Status { speaker: None, ..all }, Status { microphone: None, ..all }] {
             assert_eq!(Status::decode(&s.to_bytes()), Some(s));
@@ -120,6 +138,10 @@ mod tests {
             Status { speaker: Some(F), reader: true, missed: 1, lost: 2, held_ms: 3, ..Status::default() }.to_bytes();
         assert_eq!(b[..20], [5, 0, 0, 0, 3, 0, 0, 0, 0x80, 0xBB, 0, 0, 2, 0, 32, 0, 24, 0, 0, 0]);
         assert_eq!((b[32], b[40]), (1, 2));
+        assert!(b[48..].iter().all(|&b| b == 0));
+        let b = Status { levels: [-1, volume::SILENT], rate_ppb: 1, dropped: 7, ..Status::default() }.to_bytes();
+        assert_eq!(b[48..60], [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0x80, 1, 0, 0, 0]);
+        assert_eq!(b[60..68], [0, 0, 0, 0, 7, 0, 0, 0]);
         assert_eq!(Status { protected: true, ..Status::default() }.to_bytes()[..4], [8, 0, 0, 0]);
     }
 

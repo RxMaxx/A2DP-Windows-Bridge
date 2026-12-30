@@ -3,6 +3,7 @@
 //! devices; the issue numbers say which.
 
 use bt_api::asha::UUID_SERVICE_ASHA;
+use bt_api::tuning::le_side_names;
 use bt_api::{HearingAidAdvert, LeAddr, LeAdvertType, LeScanResult, NearbyLe};
 use bt_stack::AdvReport;
 use le_audio::defs::{UUID_SERVICE_ASCS, UUID_SERVICE_CAS, UUID_SERVICE_GMAS, UUID_SERVICE_PACS, UUID_SERVICE_TMAS};
@@ -182,6 +183,21 @@ fn parse(e: &mut LeScanResult, data: &[u8]) {
             e.note = "audio appearance, LE Audio not advertised".into();
         }
     }
+    // Developer mode: a name that tells the LE side of a dual-mode device,
+    // which may advertise nothing else. No proof, so not for everyone.
+    if !e.le_audio && e.connectable && le_side_names() && le_side_name(&e.name) {
+        e.le_audio = true;
+        e.appearance_only = e.rsi.is_none();
+        if e.note.is_empty() {
+            e.note = "LE side by its name, LE Audio not advertised".into();
+        }
+    }
+}
+
+/// A name that ends in "-LE", " LE", "_LE" or "-LEA" (any case)
+fn le_side_name(name: &str) -> bool {
+    let n = name.trim().to_ascii_uppercase();
+    ["-LE", " LE", "_LE", "-LEA", " LEA", "_LEA"].iter().any(|s| n.len() > s.len() && n.ends_with(s))
 }
 
 /// Of several advertisers of one device: its LE Audio services advertised,
@@ -259,6 +275,21 @@ mod tests {
         assert!(!listed(&[report(1, &cas)])[0].le_audio);
         let named = AdvReport { scan_response: true, ..report(1, &[2, 9, b'X']) };
         assert!(listed(&[report(1, &cas), named])[0].le_audio);
+    }
+
+    #[test]
+    fn a_name_can_tell_the_le_side_in_developer_mode() {
+        let ad = |name: &[u8]| [&[name.len() as u8 + 1, 9][..], name].concat();
+        let buds = ad(b"Buds-LE");
+        assert!(!listed(&[report(1, &buds)])[0].le_audio);
+        bt_api::tuning::set_le_side_names(true);
+        let e = &listed(&[report(1, &buds)])[0];
+        assert!(e.le_audio && e.appearance_only);
+        assert_eq!(e.note, "LE side by its name, LE Audio not advertised");
+        assert!(!listed(&[AdvReport { connectable: false, ..report(1, &buds) }])[0].le_audio);
+        assert!(!listed(&[report(1, &ad(b"TABLE"))])[0].le_audio);
+        bt_api::tuning::set_le_side_names(false);
+        assert!(le_side_name("Buds LEA") && le_side_name("x_le ") && !le_side_name("LE") && !le_side_name("APPLE"));
     }
 
     #[test]

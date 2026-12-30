@@ -21,14 +21,16 @@ use crate::channels::{self, AppEvent, Target};
 use crate::details::{self, Detail, Details};
 use crate::hci::{self, ControllerInfo, Fault, Hci, Setup};
 use crate::hfp::{self, Hfp, HfpEvent, Refusal, ScoPath};
+use crate::hid::{self, Hid, HidEvent};
 use crate::inquiry::{Inquiry, InquiryEvent, PagingHint};
-use crate::iso::{self, Iso};
+use crate::iso::{self, Connectable, Iso};
 use crate::l2cap::{self, ChannelEvent, Client, L2cap};
 use crate::le::att::Operation;
 use crate::le::{self, ConnectionParams, CrossFailure, Le, LeAddr, ScanTiming};
 use crate::link::{self, Links};
 use crate::sdp::{self, QueryError, SdpClient, SdpServer};
 use crate::sink::{self, Sink, SinkEvent};
+use crate::smp::Passkey;
 use crate::{Note, Time, smp};
 
 /// Over USB, events and data take different pipes, so data of a link can
@@ -40,6 +42,10 @@ const EARLY_TIMEOUT: Duration = Duration::from_millis(200);
 /// and must not be taken for that of the next link with the same handle.
 /// Less than a new link takes to come up.
 const STALE_TIME: Duration = Duration::from_millis(50);
+/// Write Scan Enable: devices find this PC, and can connect to it (as after
+/// bring-up)
+const INQUIRY_SCAN: u8 = 0x01;
+const PAGE_SCAN: u8 = 0x02;
 
 /// Service record handles
 const AVRCP_RECORDS: u32 = 0x0001_0001;
@@ -63,6 +69,8 @@ pub struct Config {
     /// battery level, and with `voice` the voice link
     pub battery: bool,
     pub voice: bool,
+    /// Keyboards and mice over BR/EDR, those of [`Engine::hid_set_devices`]
+    pub hid: bool,
     /// For keys: random bytes nobody can guess
     pub random: smp::Random,
 }
@@ -160,6 +168,11 @@ pub enum Event {
         addr: BdAddr,
         note: Note,
     },
+    /// Devices can connect to this PC again, or not for now
+    /// ([`Engine::set_quiet_scan`])
+    PageScan {
+        on: bool,
+    },
     Inquiry(InquiryEvent),
     /// Something the controllers tell of a link
     Detail {
@@ -195,6 +208,21 @@ pub enum Event {
     },
     /// This PC as a speaker
     Sink(SinkEvent),
+    /// A keyboard or mouse
+    Hid {
+        addr: BdAddr,
+        event: HidEvent,
+    },
+    /// The user is to type this number on the device, `legacy`: as its PIN
+    Passkey {
+        addr: BdAddr,
+        passkey: Passkey,
+        legacy: bool,
+    },
+    /// The pairing [`Engine::set_display`] was for has ended, well or not
+    DisplayEnded {
+        addr: BdAddr,
+    },
 }
 
 /// The host stack. After each call: send what [`Engine::next_command`] and
@@ -222,6 +250,17 @@ pub struct Engine {
     iso: Iso,
     hfp: Hfp,
     sink: Sink,
+    hid: Hid,
+    /// The device the stream plays to
+    playing: Option<BdAddr>,
+    short_poll: bool,
+    quiet_scan: bool,
+    /// See [`Engine::set_le_only`]
+    le_only: bool,
+    /// Devices find this PC
+    discoverable: bool,
+    /// What the controller was last told to listen for
+    scans: u8,
     /// Opcodes of [`Engine::send_command`] not answered yet
     asked: Vec<u16>,
     flushed: u64,
@@ -236,6 +275,7 @@ impl Engine {
         l2cap.serve(psm::AVDTP, Client::A2dp, crate::a2dp::CHANNEL);
         l2cap.serve(psm::AVCTP, Client::Avrcp, avrcp::CHANNEL);
         l2cap.serve(psm::RFCOMM, Client::Rfcomm, channels::CHANNEL);
+        let hid = Hid::new(config.hid, &mut l2cap);
         let mut sdp_server = SdpServer::default();
         sdp_server.records.push(sdp::a2dp_source_record(0x0001_0000));
         sdp_server.records.extend(avrcp::records(AVRCP_RECORDS, false));
@@ -251,6 +291,7 @@ impl Engine {
                 page_timeout: config.page_timeout,
                 le: config.le,
                 secure_connections: config.le,
+                passkeys: config.hid,
             }),
             max_acl_payload: None,
             core: Core {
@@ -273,6 +314,13 @@ impl Engine {
             iso: Iso::default(),
             hfp: Hfp::new(config.battery, config.voice),
             sink: Sink::default(),
+            hid,
+            playing: None,
+            short_poll: false,
+            quiet_scan: false,
+            le_only: false,
+            discoverable: false,
+            scans: PAGE_SCAN,
             asked: Vec::new(),
             flushed: 0,
             malformed: 0,
@@ -298,6 +346,7 @@ impl Engine {
 
     /// Sets the controller up; [`Event::Ready`] or [`Event::Failed`] follows
     pub fn start(&mut self) {
+        self.scans = PAGE_SCAN;
         self.hci.start();
     }
 
@@ -360,6 +409,7 @@ impl Engine {
     /// See [`Avrcp::set_beside`]; before the connection
     pub fn set_beside(&mut self, addr: BdAddr, control: Option<bool>) {
         self.avrcp.set_beside(addr, control);
+        self.update_scans();
     }
 
     /// What the player does, for the headphones' buttons
@@ -395,9 +445,58 @@ impl Engine {
         self.hci.send(Command::SetAfhHostChannelClassification { map });
     }
 
+    /// Reads the channels the link to a device hops over now, not only every
+    /// few seconds: [`Detail::Channels`] follows
+    pub fn read_channels(&mut self, now: Time, addr: BdAddr) {
+        if let Some(handle) = self.core.links.handle(addr) {
+            self.details.read_channels(handle);
+            self.settle(now);
+        }
+    }
+
     /// [`Config::media_flush`] of the links that come up from now on
     pub fn set_media_flush(&mut self, flush: Option<Duration>) {
         self.config.media_flush = flush;
+    }
+
+    /// Whether each start of the stream asks for a short poll interval
+    /// ([`Details::short_poll`]); not for headphones beside it
+    pub fn set_short_poll(&mut self, on: bool) {
+        self.short_poll = on;
+    }
+
+    /// Whether the stream needs the radio time page scan takes: 11.25 ms of
+    /// every 1.28 s, about 0.9 %. No device can connect while it plays then.
+    /// The scan stays on for what needs it: keyboards and mice, headphones
+    /// beside the stream's, and this PC as a speaker.
+    pub fn set_quiet_scan(&mut self, on: bool) {
+        self.quiet_scan = on;
+        self.update_scans();
+    }
+
+    /// While this side is an LE device to others: page scan is off, whatever
+    /// needs it, so that they do not take the classic path instead
+    pub fn set_le_only(&mut self, on: bool) {
+        self.le_only = on;
+        self.update_scans();
+    }
+
+    fn update_scans(&mut self) {
+        let quiet = self.quiet_scan
+            && self.playing.is_some()
+            && !self.config.hid
+            && !self.avrcp.has_beside()
+            && !self.sink.is_on()
+            || self.le_only;
+        let scans = if quiet { 0 } else { PAGE_SCAN } | if self.discoverable { INQUIRY_SCAN } else { 0 };
+        let before = std::mem::replace(&mut self.scans, scans);
+        if before == scans {
+            return;
+        }
+        self.hci.send(Command::WriteScanEnable { scans });
+        if (before ^ scans) & PAGE_SCAN != 0 {
+            self.events.push_back(Event::PageScan { on: !quiet });
+        }
     }
 
     /// Packets of the link to a device the controller holds, and those it
@@ -531,7 +630,7 @@ impl Engine {
     }
 
     fn sink_visible(&mut self, on: bool) {
-        self.hci.set_discoverable(on);
+        self.discoverable = on;
         self.core.links.set_pair_incoming(on || self.config.pair_incoming);
     }
 
@@ -566,6 +665,42 @@ impl Engine {
             }
         }
         self.events.push_back(Event::Sink(event));
+    }
+
+    // ---- keyboards and mice ----
+
+    /// The devices that may connect as a keyboard or mouse from now on; the
+    /// channels of the others are closed
+    pub fn hid_set_devices(&mut self, now: Time, devices: Vec<BdAddr>) {
+        self.hid.set_devices(now, &mut self.core, devices);
+        self.settle(now);
+    }
+
+    /// See [`Hid::connect`]; [`Event::Hid`] follows
+    pub fn hid_connect(&mut self, now: Time, addr: BdAddr) {
+        self.hid.connect(now, &mut self.core, addr);
+        self.settle(now);
+    }
+
+    /// See [`Hid::send_output`]
+    pub fn hid_send_output(&mut self, now: Time, addr: BdAddr, report: &[u8]) -> bool {
+        let sent = self.hid.send_output(&mut self.core, addr, report);
+        self.settle(now);
+        sent
+    }
+
+    /// The one device that may pair over BR/EDR with a number shown to the
+    /// user ([`Event::Passkey`]), until that pairing ends
+    pub fn set_display(&mut self, addr: Option<BdAddr>) {
+        self.core.links.set_display(addr.map(|a| (a, self.config.random)));
+    }
+
+    /// The link to a device has done its work here
+    fn hid_idle(&mut self, now: Time, handle: u16) {
+        let Some(addr) = self.core.links.addr(handle) else { return };
+        if !(self.hid.has(addr) || self.a2dp.has(addr) || self.sink.is_source(addr)) {
+            self.core.links.disconnect(now, handle, status::REMOTE_USER_TERMINATED);
+        }
     }
 
     // ---- the voice link ----
@@ -643,6 +778,12 @@ impl Engine {
         self.settle(now);
     }
 
+    /// See [`Le::set_background_scan`]
+    pub fn le_background_scan(&mut self, now: Time, timing: Option<ScanTiming>) {
+        self.le.set_background_scan(timing);
+        self.settle(now);
+    }
+
     /// Connects to an LE device once it is heard:
     /// [`le::Event::Connected`] or [`le::Event::ConnectFailed`] follows
     pub fn le_connect(
@@ -672,15 +813,37 @@ impl Engine {
         self.le.handles()
     }
 
+    /// Advertises, so that one device may connect to this side:
+    /// [`le::Event::Accepted`] follows, or [`iso::Event::AdvertisingFailed`]
+    pub fn le_accept(&mut self, now: Time, a: Connectable) {
+        self.le.accept(Some(LeAddr { random: true, addr: a.addr }));
+        self.iso.advertise_connectable(a);
+        self.settle(now);
+    }
+
+    /// Ends [`Engine::le_accept`]; a link stays
+    pub fn le_stop_accept(&mut self, now: Time, set: u8) {
+        self.le.accept(None);
+        self.iso.stop_connectable(set);
+        self.settle(now);
+    }
+
+    /// Answers [`le::Event::KeyAsked`], see [`Le::reply_key`]
+    pub fn le_key_reply(&mut self, now: Time, handle: u16, key: Option<[u8; 16]>) {
+        self.le.reply_key(handle, key);
+        self.settle(now);
+    }
+
     /// Encrypts a link with a stored key: [`le::Event::Encrypted`] follows
     pub fn le_encrypt(&mut self, now: Time, handle: u16, key: [u8; 16], ediv: u16, rand: [u8; 8]) {
         self.le.encrypt(now, handle, key, ediv, rand);
         self.settle(now);
     }
 
-    /// Pairs: [`le::Event::Paired`] follows
-    pub fn le_pair(&mut self, now: Time, handle: u16) {
-        self.le.pair(now, handle);
+    /// Pairs: [`le::Event::Paired`] follows. With `display` the device may
+    /// ask for a number, see [`le::Event::Passkey`].
+    pub fn le_pair(&mut self, now: Time, handle: u16, display: bool) {
+        self.le.pair(now, handle, display);
         self.settle(now);
     }
 
@@ -811,7 +974,10 @@ impl Engine {
             HciEvent::InquiryComplete { .. } | HciEvent::InquiryResult { .. } | HciEvent::RemoteName { .. } => {
                 self.inquiry.on_event(event);
             }
-            HciEvent::RemoteVersion { .. } | HciEvent::RemoteFeatures { .. } | HciEvent::ModeChange { .. } => {
+            HciEvent::RemoteVersion { .. }
+            | HciEvent::RemoteFeatures { .. }
+            | HciEvent::QosSetup { .. }
+            | HciEvent::ModeChange { .. } => {
                 self.details.on_event(&event);
                 self.iso.on_event(now, &event);
             }
@@ -906,6 +1072,7 @@ impl Engine {
             self.app.rfcomm.next_timeout(),
             self.hfp.next_timeout(),
             self.sink.next_timeout(),
+            self.hid.next_timeout(),
             self.le.next_timeout(),
             self.iso.next_timeout(),
             self.early.front().map(|e| e.0 + EARLY_TIMEOUT),
@@ -928,6 +1095,7 @@ impl Engine {
         if self.sink.on_timeout(now, &mut self.core) {
             self.sink_visible(false);
         }
+        self.hid.on_timeout(now, &mut self.core);
         self.le.on_timeout(now);
         self.iso.on_timeout(now);
         self.settle(now);
@@ -962,6 +1130,11 @@ impl Engine {
     // ---- from module to module ----
 
     fn settle(&mut self, now: Time) {
+        self.pass_on(now);
+        self.update_scans();
+    }
+
+    fn pass_on(&mut self, now: Time) {
         loop {
             if let Some(o) = self.hci.next_output() {
                 self.on_hci(now, o);
@@ -982,6 +1155,7 @@ impl Engine {
                 match answer.asker {
                     Client::A2dp => self.a2dp.on_sdp(now, &mut self.core, answer),
                     Client::App => self.app.on_sdp(now, &mut self.core, answer),
+                    Client::Hid => self.hid.on_sdp(now, &mut self.core, answer),
                     Client::SdpClient | Client::SdpServer | Client::Avrcp | Client::Rfcomm => {}
                 }
             } else if let Some(output) = self.app.next_output() {
@@ -1000,6 +1174,11 @@ impl Engine {
                 self.events.push_back(Event::Avrcp { addr, event });
             } else if let Some(event) = self.sink.next_event().or_else(|| self.avrcp.next_source_event()) {
                 self.on_sink(now, event);
+            } else if let Some(output) = self.hid.next_output() {
+                match output {
+                    hid::Output::Event { addr, event } => self.events.push_back(Event::Hid { addr, event }),
+                    hid::Output::Idle { handle } => self.hid_idle(now, handle),
+                }
             } else if let Some(command) = self.inquiry.next_command() {
                 self.hci.send(command);
             } else if let Some(event) = self.inquiry.next_event() {
@@ -1024,7 +1203,7 @@ impl Engine {
                 self.a2dp.check(now, &mut self.core);
                 let below = self.core.l2cap.is_idle() && self.core.links.is_idle();
                 let streams = self.a2dp.is_idle() && self.avrcp.is_idle() && self.sink.is_idle();
-                if below && streams && self.app.is_idle() && self.hfp.is_idle() {
+                if below && streams && self.app.is_idle() && self.hfp.is_idle() && self.hid.is_idle() {
                     return;
                 }
             }
@@ -1112,15 +1291,27 @@ impl Engine {
                     self.hfp.connect(now, &mut self.core, &mut self.app, *addr);
                 }
             }
-            A2dpEvent::Disconnected { addr, .. } => self.hfp.close(now, &mut self.core, &mut self.app, *addr),
+            A2dpEvent::Disconnected { addr, .. } => {
+                self.playing.take_if(|p| p == addr);
+                self.hfp.close(now, &mut self.core, &mut self.app, *addr);
+            }
             A2dpEvent::Stream { addr, event } => {
                 let plays = match event {
                     SessionEvent::Started { .. } => true,
                     SessionEvent::Suspended { .. } | SessionEvent::Closed { .. } => false,
                     _ => return,
                 };
+                let main = !self.avrcp.is_beside(*addr);
+                if !plays {
+                    self.playing.take_if(|p| p == addr);
+                } else if main {
+                    self.playing = Some(*addr);
+                }
                 if let Some(handle) = self.core.links.handle(*addr) {
                     self.details.on_stream(handle, plays);
+                    if plays && main && self.short_poll && self.core.links.role(handle) != Some(Role::Peripheral) {
+                        self.details.short_poll(handle);
+                    }
                 }
             }
             _ => {}
@@ -1212,6 +1403,7 @@ impl Engine {
                     }
                 }
                 self.a2dp.on_link_up(now, &mut self.core, handle, addr);
+                self.hid.on_link_up(now, &mut self.core, handle, addr);
                 if !reused {
                     self.replay_early(now, handle);
                 }
@@ -1219,6 +1411,7 @@ impl Engine {
             link::Output::PageFailed { addr, status } => {
                 self.events.push_back(Event::PageFailed { addr, status });
                 self.a2dp.on_page_failed(now, &mut self.core, addr, status);
+                self.hid.on_page_failed(now, &mut self.core, addr, status);
             }
             link::Output::Down { handle, addr, reason } => {
                 let completed = self.core.tx.completed(handle);
@@ -1228,12 +1421,14 @@ impl Engine {
                 self.hfp.on_link_down(handle);
                 self.core.tx.link_down(handle);
                 self.a2dp.on_link_down(now, &mut self.core, handle, reason);
+                self.hid.on_link_down(handle, reason);
                 self.core.l2cap.on_link_down(handle);
                 self.details.on_link_down(handle);
             }
             link::Output::Security { handle, result } => {
                 self.core.l2cap.on_security(now, handle, result.is_ok());
                 self.a2dp.on_security(now, &mut self.core, handle, result);
+                self.hid.on_security(now, &mut self.core, handle, result);
             }
             link::Output::Encrypted { handle, key_size, aes_ccm } => {
                 if let Some(addr) = self.core.links.addr(handle) {
@@ -1251,6 +1446,10 @@ impl Engine {
             link::Output::KeyCreated { addr, key, key_type } => {
                 self.events.push_back(Event::KeyCreated { addr, key, key_type });
             }
+            link::Output::Passkey { addr, passkey, legacy } => {
+                self.events.push_back(Event::Passkey { addr, passkey, legacy });
+            }
+            link::Output::DisplayEnded { addr } => self.events.push_back(Event::DisplayEnded { addr }),
         }
     }
 
@@ -1311,6 +1510,7 @@ impl Engine {
                     self.avrcp.on_channel(now, &mut self.core, event, source);
                 }
                 Client::Rfcomm => self.app.rfcomm.on_channel(now, &mut self.core.l2cap, event),
+                Client::Hid => self.hid.on_channel(now, &mut self.core, event),
                 Client::App => self.app.channels.on_channel(event),
             },
         }

@@ -91,5 +91,10 @@ rtrb.workspace = true
 # receiver.rs tests: a port that refuses, held for the whole test
 socket2.workspace = true
 
+# service.rs tests: a media player on a D-Bus of the test's own
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+linux-sys = { workspace = true, features = ["test-bus"] }
+zbus = { version = "6.9", default-features = false, features = ["default-rt"] }
+
 [lints]
 workspace = true

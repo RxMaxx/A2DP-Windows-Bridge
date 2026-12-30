@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-pub use bt_store::le_import::{PendingLeBond, add, load};
+pub use bt_store::le_import::{PendingLeBond, add, load, remove};
 use btstack_sys::{LeBondAdded, Stack};
 
 use crate::events::addr_str;
@@ -23,7 +23,7 @@ pub(crate) fn apply(stack: &Stack, file: &Path) {
             return;
         }
     }
-    if let Err(e) = std::fs::remove_file(file) {
+    if let Err(e) = remove(file) {
         tracing::warn!("Windows' LE keys: cannot remove the file: {e}");
     }
 }

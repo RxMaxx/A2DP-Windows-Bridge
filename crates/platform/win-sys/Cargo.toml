@@ -63,6 +63,7 @@ features = [
     "Win32_System_Diagnostics_ToolHelp",
     # session_launch.rs: CreateEnvironmentBlock; service.rs: the SCM
     "Win32_System_Environment",
+    "Win32_System_EventLog",
     "Win32_System_Services",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Kernel",
@@ -101,6 +102,10 @@ features = [
 driver-proto.workspace = true
 # pipe_peer.rs tests: a pipe served and opened in the test itself
 tokio = { version = "1", features = ["net", "rt", "io-util"] }
+
+# tests/session_end.rs: the event loop of the resident core
+[target.'cfg(windows)'.dev-dependencies]
+tao = "0.37"
 
 [lints]
 workspace = true

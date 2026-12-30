@@ -22,6 +22,7 @@ mod capture_path;
 pub mod classic_measure;
 pub mod codec_catalogue;
 pub mod compat;
+pub mod crash_report;
 pub mod crossfeed;
 pub mod default_input;
 pub mod devices;
@@ -34,6 +35,7 @@ pub mod hid;
 pub mod le_gatt_check;
 pub mod le_request;
 pub mod le_sets;
+pub mod le_sink;
 mod le_stream;
 pub mod link;
 pub mod matrix_mix;
@@ -55,6 +57,7 @@ mod service;
 pub mod service_data;
 pub mod settings;
 pub mod shared_devices;
+pub mod silent_adapter;
 pub mod sink;
 pub mod sink_child;
 #[cfg(test)]
@@ -85,7 +88,9 @@ pub use stream::{
     AacDetails, AacDeviceCaps, AptxAdaptiveDetails, CodecDetails, CodecDeviceCaps, KnownCodecs, SbcDetails,
     SbcDeviceCaps, SourceInfo, SourceRequest, StreamInfo, StreamRequest, StreamState, VolumeSync,
 };
-pub use voice::{HeadsetMic, MicOutput, MicTarget, apply_mic_processing, mic_conflict, resolve_mic_output};
+pub use voice::{
+    HeadsetMic, MicOutput, MicTarget, apply_mic_processing, mic_conflict, own_microphone, resolve_mic_output,
+};
 pub use voice_link::{MicDsp, VoiceCodec};
 pub mod diag;
 pub mod firmware;

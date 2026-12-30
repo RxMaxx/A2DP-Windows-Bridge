@@ -4,7 +4,7 @@
 //! wording is bt-host's and must stay.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use bt_api::{CapsObserver, ConnectFailure, HostEvent, addr_str};
@@ -16,10 +16,20 @@ use media_queue::media::RTP_HEADER_SIZE;
 use media_queue::stats::{LinkDetails, LinkMode};
 
 use crate::bonds::Bonds;
+use crate::hid::HidWatcher;
 use crate::keys::Keys;
 use crate::le::Devices;
 use crate::le_audio::LePoster;
 use crate::state::{Addr, Link, Shared, remote_seps};
+
+static LOSS_EXPECTED: AtomicBool = AtomicBool::new(false);
+
+/// The adapter may go away now (the PC is going to sleep): the end of the
+/// stack is then logged as information, not as an error. Stays set, also for
+/// the stacks started after, until cleared.
+pub fn expect_transport_loss(expected: bool) {
+    LOSS_EXPECTED.store(expected, Ordering::Release);
+}
 
 pub struct Watcher {
     shared: Arc<Shared>,
@@ -28,6 +38,8 @@ pub struct Watcher {
     devices: Arc<Devices>,
     /// The LE Audio thread, if there is one
     profiles: Option<LePoster>,
+    /// Keyboards and mice, if they may connect
+    hid: Option<HidWatcher>,
     caps: Arc<dyn CapsObserver>,
 }
 
@@ -38,9 +50,10 @@ impl Watcher {
         bonds: Bonds,
         devices: Arc<Devices>,
         profiles: Option<LePoster>,
+        hid: Option<HidWatcher>,
         caps: Arc<dyn CapsObserver>,
     ) -> Watcher {
-        Watcher { shared, keys, bonds, devices, profiles, caps }
+        Watcher { shared, keys, bonds, devices, profiles, hid, caps }
     }
 
     fn on_ready(&self, info: &ControllerInfo) {
@@ -117,6 +130,7 @@ impl Watcher {
             if !s.is_target(addr) {
                 return false;
             }
+            self.shared.afh.on_link_down();
             let was_up = s.connected || s.streaming;
             s.end_stream();
             if was_up {
@@ -347,6 +361,9 @@ fn log_failure(failure: Failed, config_stalled: bool) {
 
 impl bt_stack::Observer for Watcher {
     fn event(&mut self, event: &Event) {
+        if self.hid.as_ref().is_some_and(|h| h.on_event(event)) {
+            return;
+        }
         // Whatever the link is for
         match event {
             Event::Le(LeEvent::CrossKeys { addr, result, .. }) => self.bonds.on_cross_keys(addr.0, result),
@@ -414,6 +431,7 @@ impl bt_stack::Observer for Watcher {
             Event::Avrcp { addr, event } => self.shared.on_avrcp(addr.0, *event),
             Event::Hfp { event, .. } => self.shared.on_hfp(event),
             Event::DroppingLink { .. } => tracing::info!("dropping the ACL link"),
+            Event::PageScan { on } => tracing::info!("page scan {}", if *on { "on again" } else { "off" }),
             Event::Inquiry(event) => self.shared.on_inquiry(event),
             Event::Sink(event) => self.shared.on_sink(event),
             Event::Detail { addr, detail } => {
@@ -426,8 +444,12 @@ impl bt_stack::Observer for Watcher {
                 tracing::info!("command 0x{opcode:04X}: status 0x{status:02X}");
             }
             Event::CommandAnswered { opcode, status: None } => tracing::warn!("command 0x{opcode:04X}: no answer"),
-            // The link's end was told, the others are not told here
+            // The link's end was told, the others are not told here. Those of
+            // keyboards and mice come only with a HID host, which took them.
             Event::Disconnected { .. }
+            | Event::Hid { .. }
+            | Event::Passkey { .. }
+            | Event::DisplayEnded { .. }
             | Event::KeyNeeded { .. }
             | Event::KeyCreated { .. }
             | Event::Channel(_)
@@ -443,6 +465,9 @@ impl bt_stack::Observer for Watcher {
     }
 
     fn ended(&mut self, why: &str, asked: bool) {
+        if let Some(hid) = &self.hid {
+            hid.ended();
+        }
         let failed = self.shared.update(|s| {
             s.links.clear();
             s.end_stream();
@@ -451,9 +476,13 @@ impl bt_stack::Observer for Watcher {
         });
         self.shared.outputs.end();
         self.devices.end();
-        self.shared.scanned.notify_all();
+        self.shared.changed.notify_all();
         if failed {
-            tracing::error!("Bluetooth stack stalled: {why}");
+            if LOSS_EXPECTED.load(Ordering::Acquire) {
+                tracing::info!("Bluetooth stack stopped as expected: {why}");
+            } else {
+                tracing::error!("Bluetooth stack stalled: {why}");
+            }
             self.shared.send(HostEvent::TransportFailed);
         }
     }

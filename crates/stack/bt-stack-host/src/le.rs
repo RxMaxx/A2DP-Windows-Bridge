@@ -30,7 +30,7 @@ use crate::le_audio::{LePoster, RUN_TIMEOUT};
 use crate::state::lock;
 
 /// Half the time on air
-const SCAN: ScanTiming = ScanTiming { interval: 0x60, window: 0x30 };
+pub(crate) const SCAN: ScanTiming = ScanTiming { interval: 0x60, window: 0x30 };
 /// All the time, for a scan of its own
 const FULL_SCAN: ScanTiming = ScanTiming { interval: 0x30, window: 0x30 };
 /// 20 ms every 200 ms: a stream plays on
@@ -38,7 +38,8 @@ const QUIET_SCAN: ScanTiming = ScanTiming { interval: 0x140, window: 0x20 };
 /// The shared radio's: 10 ms every 160 ms leave the radio to classic audio
 const SHARED_SCAN: ScanTiming = ScanTiming { interval: 0x100, window: 0x10 };
 /// 10 to 30 ms, supervision timeout 5 s
-const LINK: ConnectionParams = ConnectionParams { interval_min: 8, interval_max: 24, latency: 0, timeout: 500 };
+pub(crate) const LINK: ConnectionParams =
+    ConnectionParams { interval_min: 8, interval_max: 24, latency: 0, timeout: 500 };
 
 const POLL: Duration = Duration::from_millis(100);
 /// How long [`LeCentral::le_find_any_avoiding`] keeps away from an address
@@ -51,9 +52,9 @@ const HEARD_FOR: Duration = Duration::from_secs(300);
 /// A link that fails to be established is common, and gone at the next try
 const LINK_RETRIES: u32 = 2;
 /// SMP: Pairing Not Supported, Repeated Attempts. Another try gives the same.
-const FINAL_REASONS: [u8; 2] = [0x05, 0x09];
+pub(crate) const FINAL_REASONS: [u8; 2] = [0x05, 0x09];
 /// ATT: Attribute Not Found
-const NOT_FOUND: u8 = 0x0A;
+pub(crate) const NOT_FOUND: u8 = 0x0A;
 
 struct Device {
     /// Its identity once known, else the address it was connected with
@@ -87,6 +88,34 @@ struct State {
 pub struct Devices {
     state: Mutex<State>,
     down: Condvar,
+    pub(crate) radio: Radio,
+}
+
+/// Whose turn it is: the stack makes one LE link at a time. Keyboards and
+/// mice, which come back in the background, make way for a device the user
+/// or a stream waits for.
+#[derive(Default)]
+pub(crate) struct Radio {
+    turn: Mutex<()>,
+    in_background: AtomicBool,
+}
+
+impl Radio {
+    fn first<R>(&self, stack: &bt_stack::Stack, connect: impl FnOnce() -> R) -> R {
+        if self.in_background.load(Ordering::Acquire) {
+            stack.le_cancel_connect();
+        }
+        let _turn = lock(&self.turn);
+        connect()
+    }
+
+    pub(crate) fn in_background<R>(&self, connect: impl FnOnce() -> R) -> R {
+        let _turn = lock(&self.turn);
+        self.in_background.store(true, Ordering::Release);
+        let result = connect();
+        self.in_background.store(false, Ordering::Release);
+        result
+    }
 }
 
 impl Devices {
@@ -281,6 +310,8 @@ struct Setup<'a> {
     retries: u32,
     /// The HCI status or reason that ended it, 0: none
     status: u8,
+    /// The step it failed at, if that is known
+    stage: Option<String>,
 }
 
 impl Drop for Setup<'_> {
@@ -307,9 +338,13 @@ impl Setup<'_> {
         let link_until = Instant::now() + link;
         let short = link < self.left();
         for n in 1.. {
-            let within = link_until.saturating_duration_since(Instant::now()).min(self.left());
             let peer = bt_stack::LeAddr { random: target.addr_type != LeAddr::PUBLIC, addr: BdAddr(target.addr) };
-            let reason = match self.host.stack.le_connect(peer, SCAN, self.params, within) {
+            let stack = &self.host.stack;
+            let connected = self.host.devices.radio.first(stack, || {
+                let within = link_until.saturating_duration_since(Instant::now()).min(self.left());
+                stack.le_connect(peer, SCAN, self.params, within)
+            });
+            let reason = match connected {
                 Ok((handle, interval)) => match self.on_link(handle, interval, how) {
                     Ok(()) => return Ok(()),
                     Err(Stop::Why(why)) => return Err(why),
@@ -407,7 +442,7 @@ impl Setup<'_> {
         tracing::info!("LE Audio: device {}: pairing (Just Works)", self.id);
         let mut again = true;
         let bond = loop {
-            let (status, reason) = match self.host.stack.le_pair(handle) {
+            let (status, reason) = match self.host.stack.le_pair(handle, false) {
                 Ok(bond) => break bond,
                 Err(PairFailure::LinkDown(reason)) => return Err(Stop::Down(self.end_reason(reason))),
                 Err(PairFailure::Timeout) => return Err(Stop::Why("pairing failed (no answer)".into())),
@@ -483,7 +518,10 @@ impl Setup<'_> {
                 d.ready.then_some(()).ok_or(Stop::Down(d.last_error))
             }),
             Ok(Err(Stopped::Down(reason))) => Err(Stop::Down(reason)),
-            Ok(Err(Stopped::Why(why))) => Err(Stop::Why(why)),
+            Ok(Err(Stopped::Why { why, stage })) => {
+                self.stage = stage;
+                Err(Stop::Why(why))
+            }
             Err(_) => Err(Stop::Down(self.end_reason(0))),
         }
     }
@@ -499,7 +537,8 @@ impl StackHost {
 
     /// LE devices can be looked for and connected
     pub(crate) fn le_works(&self) -> bool {
-        (self.le_audio || self.asha) && self.shared.update(|s| s.ready && !s.stalled)
+        // The profiles run for each of them
+        self.profiles.is_some() && self.shared.update(|s| s.ready && !s.stalled)
     }
 
     fn scan_starts(&self, active: bool, timing: ScanTiming, survey: bool) {
@@ -670,13 +709,14 @@ impl StackHost {
         &self,
         addr: LeAddr,
         name: &str,
+        within: Duration,
         timeout: Duration,
         link: LeLinkParams,
     ) -> Result<LeDeviceId, (String, u8)> {
         let LeLinkParams { interval, latency, supervision_timeout } = link;
         let params =
             ConnectionParams { interval_min: interval, interval_max: interval, latency, timeout: supervision_timeout };
-        self.connect_with(addr, name, timeout, timeout, How::Paired, true, (params, 0))
+        self.connect_with(addr, name, within, timeout, How::Paired, true, (params, 0))
     }
 
     /// `first`: the link's parameters, and how often one that fails to be
@@ -740,11 +780,16 @@ impl StackHost {
             tracing::info!("LE Audio: device {id}: connecting with {target} (address type {})", target.addr_type);
         }
         let (params, retries) = first;
-        let mut setup = Setup { host: self, id, deadline, bare, params, retries, status: 0 };
-        let result = self.guarded(deadline, || setup.run(target, link.min(timeout), how));
-        let (id, status) = (setup.id, setup.status);
+        let mut setup = Setup { host: self, id, deadline, bare, params, retries, status: 0, stage: None };
+        let (result, given_up_at) = self.guarded(deadline, || setup.run(target, link.min(timeout), how));
+        // Given up, the setup also fails, but only because its link went
+        let (id, status, stage) = (setup.id, setup.status, given_up_at.or(setup.stage.take()));
         if let Err(e) = &result {
             tracing::warn!("LE Audio: connecting to device {id} failed: {e}");
+            // For a user's log (issue #811)
+            if let Some(stage) = stage {
+                tracing::info!("LE Audio: {target}: the connection setup stopped at {stage}");
+            }
             self.end_le_link(id);
         } else {
             tracing::info!("LE Audio: {addr} ready (device {id})");
@@ -753,8 +798,13 @@ impl StackHost {
     }
 
     /// Runs a setup, whose steps have long limits of their own: at the
-    /// deadline or a cancel its link is taken down, which ends any step
-    fn guarded(&self, deadline: Instant, setup: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    /// deadline or a cancel its link is taken down, which ends any step. Also
+    /// gives the step it was at then.
+    fn guarded(
+        &self,
+        deadline: Instant,
+        setup: impl FnOnce() -> Result<(), String>,
+    ) -> (Result<(), String>, Option<String>) {
         let done = AtomicBool::new(false);
         let stopped = Mutex::new(None);
         let result = std::thread::scope(|scope| {
@@ -773,8 +823,8 @@ impl StackHost {
                     if let Some(handle) = handle
                         && !done.load(Ordering::Acquire)
                     {
-                        self.log_setup_stage();
-                        lock(&stopped).get_or_insert(why);
+                        let stage = self.setup_stage();
+                        lock(&stopped).get_or_insert((why, stage));
                         self.stack.le_disconnect(handle, DISCONNECT_TIMEOUT);
                     }
                 }
@@ -784,19 +834,16 @@ impl StackHost {
             result
         });
         // A setup that was done in time counts, if its link is still there
-        match *lock(&stopped) {
-            Some(why) => Err(why.into()),
-            None => result,
+        match lock(&stopped).take() {
+            Some((why, stage)) => (Err(why.into()), stage),
+            None => (result, None),
         }
     }
 
-    /// Where the setup is that is given up now (issue #811)
-    fn log_setup_stage(&self) {
-        let Some((id, addr)) = self.devices.update(|s| s.connecting.map(|i| (i, s.devices[i].peer))) else { return };
-        let id = LeDeviceId(id as u32);
-        if let Some(stage) = self.le_run(RUN_TIMEOUT, move |ctx| ctx.setup_stage(id)).flatten() {
-            tracing::info!("LE Audio: {addr}: the connection setup stopped at {stage}");
-        }
+    /// Where the setup is that is given up now
+    fn setup_stage(&self) -> Option<String> {
+        let id = LeDeviceId(self.devices.update(|s| s.connecting)? as u32);
+        self.le_run(RUN_TIMEOUT, move |ctx| ctx.setup_stage(id)).flatten()
     }
 
     /// A scan that `stop` ends, looked at every `poll`

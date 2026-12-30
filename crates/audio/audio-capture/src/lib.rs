@@ -1,6 +1,7 @@
 //! Audio sources for BlueCaster: loopback of the default output device
 //! or a chosen one (virtual or output device mode), per-application loopback, and the
-//! test tone; plus the device list, endpoint volume and app list the UI and
+//! test tone, or BlueCaster's own virtual cable read from its driver
+//! (`cable`); plus the device list, endpoint volume and app list the UI and
 //! core need around them (the device functions, the mixer and
 //! [`CaptureError`] come from audio-devices and are re-exported here).
 //!
@@ -8,15 +9,16 @@
 //! capture_mode. The sources deliver audio in their native format
 //! ([`Format`]: F32, I16 or I32, any channel count) on a capture thread
 //! running at MMCSS "Audio" priority (on macOS on Core Audio's own real-time
-//! thread); the pipeline converts and downmixes.
-//! All `unsafe` Win32/COM code lives in `win-sys` or the `wasapi` crate, and
-//! that for macOS in `mac-sys` or the `cpal` crate.
+//! thread, on Linux on PipeWire's); the pipeline converts and downmixes.
+//! All `unsafe` Win32/COM code lives in `win-sys` or the `wasapi` crate, that
+//! for macOS in `mac-sys` or the `cpal` crate, and that for Linux in
+//! `linux-sys` or the `pipewire` crate.
 //!
 //! What captures from a device or an app is one module per system with the
 //! same functions: `loopback`, `apps` and `thread_priority`. Windows has all
 //! three in `src/windows/`. macOS has its own `loopback` (Core Audio: devices,
-//! no single apps) and `thread_priority` in `src/macos/`, and Linux its own
-//! `loopback` in `src/linux/` (PipeWire: the same). Everything else is in
+//! no single apps) and `thread_priority` in `src/macos/`, and Linux all three
+//! in `src/linux/` (PipeWire). Everything else is in
 //! `src/portable/`, which opens nothing ([`CaptureError::Unsupported`]). The
 //! generated and received sources work on every system.
 
@@ -26,16 +28,24 @@
 #![cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
 
 #[cfg_attr(windows, path = "windows/apps.rs")]
-#[cfg_attr(not(windows), path = "portable/apps.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/apps.rs")]
+#[cfg_attr(not(any(windows, target_os = "linux")), path = "portable/apps.rs")]
 mod apps;
-// What only WASAPI and the capture of single apps need is unused on macOS
-// and Linux
-#[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(dead_code))]
+// Unused where no single app can be captured
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod audio_app;
+// Only Windows has the driver; the tests read an in-memory cable
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod cable;
+// What only WASAPI needs is unused on macOS and Linux
 #[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(dead_code))]
 mod format;
 #[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(dead_code))]
 mod gaps;
+#[cfg(target_os = "linux")]
+#[path = "linux/links.rs"]
+mod links;
 #[cfg_attr(windows, path = "windows/loopback.rs")]
 #[cfg_attr(target_os = "macos", path = "macos/loopback.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/loopback.rs")]
@@ -54,14 +64,18 @@ pub mod request;
 mod side;
 mod silence;
 pub mod supervise;
+#[cfg(windows)]
+#[path = "windows/cable.rs"]
+mod system_cable;
 mod target;
 #[cfg_attr(windows, path = "windows/thread_priority.rs")]
 #[cfg_attr(target_os = "macos", path = "macos/thread_priority.rs")]
-#[cfg_attr(not(any(windows, target_os = "macos")), path = "portable/thread_priority.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/thread_priority.rs")]
+#[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), path = "portable/thread_priority.rs")]
 mod thread_priority;
 mod tone;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 
@@ -69,6 +83,8 @@ use std::thread::{self, JoinHandle};
 pub use apps::{APP_CAPTURE_MIN_BUILD, windows_build};
 pub use apps::{app_capture_supported, audio_apps, find_process, process_exited};
 pub use audio_app::AudioApp;
+#[cfg(target_os = "macos")]
+pub use audio_devices::RecordingDevice;
 pub use audio_devices::{
     CaptureError, DeviceInfo, EndpointRole, EndpointVolume, MixFormat, MixerApp, SYSTEM_SOUNDS, capture_devices,
     default_capture_device, default_render_device, mic_capture_active, mic_recorders, mix_format, mix_rate, mixer_apps,
@@ -88,12 +104,12 @@ pub use tone::{QUAD_HZ as TEST_TONE_QUAD_HZ, set_quad as set_test_tone_quad};
 
 use format::STEREO_MASK;
 use target::Target;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use thread_priority::register_link_thread;
 pub use thread_priority::register_mmcss;
-/// The priority of the PC audio link's threads. Only macOS tells it apart
-/// from [`register_mmcss`].
-#[cfg(not(target_os = "macos"))]
+/// The priority of the PC audio link's threads. Only macOS and Linux tell it
+/// apart from [`register_mmcss`].
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub use thread_priority::register_mmcss as register_link_thread;
 
 /// Where the audio comes from (v1 CaptureMode, plus the test tone)
@@ -107,7 +123,8 @@ pub enum Source {
     RenderDevice { id: String },
     /// Process loopback of this process and its child processes
     /// ([`app_capture_supported`]). Float stereo at the requested
-    /// rate (48 kHz by default), converted by Windows.
+    /// rate (48 kHz by default), converted by Windows. On Linux: every
+    /// PipeWire stream of the program the process runs.
     Application { process_id: u32 },
     /// This capture endpoint (a microphone, line in or a cable's recording
     /// side), recorded as it is: Windows' recording level is in the audio
@@ -126,6 +143,12 @@ pub enum Source {
     /// one sends ([`received::Origin::PcLink`]), delivered as
     /// [`Source::Received`]. Always opened in this process.
     PcLink,
+    /// BlueCaster's own virtual audio cable (developer mode), read from its
+    /// driver: what apps play to it, as float stereo at the requested rate.
+    /// `number`: the cable's, None = the one with the lowest. Windows only.
+    /// Always opened in this process: the driver lets only SYSTEM and
+    /// administrators in, which the session agent is not.
+    Cable { number: Option<u32> },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -213,6 +236,9 @@ pub(crate) struct Shared {
     packet_gap_us: AtomicU64,
     /// The audio one packet of the source holds (µs; 0 = not known yet)
     period_us: AtomicU64,
+    /// [`ClockRate`]: the correction wanted, and whether the source does it
+    clock_ppm: AtomicI32,
+    clock_follows: AtomicBool,
 }
 
 impl Shared {
@@ -242,6 +268,8 @@ enum Backend {
     Remote(Box<dyn AgentChannel>),
     /// Bluetooth receive, or the PC audio link
     Received(received::Origin),
+    #[cfg(windows)]
+    Cable(cable::Opened<system_cable::SystemPort>),
 }
 
 /// An opened source, not started yet: the format is known, nothing is
@@ -253,13 +281,13 @@ pub struct Capture {
 }
 
 /// Whether `source` always opens in this process, even with a session agent
-/// installed: the received audio is decoded here, and the test tone and the
-/// measurement signals are generated here. A service without a signed-in
+/// installed: the received audio is decoded here, the cable's driver knows
+/// this process's rights, and the test tone and the measurement signals are generated here. A service without a signed-in
 /// user can then still play them. Tests can send the generated ones
 /// through the agent (`generated_in_agent`, [`generate_in_agent`]).
 fn opens_here(source: &Source, generated_in_agent: bool) -> bool {
     match source {
-        Source::Received | Source::PcLink => true,
+        Source::Received | Source::PcLink | Source::Cable { .. } => true,
         Source::TestTone | Source::Signal { .. } => !generated_in_agent,
         _ => false,
     }
@@ -326,6 +354,13 @@ impl Capture {
                 };
                 (received::format(rate), STEREO_MASK, Backend::Received(origin))
             }
+            #[cfg(windows)]
+            Source::Cable { number } => {
+                let o = cable::Opened::open(system_cable::SystemPort, *number, options)?;
+                (o.format, STEREO_MASK, Backend::Cable(o))
+            }
+            #[cfg(not(windows))]
+            Source::Cable { .. } => return Err(CaptureError::Unsupported("BlueCaster's audio cable")),
         };
         Ok(Capture { format, channel_mask, backend: Some(backend) })
     }
@@ -352,6 +387,8 @@ impl Capture {
         let format = self.format;
         let (thread, shared) = match self.backend.take().expect("backend present until start") {
             Backend::Loopback(o) => o.start(sink)?,
+            #[cfg(windows)]
+            Backend::Cable(o) => o.start(sink)?,
             Backend::Remote(channel) => return remote::start(channel, format, sink),
             Backend::Tone(signal) => {
                 let shared = Arc::new(Shared::default());
@@ -406,6 +443,31 @@ impl std::fmt::Debug for Capture {
     }
 }
 
+/// What each of BlueCaster's own cables does, one line each, for the
+/// diagnostics. Needs no administrator rights. Empty without a cable.
+pub fn own_cable_lines() -> Vec<String> {
+    #[cfg(windows)]
+    return system_cable::status_lines()
+        .unwrap_or_else(|code| vec![format!("The cables could not be listed: error {code}")]);
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// Makes a source run as fast as its audio is played, where it can: only
+/// BlueCaster's own cable, while an app plays to it. The others run on the
+/// clock of their device, and their audio has to be resampled.
+#[derive(Debug, Clone)]
+pub struct ClockRate(Arc<Shared>);
+
+impl ClockRate {
+    /// The source is to run `ppm` faster than the PC's clock. False: it does
+    /// not, and the caller has to correct the audio itself.
+    pub fn follow(&self, ppm: i32) -> bool {
+        self.0.clock_ppm.store(ppm, Ordering::Relaxed);
+        self.0.clock_follows.load(Ordering::Relaxed)
+    }
+}
+
 /// A started source: the capture thread is delivering to the sink.
 /// Dropping it (or [`Running::stop`]) stops the thread and joins it.
 #[derive(Debug)]
@@ -434,6 +496,11 @@ impl Running {
 
     pub fn format(&self) -> Format {
         self.format
+    }
+
+    /// The source's clock, for whoever plays its audio on another one
+    pub fn clock(&self) -> ClockRate {
+        ClockRate(self.shared.clone())
     }
 
     /// Captured frames delivered through [`Sink::audio`] so far
@@ -510,7 +577,8 @@ mod tests {
     struct Counts {
         frames: usize,
         silence: usize,
-        calls: usize,
+        /// When each block came
+        calls: Vec<std::time::Instant>,
         first: Vec<u8>,
     }
 
@@ -520,11 +588,11 @@ mod tests {
         fn audio(&mut self, data: &[u8], frames: usize, format: Format) {
             assert_eq!(data.len(), frames * format.bytes_per_frame());
             let mut c = self.0.lock().unwrap();
-            if c.calls == 0 {
+            if c.calls.is_empty() {
                 c.first = data.to_vec();
             }
             c.frames += frames;
-            c.calls += 1;
+            c.calls.push(std::time::Instant::now());
         }
         fn silence(&mut self, frames: usize, _format: Format) {
             self.0.lock().unwrap().silence += frames;
@@ -537,6 +605,7 @@ mod tests {
         assert!(opens_here(&Source::Signal { text: "sweep".into() }, false));
         assert!(opens_here(&Source::Received, false));
         assert!(opens_here(&Source::PcLink, false));
+        assert!(opens_here(&Source::Cable { number: None }, false));
         // What Windows plays is only reachable in the user's session
         assert!(!opens_here(&Source::SystemLoopback, false));
         assert!(!opens_here(&Source::RenderDevice { id: "x".into() }, false));
@@ -567,19 +636,35 @@ mod tests {
         let counts = Arc::new(Mutex::new(Counts::default()));
         let started = std::time::Instant::now();
         let running = cap.start(Box::new(TestSink(counts.clone()))).unwrap();
+        // A busy machine may take its time to run the new thread
+        while running.frames() == 0 {
+            assert!(started.elapsed() < Duration::from_secs(20), "no block");
+            thread::sleep(Duration::from_millis(5));
+        }
         thread::sleep(Duration::from_millis(500));
         assert!(!running.ended());
-        let frames = running.frames();
-        // How long it really ran: a sleep can take much longer than asked
-        let ran = started.elapsed();
+        let before = std::time::Instant::now();
+        let counted = (running.frames() / 441) as usize;
+        let read = std::time::Instant::now();
         running.stop();
         let c = counts.lock().unwrap();
-        // One more block may arrive between reading the counter and stopping
-        assert!(c.frames as u64 == frames || c.frames as u64 == frames + 441, "{} vs {frames}", c.frames);
-        // 10 ms blocks of 441 frames, one for every 10 ms it ran: about 50
-        assert_eq!(c.frames % 441, 0);
-        let due = (ran.as_millis() / 10) as i64;
-        assert!((due - 10..=due + 10).contains(&(c.calls as i64)), "{} blocks in {ran:?}", c.calls);
+        // Blocks of 10 ms, 441 frames
+        assert_eq!(c.frames, c.calls.len() * 441);
+        let until = |end| c.calls.iter().take_while(|&&at| at <= end).count();
+        let calls = &c.calls[..until(read)];
+        // The counter follows the blocks: the last one may not be in it yet
+        let came = until(before)..=calls.len();
+        assert!(came.contains(&counted) || came.contains(&(counted + 1)), "{counted} blocks counted, {came:?} came");
+        // Never faster than real time, whatever else runs
+        let due = |time: Duration| (time.as_millis() / 10) as usize;
+        let ran = read - started;
+        assert!(calls.len() <= due(ran) + 1, "{} blocks in {ran:?}", calls.len());
+        // Nor slower, but for the time in which the thread did not run: after
+        // a long pause the tone does not catch up
+        let pauses = calls.iter().zip(calls[1..].iter().chain([&read])).map(|(&from, &to)| to - from);
+        let stood: Duration = pauses.filter(|&p| p > Duration::from_millis(30)).sum();
+        let ran = read - calls[0];
+        assert!(calls.len() + due(stood) + 10 >= due(ran), "{} blocks in {ran:?}, {stood:?} of it still", calls.len());
         assert_eq!(c.silence, 0);
         // The first sample pair is sin(0) = 0 on both channels
         assert_eq!(&c.first[..8], &[0u8; 8]);
@@ -682,7 +767,15 @@ mod tests {
         assert_eq!(c.frames as u64, running.frames());
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_process_is_reported() {
+        let source = Source::Application { process_id: u32::MAX };
+        let err = Capture::open(&source, &CaptureOptions::default()).unwrap_err();
+        assert!(matches!(err, CaptureError::ProcessNotFound(u32::MAX)), "{err}");
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     #[test]
     fn app_capture_is_not_supported_yet() {
         let err = Capture::open(&Source::Application { process_id: 1 }, &CaptureOptions::default()).unwrap_err();

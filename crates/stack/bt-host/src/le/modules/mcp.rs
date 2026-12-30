@@ -597,13 +597,13 @@ mod tests {
     fn gmcs_layout_and_reads() {
         let (mut m, _, server) = module();
         assert!(m.dry_run);
-        // After GAP and GATT (handles 1-11): service 12, then declaration +
+        // After GAP and GATT (handles 1-13): service 14, then declaration +
         // value (+ CCC for notify) per characteristic
-        assert_eq!(m.h.name, 14);
-        assert_eq!(m.h.track_changed, 17);
-        assert_eq!(m.h.title, 20);
-        assert_eq!(m.h.cp, 38);
-        assert_eq!(m.h.ccid, 44);
+        assert_eq!(m.h.name, 16);
+        assert_eq!(m.h.track_changed, 19);
+        assert_eq!(m.h.title, 22);
+        assert_eq!(m.h.cp, 40);
+        assert_eq!(m.h.ccid, 46);
         assert_eq!(server.owner(m.h.ccid), Some(2));
         let con = 0x40;
         assert_eq!(m.read_value(con, m.h.name, 0), Ok(SIM_PLAYER.as_bytes().to_vec()));

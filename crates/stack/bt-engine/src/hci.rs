@@ -44,19 +44,19 @@ const EVENT_MASK: u64 = 0x003F_DFFF_FFFF_FFFF;
 /// controller starts with (Core Vol 4 Part E, 7.3.1)
 const BASIC_EVENT_MASK: u64 = 0x0000_1FFF_FFFF_FFFF;
 
+/// A number to show the user (58): only a stack that shows some asks for it
+const PASSKEY_EVENT: u64 = 1 << 58;
 /// With it, all events of LE
 const LE_META_EVENT: u64 = 1 << 61;
 /// Connections (0, 9), reports (1, 12), new parameters (2, 5), a device's
 /// request for a key (4)
 const LE_EVENT_MASK: u64 = 0x1237;
-/// ... and with isochronous channels: a stream is up (24), a broadcast is up
-/// or ended (26, 27)
-const ISO_EVENT_MASK: u64 = LE_EVENT_MASK | 0x0D00_0000;
+/// ... and with isochronous channels: a stream is up (24) or asked for (25),
+/// a broadcast is up or ended (26, 27)
+const ISO_EVENT_MASK: u64 = LE_EVENT_MASK | 0x0F00_0000;
 
 /// The last step: connectable, not discoverable
 const PAGE_SCAN: Command = Command::WriteScanEnable { scans: 0x02 };
-/// ... and discoverable
-const ALL_SCANS: Command = Command::WriteScanEnable { scans: 0x03 };
 
 /// Link policy settings (Core Vol 4 Part E, 7.2.12)
 const POLICY_ROLE_SWITCH: u16 = 0x0001;
@@ -99,7 +99,7 @@ pub struct LeInfo {
 
 /// The bits of Read Local Supported Commands
 #[derive(Clone, PartialEq, Eq)]
-pub struct Commands([u8; 64]);
+pub struct Commands(pub(crate) [u8; 64]);
 
 impl Default for Commands {
     fn default() -> Commands {
@@ -136,6 +136,11 @@ impl Commands {
     /// Read Clock: the time base of a stream that follows the link's clock
     pub fn read_clock(&self) -> bool {
         self.lists(15, 7)
+    }
+
+    /// Read AFH Channel Map: the channels a link hops over
+    pub fn read_afh_channel_map(&self) -> bool {
+        self.lists(15, 6)
     }
 
     pub fn read_encryption_key_size(&self) -> bool {
@@ -236,6 +241,8 @@ pub struct Setup {
     pub le: bool,
     /// Secure Connections on BR/EDR links: only their keys give LE ones
     pub secure_connections: bool,
+    /// Some devices pair with a number the user is shown
+    pub passkeys: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -329,11 +336,6 @@ impl Hci {
         self.resets = 1;
         self.unanswered = 0;
         self.queue.push_back(Command::Reset);
-    }
-
-    /// Whether devices find this PC
-    pub fn set_discoverable(&mut self, on: bool) {
-        self.send(if on { ALL_SCANS } else { PAGE_SCAN });
     }
 
     pub fn send(&mut self, command: Command) {
@@ -534,9 +536,10 @@ impl Hci {
     }
 
     fn event_mask(&self) -> u64 {
+        let passkeys = if self.setup.passkeys { PASSKEY_EVENT } else { 0 };
         match (self.info.may_pair_simply(), self.uses_le()) {
-            (true, true) => EVENT_MASK | LE_META_EVENT,
-            (true, false) => EVENT_MASK,
+            (true, true) => EVENT_MASK | passkeys | LE_META_EVENT,
+            (true, false) => EVENT_MASK | passkeys,
             (false, _) => BASIC_EVENT_MASK,
         }
     }
@@ -611,6 +614,7 @@ pub(crate) mod tests {
             page_timeout: Duration::from_millis(20_480),
             le: true,
             secure_connections: true,
+            passkeys: false,
         }
     }
 
@@ -619,7 +623,8 @@ pub(crate) mod tests {
         match opcode {
             0x1001 => vec![0, 9, 1, 0, 9, 0x5D, 0, 0x61, 0x87],
             // Read Encryption Key Size, no isochronous channels
-            0x1002 => [&[0][..], &[0; 20], &[0x10], &[0; 43]].concat(),
+            // QoS Setup, Read Encryption Key Size
+            0x1002 => [&[0][..], &[0; 4], &[0x40], &[0; 15], &[0x10], &[0; 43]].concat(),
             // Role switch, sniff mode; simple pairing, non-flushable packets
             0x1003 => vec![0, 0xA0, 0, 0, 0, 0, 0, 0x48, 0],
             0x1408 => vec![0, 0x0B, 0, 16],
@@ -696,6 +701,8 @@ pub(crate) mod tests {
         let mut h = Hci::new(Setup { le: false, secure_connections: false, ..setup() });
         let sent = bring_up_with(&mut h, |p| le_answer(opcode(p)));
         assert_eq!((sent.len(), sent_of(&sent, 0x0C01)[0][7], h.info().le.clone()), (13, 0, None));
+        let mut h = Hci::new(Setup { passkeys: true, ..setup() });
+        assert_eq!(sent_of(&bring_up_with(&mut h, |p| le_answer(opcode(p))), 0x0C01)[0][7], 0x24);
     }
 
     #[test]

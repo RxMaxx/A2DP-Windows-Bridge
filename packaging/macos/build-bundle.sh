@@ -77,6 +77,13 @@ mkdir -p "$app/Contents/MacOS" "$licenses/bluecaster" "$licenses/third-party" "$
 
 sed -e "s/@SHORT_VERSION@/$short_version/" -e "s/@BUNDLE_VERSION@/$bundle_version/" \
     "$here/Info.plist.in" > "$app/Contents/Info.plist"
+# What macOS says when it asks for a permission, in the system's language.
+# tools/check_lproj.py compares these files with Info.plist.in. Not run on a
+# Mac yet.
+for lproj in "$here"/*.lproj; do
+    plutil -lint -s "$lproj/InfoPlist.strings" || die "$lproj/InfoPlist.strings is not valid"
+    cp -R "$lproj" "$resources/"
+done
 minimum=$(plutil -extract LSMinimumSystemVersion raw -o - "$app/Contents/Info.plist")
 
 # --- The programs ---
@@ -150,8 +157,9 @@ cp "$repo/THIRD_PARTY_LICENSES.md" "$third/"
 cp "$ext/btstack/LICENSE" "$third/BTstack-LICENSE.txt"
 cp "$ext/libldac/LICENSE" "$third/libldac-LICENSE.txt"
 cp "$ext/libldac/NOTICE" "$third/libldac-NOTICE.txt"
-# The Bluedroid SBC encoder has no licence file of its own; libldac's is the
-# full text
+cp "$ext/libldacdec/LICENSE" "$third/libldacdec-LICENSE.txt"
+# The Bluedroid SBC encoder and the LHDC V5 decoder have no licence file of
+# their own; libldac's is the full text
 cp "$ext/libldac/LICENSE" "$third/Apache-2.0.txt"
 cp "$ext/fdk-aac/NOTICE" "$third/fdk-aac-NOTICE.txt"
 cp "$ext/libopenaptx/COPYING" "$third/libopenaptx-LGPL-2.1.txt"

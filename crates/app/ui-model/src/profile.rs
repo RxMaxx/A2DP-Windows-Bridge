@@ -819,6 +819,14 @@ pub fn side_in_use(snap: &Snapshot) -> Option<(String, bool)> {
     Some((p.device_address.clone(), p.le_audio))
 }
 
+/// A device's "Connect automatically": (on, disabled). Shown off and
+/// disabled while nothing connects automatically: both settings for every
+/// device are off.
+pub fn auto_connect(s: &Settings, address: &str) -> (bool, bool) {
+    let any = s.auto_reconnect || s.connect_at_startup;
+    (any && !device_modes(s, address).no_auto_connect, !any)
+}
+
 /// Both modes: the device's choices (Settings.device_modes), the defaults
 /// when it has none
 pub fn device_modes(s: &Settings, address: &str) -> DeviceModes {

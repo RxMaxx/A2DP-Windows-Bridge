@@ -1119,7 +1119,7 @@ fn adapter_choices(
     labels: &std::collections::BTreeMap<String, String>,
     first: String,
 ) -> (String, Vec<(String, String)>) {
-    let winusb: Vec<&AdapterInfo> = list.iter().filter(|a| a.driver.usable()).collect();
+    let winusb: Vec<&AdapterInfo> = list.iter().filter(|a| a.usable()).collect();
     let id = js_trim(chosen);
     let mut options = vec![(String::new(), first)];
     options.extend(winusb.iter().map(|a| {
@@ -1136,7 +1136,7 @@ fn adapter_choices(
 /// The adapter choice is offered while several adapters are on WinUSB, or
 /// while one is chosen (to go back to the current one)
 pub fn show_adapter(list: &[AdapterInfo], chosen: &str) -> bool {
-    list.iter().filter(|a| a.driver.usable()).count() > 1 || !js_trim(chosen).is_empty()
+    list.iter().filter(|a| a.usable()).count() > 1 || !js_trim(chosen).is_empty()
 }
 
 // ---- The matrix mixer ------------------------------------------------------

@@ -130,6 +130,12 @@ can test the service set-up with the package in the VM. Copy the programs and
 the `driver` folder to the guest. `..\package-dev.ps1 -Remove` deletes the folder
 again. The package is only for the test VM. A release build refuses it.
 
+`..\package-dev.ps1 -Driver audio` does the same for the audio driver. The
+`driver` folder then lies beside `audio-cable.exe` in
+`drivers\bluecaster-audio\target\release`. No program looks for the package
+there: run `pnputil /add-driver driver\bluecasteraudio.inf` in the guest, then
+`audio-cable.exe add`. `vm.ps1 install -Driver audio` does all of this in one step.
+
 ## Encrypted VM
 
 VMware encrypts a VM that has a TPM. `vmrun` then refuses snapshots and

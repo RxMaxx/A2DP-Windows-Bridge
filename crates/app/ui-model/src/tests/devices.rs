@@ -114,6 +114,29 @@ fn leaves_the_16_channel_cable_and_the_microphones_cable_out_unless_chosen_or_al
 // ---- DeviceSettings: the one list ----
 
 #[test]
+fn the_own_cable_is_offered_with_its_feature_and_while_chosen() {
+    let list = [];
+    let lists = |own_cable| AudioLists {
+        devices: Some(&list),
+        listed: true,
+        apps: None,
+        apps_ok: true,
+        received: false,
+        pc_link: false,
+        own_cable,
+    };
+    let has = |p: &Profile, on| device_sources(p, lists(on), false, "").iter().any(|o| o.value == "cable");
+    let mut other = sample_profile();
+    other.audio_device_id = "of another source".into();
+    assert!(!has(&other, false) && has(&other, true));
+    let chosen = with_capture(&other, "cable", &list, &[]);
+    assert_eq!((chosen.capture_mode.as_str(), capture_value(&chosen).as_str()), ("cable", "cable"));
+    assert_eq!(chosen.audio_device_id, "");
+    assert!(has(&chosen, false));
+    assert_eq!(capture_hint("cable"), t("capture.hint_cable"));
+}
+
+#[test]
 fn the_received_audio_is_offered_with_the_a2dp_sink_feature_and_while_chosen() {
     let list = devices();
     let lists = |received| AudioLists {
@@ -123,6 +146,7 @@ fn the_received_audio_is_offered_with_the_a2dp_sink_feature_and_while_chosen() {
         apps_ok: true,
         received,
         pc_link: false,
+        own_cable: false,
     };
     let has =
         |p: &Profile, received| device_sources(p, lists(received), false, "").iter().any(|o| o.value == "bluetooth");
@@ -145,6 +169,7 @@ fn the_pc_audio_link_is_offered_while_this_pc_receives_and_while_chosen() {
         apps_ok: true,
         received: false,
         pc_link,
+        own_cable: false,
     };
     let has = |p: &Profile, pc_link| device_sources(p, lists(pc_link), false, "").iter().any(|o| o.value == "pc_link");
     // The gate: developer mode, the feature and the receive role
@@ -184,6 +209,7 @@ fn lists_the_default_output_first_and_says_when_nothing_plays() {
         apps_ok: true,
         received: false,
         pc_link: false,
+        own_cable: false,
     };
     let o = device_sources(&sample_profile(), lists, false, "");
     assert_eq!(o[0].value, "loopback");
@@ -192,13 +218,27 @@ fn lists_the_default_output_first_and_says_when_nothing_plays() {
     assert_eq!((last.value.as_str(), last.disabled), ("app:", true));
     // No virtual device at all: VB-Cable's line, disabled
     let real = vec![audio_device("spk", "Speakers", true, false)];
-    let lists =
-        AudioLists { devices: Some(&real), listed: true, apps: None, apps_ok: true, received: false, pc_link: false };
+    let lists = AudioLists {
+        devices: Some(&real),
+        listed: true,
+        apps: None,
+        apps_ok: true,
+        received: false,
+        pc_link: false,
+        own_cable: false,
+    };
     let o = device_sources(&sample_profile(), lists, false, "");
     assert!(o.iter().any(|x| x.value == "virtual:" && x.disabled));
     // Not read: no such line
-    let lists =
-        AudioLists { devices: Some(&real), listed: false, apps: None, apps_ok: true, received: false, pc_link: false };
+    let lists = AudioLists {
+        devices: Some(&real),
+        listed: false,
+        apps: None,
+        apps_ok: true,
+        received: false,
+        pc_link: false,
+        own_cable: false,
+    };
     assert!(!device_sources(&sample_profile(), lists, false, "").iter().any(|x| x.value == "virtual:"));
 }
 

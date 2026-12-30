@@ -10,6 +10,7 @@ import type { HidDevice } from "./HidDevice";
 import type { HidHealth } from "./HidHealth";
 import type { HidPasskey } from "./HidPasskey";
 import type { HidRolledBack } from "./HidRolledBack";
+import type { LeSinkState } from "./LeSinkState";
 import type { OutputState } from "./OutputState";
 import type { PcLinkState } from "./PcLinkState";
 import type { Profile } from "./Profile";
@@ -20,6 +21,7 @@ import type { StreamStatus } from "./StreamStatus";
 import type { UpdateState } from "./UpdateState";
 import type { VendorInfo } from "./VendorInfo";
 import type { VerboseState } from "./VerboseState";
+import type { WorksReport } from "./WorksReport";
 
 /**
  * The whole state
@@ -63,6 +65,12 @@ verbose?: VerboseState | null,
  */
 crashes: Array<CrashReport>, 
 /**
+ * The headphones that play have worked without trouble for a while and
+ * were not reported yet: Home asks for a device report
+ * (report.works_answered, Settings.ask_device_report)
+ */
+works_report: WorksReport | null, 
+/**
  * Counts the changes to Windows' audio devices since the core started
  * (one came, went, or a default changed): the UI reads its lists again
  */
@@ -105,6 +113,10 @@ hid_health: HidHealth | null,
  */
 sink: SinkState | null, 
 /**
+ * The LE Audio unicast sink tool (developer mode), while it is on
+ */
+le_sink: LeSinkState | null, 
+/**
  * More headphones (developer mode): the ones added, in order
  */
 outputs: Array<OutputState>, 
@@ -140,6 +152,12 @@ service_mode: boolean,
  * has it. Names as in Settings.hotkeys.
  */
 hotkeys_failed: Array<string>, 
+/**
+ * Linux: the desktop shows the core's tray icon now. It can come and go
+ * while the core runs. False on the other systems, where the window
+ * knows without being told.
+ */
+tray: boolean, 
 /**
  * The core's codecs as cards, in their default order: what the UI
  * offers for each. Does not change while the core runs (no event).

@@ -31,6 +31,10 @@ const FIND_TIMEOUT: Duration = Duration::from_secs(8);
 /// Hearing aids remembered by address ([`remember_seen`])
 const REMEMBERED: usize = 64;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// A hearing aid seen just now answers this soon. One that does not may
+/// advertise with a new private address already: it is looked for again,
+/// for [`CONNECT_TIMEOUT`] in all.
+const LINK_TIMEOUT: Duration = Duration::from_secs(4);
 /// A hearing aid whose link fails to be established is looked for and
 /// connected again this long, with this pause in between
 const SETUP_RETRY_FOR: Duration = Duration::from_secs(60);
@@ -289,15 +293,16 @@ pub fn connect(host: &dyn HearingAidHost, address: [u8; 6]) -> Result<HearingAid
     let mut advert = seen.map(|(_, a)| a);
     // A link that fails to be established (0x3E) is looked for again: a
     // hearing aid may advertise with a new private address after it
-    let until = Instant::now() + SETUP_RETRY_FOR;
+    let started = Instant::now();
+    let mut until = started + SETUP_RETRY_FOR;
     let mut tries = 0u32;
     let (device, addr) = loop {
         tries += 1;
         let again = tries > 1;
-        let (addr, name) = match host.le_find_hearing_aid(address, advert, FIND_TIMEOUT) {
+        let (addr, name, within) = match host.le_find_hearing_aid(address, advert, FIND_TIMEOUT) {
             Some(found) => {
                 advert = advert.or(found.hearing_aid);
-                (found.addr, found.name)
+                (found.addr, found.name, LINK_TIMEOUT)
             }
             None if again && host.le_cancelled() => return Err("cancelled".into()),
             None if again && Instant::now() < until => continue,
@@ -306,15 +311,25 @@ pub fn connect(host: &dyn HearingAidHost, address: [u8; 6]) -> Result<HearingAid
             // attempt would wait in vain
             None if seen.is_some_and(|(a, _)| is_resolvable_private(a)) => return Err("not found nearby".into()),
             // Connected with the type it was seen with
-            None => (seen.map_or(LeAddr { addr: address, addr_type: LeAddr::PUBLIC }, |(a, _)| a), String::new()),
+            None => {
+                let addr = seen.map_or(LeAddr { addr: address, addr_type: LeAddr::PUBLIC }, |(a, _)| a);
+                (addr, String::new(), CONNECT_TIMEOUT)
+            }
         };
-        match host.le_connect_hearing_aid(addr, &name, CONNECT_TIMEOUT, HEARING_AID_LINK) {
+        match host.le_connect_hearing_aid(addr, &name, within, CONNECT_TIMEOUT, HEARING_AID_LINK) {
             Ok(device) => break (device, addr),
             Err((_, CONNECTION_FAILED_TO_BE_ESTABLISHED)) if Instant::now() < until && !host.le_cancelled() => {
                 tracing::info!(
                     "ASHA: the link failed to be established (try {tries}), looking for the hearing aid again"
                 );
                 std::thread::sleep(SETUP_RETRY_PAUSE);
+            }
+            Err((e, _)) if e == bt_api::LE_NO_LINK && !host.le_cancelled() => {
+                until = until.min(started + CONNECT_TIMEOUT);
+                if Instant::now() >= until {
+                    return Err(e);
+                }
+                tracing::info!("ASHA: no answer where it was seen (try {tries}), looking for the hearing aid again");
             }
             Err((e, _)) => return Err(e),
         }

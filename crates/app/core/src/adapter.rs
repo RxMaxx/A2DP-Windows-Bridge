@@ -13,7 +13,7 @@ use bt_chips::driver_package;
 use bt_config::afh;
 use bt_config::{AfhClassification, AfhSource, HostConfig};
 use driver_info::DriverKind;
-use driver_info::usb::UsbDevice;
+use driver_info::usb::{UsbClass, UsbDevice};
 use hci_transport::{LinkMethod, TransportConfig};
 
 use crate::adapter_registry::{Role, left_to_others, registry};
@@ -111,7 +111,10 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
             // No driver to assign outside Windows: an adapter the tables know
             // by its ID alone (vendor class) is open to BlueCaster, too
             let realtek_pid = chips::resolve_realtek_pid(d.vid, d.pid, ids);
-            if cfg!(not(windows)) && (realtek_pid.is_some() || known_adapter_id(d.vid, d.pid)) {
+            if cfg!(not(windows))
+                && (realtek_pid.is_some() || known_adapter_id(d.vid, d.pid))
+                && !network_adapter(&d)
+            {
                 d.driver_kind = DriverKind::WinUsb;
             }
             // The shared radio's controller for Windows (USB/IP): Windows'
@@ -126,6 +129,20 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
                 d.driver_kind == DriverKind::Bluetooth,
                 &d.driver,
             );
+            // Earlier versions listed some hubs, so one may be on WinUSB; it
+            // is not listed now, and so not restored from the Adapters page
+            if d.is_hub() && d.driver_kind.is_bluecaster() {
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| {
+                    tracing::warn!(
+                        "adapter: {:04X}:{:04X} is a USB hub on driver {:?}, not an adapter: devices on it do not work \
+                         until its original driver is restored in Device Manager",
+                        d.vid,
+                        d.pid,
+                        d.driver_kind
+                    );
+                });
+            }
             // A chip maker's VID alone (a vendor-class adapter without a
             // driver) unless the device says it is something else: a CSR
             // headset charging, a MediaTek phone, or a debug interface with
@@ -192,10 +209,39 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
     (adapters, unreadable)
 }
 
+/// A device whose USB ID Bluetooth chips and network adapters share, and
+/// that does not say Bluetooth. BlueCaster's own driver proves nothing here:
+/// it runs what it was given.
+fn network_adapter(d: &UsbDevice) -> bool {
+    chips::also_network(d.vid, d.pid)
+        && !(d.driver_kind == DriverKind::Bluetooth
+            || d.has_bluetooth_compat_id()
+            || d.usb_class == Some(UsbClass::BLUETOOTH)
+            || d.function_classes.contains(&UsbClass::BLUETOOTH)
+            || d.winusb_bluetooth().is_some())
+}
+
+/// Known to be a [`network_adapter`]. A composite device on WinUSB shows no
+/// class until it is probed, so nothing is known of it before.
+pub fn not_bluetooth(d: &UsbDevice) -> bool {
+    let class_known = d.usb_class.is_some() || matches!(d.probe, Some(Ok(_)));
+    class_known && network_adapter(d)
+}
+
 /// A device the adapter list takes without the filter: on WinUSB, saying
 /// Bluetooth, a Realtek chip of the firmware tables, or a chip maker's VID
-/// unless its class says otherwise
+/// unless its class says otherwise. No [`network_adapter`].
 fn is_candidate(d: &UsbDevice, realtek: bool, by_vid: bool) -> bool {
+    // A hub is never an adapter, even one given WinUSB by hand: it would
+    // take the hub and every device below it offline
+    if d.is_hub() {
+        return false;
+    }
+    // One bound to BlueCaster stays listed, so that its driver can be restored
+    // ([`usable`] leaves it out)
+    if network_adapter(d) {
+        return d.driver_kind.is_bluecaster();
+    }
     d.looks_like_bluetooth() || realtek || (by_vid && !d.other_class())
 }
 
@@ -251,10 +297,11 @@ const BUILTIN_VENDOR_CLASS: &[(u16, u16)] = &[
 /// adds BTstack's Realtek table, CSR and Intel): v1's built-in vendor-class
 /// list, the OEM adapters with a Realtek chip, the adapters of Broadcom's
 /// Windows driver (bt_chips::broadcom), and the WinUSB adapters whose
-/// interface 0 was found to be vendor-class Bluetooth with the HCI pipes
+/// interface 0 was found to be vendor-class Bluetooth with the HCI pipes.
+/// Without the IDs network adapters have, too: those go by the class.
 pub fn usb_known_ids(vendor_class: &[(u16, u16)]) -> Vec<(u16, u16)> {
     let mut ids: Vec<(u16, u16)> = BUILTIN_VENDOR_CLASS.to_vec();
-    ids.extend(chips::OEM_TABLE.iter().map(|m| (m.vid, m.pid)));
+    ids.extend(chips::OEM_TABLE.iter().map(|m| (m.vid, m.pid)).filter(|&(vid, pid)| !chips::also_network(vid, pid)));
     // The adapters of Broadcom's Windows driver, some of them vendor-class
     let broadcom = bt_chips::broadcom::ADAPTERS.iter().map(|a| (a.0, a.1));
     for id in broadcom.chain(vendor_class.iter().copied()) {
@@ -318,9 +365,12 @@ fn realtek_adapter(detected: &[&Adapter]) -> Option<(u16, u16)> {
 /// BlueCaster: the Adapters page offers its restore, and a start that
 /// finds only it says why (adapter_health).
 /// Nor can a stack open one that neither way of this system reaches
-/// (adapter_way).
+/// (adapter_way), and none may open a network adapter that was given WinUSB.
 pub fn usable(a: &Adapter, own_driver: bool) -> bool {
     if matches!(a.way, Some(Way::Refused(_))) {
+        return false;
+    }
+    if not_bluetooth(&a.device) {
         return false;
     }
     match a.device.driver_kind {
@@ -1348,7 +1398,7 @@ pub fn bt_core_version(hci_version: u8) -> Option<&'static str> {
 mod tests {
     use super::*;
     use driver_info::DriverInfo;
-    use driver_info::usb::{InterfaceProbe, UsbClass};
+    use driver_info::usb::InterfaceProbe;
 
     fn device(vid: u16, pid: u16, probe: Option<Result<InterfaceProbe, String>>) -> UsbDevice {
         UsbDevice {
@@ -1505,6 +1555,104 @@ mod tests {
         assert!(listed(&unknown, false));
         // A Realtek chip of the firmware tables is never hidden
         assert!(hidden_by_filter(&unknown, true).is_none());
+    }
+
+    /// Network adapters have the USB IDs of some Realtek Bluetooth chips:
+    /// there the class decides
+    #[test]
+    fn a_network_adapter_with_a_bluetooth_chips_id_is_no_adapter() {
+        let class = |c, s, p| UsbClass { class: c, subclass: s, protocol: p };
+        let bluetooth = UsbClass::BLUETOOTH;
+        let probed = |class| Some(Ok(InterfaceProbe { class, num_endpoints: 3, hci_endpoints: true }));
+        for pid in [0x8150, 0x8151, 0x8152, 0x818B] {
+            let on = |driver_kind, usb_class| UsbDevice { driver_kind, usb_class, ..device(0x0BDA, pid, None) };
+            let adapter = |device: UsbDevice| Adapter {
+                realtek_pid: Some(0xB851),
+                vendor: ChipVendor::Realtek,
+                display_name: String::new(),
+                from_driver: None,
+                way: None,
+                device,
+            };
+            for c in [class(0xFF, 0xFF, 0), class(0xFF, 0xFF, 0xFF), class(0x02, 0x06, 0)] {
+                for kind in [DriverKind::None, DriverKind::Other] {
+                    assert!(!is_candidate(&on(kind, Some(c)), true, false), "{pid:04X} {kind:?} {c}");
+                }
+                // Bound to BlueCaster: listed for the restore, never opened
+                for kind in [DriverKind::WinUsb, DriverKind::OwnDriver] {
+                    let bound = on(kind, Some(c));
+                    assert!(is_candidate(&bound, true, false));
+                    assert!(hidden_by_filter(&bound, true).is_none());
+                    assert!(not_bluetooth(&bound));
+                    assert!(!usable(&adapter(bound), true), "{pid:04X} {kind:?} {c}");
+                }
+            }
+            // No class known at all
+            assert!(!is_candidate(&on(DriverKind::None, None), true, false));
+
+            // Bluetooth: the device, a function of a composite one, or its
+            // interface 0 as read
+            let whole = on(DriverKind::None, Some(bluetooth));
+            let compatible = vec![r"USB\Class_E0&SubClass_01&Prot_01".into()];
+            let first = UsbDevice { compatible_ids: compatible, ..on(DriverKind::None, None) };
+            let functions = vec![class(0xFF, 0xFF, 0xFF), bluetooth];
+            let function = UsbDevice { function_classes: functions, ..on(DriverKind::Other, None) };
+            let read = UsbDevice { probe: probed(bluetooth), ..on(DriverKind::WinUsb, None) };
+            for d in [whole, first, function, read] {
+                assert!(is_candidate(&d, true, false));
+                assert!(!not_bluetooth(&d));
+                assert!(usable(&adapter(UsbDevice { driver_kind: DriverKind::WinUsb, ..d }), false));
+            }
+            // A composite one on WinUSB: open until its interface 0 is read
+            assert!(usable(&adapter(on(DriverKind::WinUsb, None)), false));
+            let other = UsbDevice { probe: probed(class(0xFF, 0xFF, 0)), ..on(DriverKind::WinUsb, None) };
+            assert!(!usable(&adapter(other), false));
+        }
+        // Other IDs of the tables need no class
+        let known = UsbDevice { driver_kind: DriverKind::None, ..device(0x0BDA, 0x8771, None) };
+        assert!(is_candidate(&known, true, false));
+    }
+
+    /// A chip maker's VID on a hub is not an adapter (0A5C:4500)
+    #[test]
+    fn a_hub_with_a_bluetooth_vendors_vid_is_no_candidate() {
+        // Broadcom's USB 2.0 Hub of a BCM2046 module: usbhub3's node carries
+        // no class triple, only the USB20_HUB compatible ID
+        let hub = UsbDevice {
+            instance_id: r"USB\VID_0A5C&PID_4500\6&d679fee&0&1".into(),
+            compatible_ids: vec![r"USB\USB20_HUB".into()],
+            driver: DriverInfo { service: "USBHUB3".into(), class_name: "USB".into(), ..Default::default() },
+            driver_kind: DriverKind::classify("USBHUB3", "USB"),
+            ..device(0x0A5C, 0x4500, None)
+        };
+        assert_eq!(hub.driver_kind, DriverKind::Other);
+        assert!(hub.is_hub());
+        assert!(chips::is_bluetooth_vendor_vid(0x0A5C, 0x4500));
+        assert!(!is_candidate(&hub, false, true), "a hub is never a candidate");
+        assert_eq!(hidden_by_filter(&hub, false), None); // behavior unchanged
+
+        // A vendor-class adapter is still taken
+        let bt400 = UsbDevice {
+            usb_class: Some(UsbClass::VENDOR_BLUETOOTH),
+            driver_kind: DriverKind::Other,
+            ..device(0x0B05, 0x17CB, None)
+        };
+        assert!(!bt400.is_hub());
+        assert!(is_candidate(&bt400, false, true));
+
+        // A hub bound to WinUSB manually is still refused (the fallback):
+        // looks_like_bluetooth() is true for any WinUSB device
+        let mut bound = hub.clone();
+        bound.driver_kind = DriverKind::WinUsb;
+        bound.probe = Some(Ok(InterfaceProbe {
+            class: UsbClass { class: 0x09, subclass: 0, protocol: 0 },
+            num_endpoints: 1,
+            hci_endpoints: false,
+        }));
+        assert!(bound.looks_like_bluetooth());
+        assert!(!is_candidate(&bound, false, true));
+        // A Realtek chip named by the firmware tables does not rescue it either
+        assert!(!is_candidate(&hub, true, true));
     }
 
     #[test]
@@ -1920,6 +2068,8 @@ mod tests {
         }
         // The OEM table (TP-Link UB500)
         assert!(ids.contains(&(0x2357, 0x0604)));
+        // Not those a network adapter may have
+        assert!(ids.iter().all(|&(vid, pid)| !chips::also_network(vid, pid)));
         // An enumerated vendor-class adapter, once
         let ids = usb_known_ids(&[(0x1234, 0x5678), (0x0B05, 0x17CB)]);
         assert_eq!(ids.iter().filter(|&&id| id == (0x1234, 0x5678)).count(), 1);

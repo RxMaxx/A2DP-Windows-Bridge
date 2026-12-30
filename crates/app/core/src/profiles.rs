@@ -722,6 +722,10 @@ impl Profile {
             // What the PC audio link receives (developer mode, its role
             // "receive"; System Loopback without it)
             "pc_link" => SourceRequest::PcLink,
+            // BlueCaster's own virtual audio cable (developer mode; System
+            // Loopback without it): the one numbered audio_device_id, else
+            // the one with the lowest number
+            "cable" => SourceRequest::Cable { number: self.audio_device_id.parse().ok() },
             // "loopback", "output" without a device (none chosen: the
             // default output), and v1's legacy "apo"
             _ => SourceRequest::SystemLoopback,
@@ -1811,6 +1815,16 @@ mod tests {
         let back: Profile = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back.capture_mode, "pc_link");
         assert_eq!(back.source(), SourceRequest::PcLink);
+    }
+
+    #[test]
+    fn the_cable_mode_is_a_numbered_cable_or_the_first() {
+        let p = |id: &str| Profile { capture_mode: "cable".into(), audio_device_id: id.into(), ..Profile::default() };
+        assert_eq!(p("").source(), SourceRequest::Cable { number: None });
+        assert_eq!(p("3").source(), SourceRequest::Cable { number: Some(3) });
+        // Left from another source
+        assert_eq!(p("{0.0.0.00000000}.{x}").source(), SourceRequest::Cable { number: None });
+        assert_eq!(p("3").source().info().kind, "cable");
     }
 
     #[test]

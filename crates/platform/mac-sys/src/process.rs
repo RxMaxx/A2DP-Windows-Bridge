@@ -1,8 +1,12 @@
-//! What this process costs. Quick calls into the kernel, as they are made
-//! while audio plays.
+//! What this process costs (quick calls into the kernel, as they are made
+//! while audio plays), and how macOS may slow it down.
 
 use std::mem;
+use std::sync::Once;
 use std::time::Duration;
+
+use objc2::rc::autoreleasepool;
+use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
 
 /// CPU time of all threads so far, in the kernel too
 pub fn cpu_time() -> Option<Duration> {
@@ -30,10 +34,62 @@ pub fn threads() -> Option<u32> {
     (written == size).then(|| info.pti_threadnum.try_into().ok()).flatten()
 }
 
+/// The file name of the program that process `pid` runs, not its path; None
+/// if the kernel does not tell
+pub fn program_of(pid: u32) -> Option<String> {
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the kernel writes at most the size given, the length of `path`
+    let written = unsafe { libc::proc_pidpath(pid.try_into().ok()?, path.as_mut_ptr().cast(), path.len() as u32) };
+    // The length of the path, 0 for an error
+    let path = path.get(..usize::try_from(written).ok()?)?;
+    let name = path.rsplit(|&b| b == b'/').next()?;
+    std::str::from_utf8(name).ok().filter(|n| !n.is_empty()).map(str::to_owned)
+}
+
+/// What [`run_at_full_speed`] tells macOS that this process does: work the
+/// user asked for, whose timers must be on time. Without the sleep part of
+/// `UserInitiated`: the Mac may still go to sleep when nobody uses it.
+const FULL_SPEED: NSActivityOptions =
+    NSActivityOptions::UserInitiatedAllowingIdleSystemSleep.union(NSActivityOptions::LatencyCritical);
+
+/// Opts this process out of App Nap and of timer coalescing until it ends.
+/// Later calls change nothing.
+///
+/// Not run on a Mac yet: that macOS then leaves a process without a window
+/// alone is Apple's documentation, not a measurement.
+pub fn run_at_full_speed() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        autoreleasepool(|_| {
+            // `pmset -g assertions` and Activity Monitor may show the reason
+            let reason = NSString::from_str("Bluetooth audio");
+            let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(FULL_SPEED, &reason);
+            // The activity ends when its object is released: never
+            mem::forget(activity);
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn full_speed_lets_the_mac_sleep() {
+        assert!(!FULL_SPEED.contains(NSActivityOptions::IdleSystemSleepDisabled));
+        assert!(!FULL_SPEED.contains(NSActivityOptions::IdleDisplaySleepDisabled));
+        assert!(FULL_SPEED.contains(NSActivityOptions::LatencyCritical));
+        run_at_full_speed();
+        run_at_full_speed();
+    }
+
+    #[test]
+    fn a_process_is_known_by_its_program() {
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(program_of(std::process::id()).as_deref(), exe.file_name().and_then(|n| n.to_str()));
+        assert_eq!(program_of(u32::MAX), None);
+    }
 
     #[test]
     fn work_costs_time() {

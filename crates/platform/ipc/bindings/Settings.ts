@@ -37,6 +37,12 @@ device_order: string,
  */
 notify_connected: boolean, 
 /**
+ * Home asks for a device report once headphones have worked without
+ * trouble for a while (Snapshot.works_report; on by default). Off:
+ * no playing time is recorded either
+ */
+ask_device_report: boolean, 
+/**
  * The low-battery notification: below this level (percent), 0: never
  */
 battery_low_percent: number, 
@@ -148,6 +154,11 @@ shared_radio_peers: Array<SharedRadioPeer>,
  * to be listed then
  */
 shared_radio_all: boolean, 
+/**
+ * Voice links while sharing (calls, headset microphones), for
+ * BlueCaster and Windows
+ */
+shared_radio_voice: boolean, 
 /**
  * Developer mode: overrides of the codec and media path, in force
  * while developer_mode is on (read when the next stream is set up)

@@ -6,6 +6,7 @@ mod inquiry;
 mod le;
 mod policy;
 mod reading;
+mod sco;
 mod security;
 mod settings;
 
@@ -19,19 +20,29 @@ use crate::wire::{Params, Reader};
 use crate::{BdAddr, Config, ControllerId, Fault, FaultId, Lmp, Message, Note, Rule, Time, What};
 
 use acl::AclLink;
-pub use le::{LeActivity, LeLinkState, LeParameters};
+pub use le::{LeActivity, LeLinkState, LeParameters, LeStreamState};
 pub use policy::{Mode, Role};
+pub use sco::SyncLinkState;
 
 /// One slot of the piconet clock, the unit of HCI's times
 const SLOT: Time = Time::from_micros(625);
+
+/// So many stalls of the caller are remembered
+const STALLS: usize = 100;
 
 pub struct Controller {
     id: ControllerId,
     config: Config,
     now: Time,
+    /// How far the caller's clock was behind when it last came: what a host
+    /// did meanwhile comes later than the host sent it
+    lag: Time,
+    /// When the caller did not run at all, from and to: only the last ones
+    stalls: VecDeque<(Time, Time)>,
     has_host: bool,
     settings: settings::Settings,
     links: BTreeMap<BdAddr, AclLink>,
+    sync: sco::Sync,
     connecting: connect::Connecting,
     inquiry: Option<inquiry::Inquiry>,
     le: le::Le,
@@ -61,6 +72,21 @@ pub struct Counters {
     pub acl_dropped: u64,
     /// Packets reported in Number Of Completed Packets
     pub acl_completed: u64,
+    /// SCO packets from and to the host
+    pub sco_from_host: u64,
+    pub sco_to_host: u64,
+    /// ... of a connection that is gone, or without a buffer for it
+    pub sco_dropped: u64,
+    /// Packets the host was told of, if it asked for that
+    pub sco_completed: u64,
+    /// Packets of isochronous data from the host, and SDUs to it
+    pub iso_from_host: u64,
+    pub iso_to_host: u64,
+    /// ... of a stream that is gone or has no data path
+    pub iso_dropped: u64,
+    pub iso_completed: u64,
+    /// SDUs that came after the start of their SDU interval
+    pub iso_late: u64,
     /// Pages a rule left unanswered
     pub pages_unanswered: u64,
     /// What the host did against the specification
@@ -98,6 +124,9 @@ enum Timer {
     PageTimeout(BdAddr, u64),
     AcceptTimeout(BdAddr, u64),
     NameTimeout(BdAddr, u64),
+    SyncAcceptTimeout(BdAddr, u64),
+    /// The slots of the synchronous connection with this handle
+    SyncInterval(u16),
     SecurityTimeout(BdAddr, u64),
     /// The peer encrypts the link after a collision
     PeerEncrypts(BdAddr, u16),
@@ -112,9 +141,12 @@ impl Controller {
             random: config.seed ^ address,
             config,
             now: Time::ZERO,
+            lag: Time::ZERO,
+            stalls: VecDeque::new(),
             has_host: false,
             settings: settings::Settings::default(),
             links: BTreeMap::new(),
+            sync: sco::Sync::default(),
             connecting: connect::Connecting::default(),
             inquiry: None,
             le: le::Le::default(),
@@ -158,6 +190,17 @@ impl Controller {
 
     pub(crate) fn set_time(&mut self, now: Time) {
         self.now = now;
+    }
+
+    pub(crate) fn set_lag(&mut self, lag: Time) {
+        self.lag = lag;
+    }
+
+    pub(crate) fn stood_still(&mut self, from: Time, to: Time) {
+        if self.stalls.len() == STALLS {
+            self.stalls.pop_front();
+        }
+        self.stalls.push_back((from, to));
     }
 
     pub(crate) fn install(&mut self, id: FaultId, rule: Rule) {
@@ -212,6 +255,8 @@ impl Controller {
             Timer::PageTimeout(peer, id) => self.page_timeout(peer, id),
             Timer::AcceptTimeout(peer, id) => self.accept_timeout(peer, id),
             Timer::NameTimeout(peer, id) => self.name_timeout(peer, id),
+            Timer::SyncAcceptTimeout(peer, id) => self.sync_accept_timeout(peer, id),
+            Timer::SyncInterval(handle) => self.sync_interval(handle),
             Timer::SecurityTimeout(peer, id) => self.security_timeout(peer, id),
             Timer::PeerEncrypts(peer, handle) => self.peer_encrypts(peer, handle),
             Timer::Le(timer) => self.run_le_timer(timer),
@@ -228,15 +273,19 @@ impl Controller {
             Message::InquiryAnswer(answer) => self.on_inquiry_answer(from, &answer),
             Message::Paging(paging) => self.on_paging(from, paging),
             Message::Advertisement(_)
+            | Message::PeriodicAdvertisement(_)
+            | Message::BigEnded { .. }
             | Message::Advertising(_)
             | Message::Ll(_)
             | Message::LeAcl(_)
-            | Message::LeAclTaken { .. } => self.on_le_message(from, message),
+            | Message::LeAclTaken { .. }
+            | Message::Iso(_) => self.on_le_message(from, message),
             // What belongs to a connection that is gone means nothing
             _ if !self.links.contains_key(&from) => {}
             Message::Lmp(lmp) => self.on_lmp(from, lmp),
             Message::Acl(frame) => self.on_frame(from, frame),
             Message::AclTaken { sequence } => self.on_frame_taken(from, sequence),
+            Message::Sco(data) => self.on_sco_data(from, &data),
         }
     }
 
@@ -256,8 +305,20 @@ impl Controller {
             | Lmp::SniffRequest { .. }
             | Lmp::SniffAnswer { .. }
             | Lmp::SupervisionTimeout { .. } => self.on_policy_message(from, lmp),
+            Lmp::SyncRequest { .. }
+            | Lmp::SyncAccepted(_)
+            | Lmp::SyncRejected { .. }
+            | Lmp::SyncChange(_)
+            | Lmp::SyncChangeTaken(_)
+            | Lmp::SyncRemove { .. }
+            | Lmp::SyncRemoveTaken => self.on_sync_message(from, lmp),
             _ => self.on_security_message(from, lmp),
         }
+    }
+
+    /// Whether data goes through whose time counts
+    pub(crate) fn carries_streams(&self) -> bool {
+        self.carries_isochronous() || self.carries_voice()
     }
 
     // --- The host's side
@@ -280,6 +341,7 @@ impl Controller {
             self.outgoing.push_back(Outgoing::Forget { peer });
             self.send(peer, Lmp::Lost);
         }
+        self.clear_sync();
         self.withdraw_pages();
         self.inquiry = None;
         self.clear_le();
@@ -351,6 +413,7 @@ impl Controller {
             cmd::SNIFF_MODE
             | cmd::EXIT_SNIFF_MODE
             | cmd::SNIFF_SUBRATING
+            | cmd::QOS_SETUP
             | cmd::ROLE_DISCOVERY
             | cmd::SWITCH_ROLE
             | cmd::READ_LINK_POLICY
@@ -378,6 +441,11 @@ impl Controller {
             | cmd::READ_RSSI
             | cmd::READ_AFH_CHANNEL_MAP
             | cmd::READ_CLOCK => self.reading_command(opcode, r),
+            cmd::SETUP_SYNCHRONOUS_CONNECTION
+            | cmd::ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST
+            | cmd::REJECT_SYNCHRONOUS_CONNECTION_REQUEST
+            | cmd::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION
+            | cmd::ENHANCED_ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST => self.sync_command(opcode, r),
             _ if cmd::is_le(opcode) => self.le_command(opcode, r),
             _ => self.settings_command(opcode, r),
         };
@@ -486,7 +554,9 @@ impl Controller {
 
     /// A handle no connection has
     fn free_handle(&self) -> u16 {
-        (1..).find(|&h| self.peer_of(h).is_none() && self.le_peer_of(h).is_none()).expect("a handle is free")
+        let classic = |h| self.peer_of(h).is_some() || self.sync_peer_of(h).is_some();
+        let taken = |h| classic(h) || self.le_peer_of(h).is_some() || self.is_stream(h);
+        (1..).find(|&h| !taken(h)).expect("a handle is free")
     }
 
     fn link_by_handle(&self, handle: u16) -> Option<&AclLink> {

@@ -1285,7 +1285,7 @@ static void usage() {
         "HCI capture. Decoded audio is written to <prefix>.<n>.<codec>.wav\n"
         "(default prefix: the capture path without its extension).\n"
         "--received analyses the media the capturing host received instead of sent\n"
-        "(e.g. the capture of the tools/emu test sink).\n"
+        "(e.g. the capture of bluecaster-emu-headset).\n"
         "\n"
         "bluecaster_decode --le-audio <capture.pklg>... [-o <prefix>] [--no-wav] [--received]\n"
         "checks and decodes the LE Audio stream (LC3 over CIS) instead; several captures\n"

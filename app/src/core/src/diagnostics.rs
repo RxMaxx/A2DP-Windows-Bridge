@@ -108,7 +108,7 @@ fn core_codec_details(d: ipc::CodecDetails) -> bluecaster_core::CodecDetails {
 pub(crate) fn environment(state: &state::CoreState) -> bluecaster_core::environment::Report {
     let (_, s) = state.snapshot();
     let settings = state.service.settings();
-    let winusb: Vec<&ipc::AdapterInfo> = s.adapter.adapters.iter().filter(|a| a.driver.usable()).collect();
+    let winusb: Vec<&ipc::AdapterInfo> = s.adapter.adapters.iter().filter(|a| a.usable()).collect();
     // The adapter the stack has open, else the one it would open
     let chosen = settings.adapter_id.trim();
     let in_use = s
@@ -189,6 +189,7 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool, env: &bluecaster_c
     let capture_path = capture.path();
     let adapter_addresses = adapter_addresses(&s.adapter.adapters);
     let environment = env.section();
+    let own_cables = settings.own_cable().then(audio_capture::own_cable_lines);
     diag::diag_text(&diag::DiagInput {
         env: diag::Environment::current(),
         settings: &settings,
@@ -209,6 +210,7 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool, env: &bluecaster_c
         logging: Some(&logging_line(&state.config_dir())),
         clients: &server::clients(),
         environment: Some(&environment),
+        own_cables: own_cables.as_deref(),
     })
 }
 

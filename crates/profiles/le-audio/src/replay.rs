@@ -1,7 +1,7 @@
 //! Developer replay of captured vendor-codec frames (Game Mode's
 //! vendor codec) in place of the encoder (le-game-codec's encoder
 //! otherwise): a stream planned with a vendor preset sends the frames a real
-//! source sent, as tools/emu/lea_probe.py saved them (`sdus-*-rx.bin`, one file per
+//! source sent, as bluecaster-lea-probe saved them (`sdus-*-rx.bin`, one file per
 //! CIS: u16 length, u32 timestamp in us, the SDU; all little endian). This
 //! checks the transport (Config Codec, QoS, CIS timing) on real headphones
 //! before an encoder exists.
@@ -53,7 +53,7 @@ pub fn feed_for(plan: &crate::plan::StreamPlan) -> Option<Vec<crate::sdu_queue::
 /// One SDU of a capture file: its timestamp (us) and bytes
 type Sdu = (u32, Vec<u8>);
 
-/// Parses a lea_probe SDU file
+/// Parses an SDU file of bluecaster-lea-probe
 pub fn parse_sdus(data: &[u8]) -> Result<Vec<Sdu>, String> {
     let mut out = Vec::new();
     let mut pos = 0usize;

@@ -145,6 +145,11 @@ impl Avrcp {
         self.beside(addr).is_some()
     }
 
+    /// There are headphones beside the stream's
+    pub fn has_beside(&self) -> bool {
+        !self.beside.is_empty()
+    }
+
     fn beside(&self, addr: BdAddr) -> Option<bool> {
         self.beside.iter().find(|b| b.0 == addr).map(|b| b.1)
     }

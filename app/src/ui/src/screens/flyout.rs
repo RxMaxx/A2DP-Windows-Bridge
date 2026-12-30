@@ -212,7 +212,7 @@ impl Flyout {
             .text_color(p.text_2)
             .text_center()
             .child(icon(IconName::Headphones).size(px(40.)))
-            .child(div().child(t("ui.home.no_device")))
+            .child(div().min_w_0().child(t("ui.home.no_device")))
             .child(
                 ui::button("fly-add-device", t("ui.home.add_device"), ButtonKind::Strong)
                     .icon(icon(IconName::Add))

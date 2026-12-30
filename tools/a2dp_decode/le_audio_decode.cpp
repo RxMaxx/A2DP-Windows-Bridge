@@ -1,6 +1,7 @@
 /*
  * bluecaster_decode --le-audio: checker / decoder for the LE Audio (LC3 over
- * CIS) stream in PacketLogger captures of BlueCaster or the tools/emu LE sink.
+ * CIS) stream in PacketLogger captures of BlueCaster or
+ * bluecaster-emu-le-headset.
  *
  * From the capture it follows:
  *   - the ASE Control Point writes (ATT Write Request / Command with a

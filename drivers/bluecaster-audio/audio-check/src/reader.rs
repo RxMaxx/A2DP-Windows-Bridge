@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
+use audio_driver_proto::rate::MAX_PPB;
 use audio_driver_proto::{MAX_READ, PacketHeader, Status, VersionInfo, ioctl};
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING};
@@ -83,12 +84,22 @@ impl Device {
 
     /// One request, waited for
     pub fn call(&self, code: u32, output: &mut [u8]) -> Result<usize> {
+        self.call_with(code, &[], output)
+    }
+
+    fn call_with(&self, code: u32, input: &[u8], output: &mut [u8]) -> Result<usize> {
         let mut slot = Slot::new()?;
-        // SAFETY: the slot and the buffer live until finish() returns.
+        // SAFETY: the slot and both buffers live until finish() returns.
         unsafe {
-            slot.start(self, code, output.as_mut_ptr(), output.len())?;
+            slot.start(self, code, input, output.as_mut_ptr(), output.len())?;
             slot.finish(self)
         }
+    }
+
+    /// Makes the cable faster than the PC's clock, in parts per billion. Only
+    /// the handle that reads may.
+    fn set_rate(&self, ppb: i32) -> Result<()> {
+        self.call_with(ioctl::SET_RATE, &ppb.to_le_bytes(), &mut []).map(|_| ())
     }
 }
 
@@ -103,11 +114,21 @@ impl Slot {
     }
 
     /// # Safety
-    /// The slot and the buffer stay in place until finish() returns.
-    unsafe fn start(&mut self, device: &Device, code: u32, buffer: *mut u8, length: usize) -> Result<()> {
+    /// The slot and both buffers stay in place until finish() returns.
+    unsafe fn start(&mut self, device: &Device, code: u32, input: &[u8], buffer: *mut u8, length: usize) -> Result<()> {
+        let taken = (!input.is_empty()).then_some(input.as_ptr().cast());
         // SAFETY: guaranteed by the caller.
         let sent = unsafe {
-            DeviceIoControl(device.0, code, None, 0, Some(buffer.cast()), length as u32, None, Some(&raw mut *self.0))
+            DeviceIoControl(
+                device.0,
+                code,
+                taken,
+                input.len() as u32,
+                Some(buffer.cast()),
+                length as u32,
+                None,
+                Some(&raw mut *self.0),
+            )
         };
         match sent {
             Err(e) if e.code() != ERROR_IO_PENDING => Err(e),
@@ -151,6 +172,11 @@ impl Recorder {
         Ok(Self { device, stop, thread })
     }
 
+    /// Makes the cable faster than the PC's clock, in parts per billion
+    pub fn set_rate(&self, ppb: i32) -> std::result::Result<(), String> {
+        self.device.set_rate(ppb).map_err(|e| format!("SET_RATE: {e}"))
+    }
+
     pub fn finish(self) -> std::result::Result<Vec<Packet>, String> {
         self.stop.store(true, Ordering::Release);
         // Again and again: the thread may just be sending a read that this
@@ -182,7 +208,7 @@ fn record(
     for (slot, buffer) in &mut slots {
         // SAFETY: the slots outlive the requests: every started one is
         // finished below, and nothing moves the buffers' memory.
-        match unsafe { slot.start(device, ioctl::READ, buffer.as_mut_ptr(), buffer.len()) } {
+        match unsafe { slot.start(device, ioctl::READ, &[], buffer.as_mut_ptr(), buffer.len()) } {
             Ok(()) => started += 1,
             Err(e) => {
                 result = Err(format!("READ: {e}"));
@@ -221,7 +247,7 @@ fn record(
             continue;
         }
         // SAFETY: as above.
-        match unsafe { slot.start(device, ioctl::READ, buffer.as_mut_ptr(), buffer.len()) } {
+        match unsafe { slot.start(device, ioctl::READ, &[], buffer.as_mut_ptr(), buffer.len()) } {
             Ok(()) => open += 1,
             Err(e) => result = Err(format!("READ: {e}")),
         }
@@ -243,9 +269,24 @@ pub fn misuse() -> std::result::Result<(), String> {
         Err(e) => return Err(format!("a second reader got another error: {e}")),
         Ok(_) => return Err("two handles read at the same time".into()),
     }
+    match device.set_rate(0) {
+        Err(e) if e.code() == ERROR_SHARING_VIOLATION => println!("refused a rate from another handle"),
+        Err(e) => return Err(format!("a rate from another handle got another error: {e}")),
+        Ok(()) => return Err("a handle that does not read changed the rate".into()),
+    }
+    for ppb in [MAX_PPB + 1, i32::MIN] {
+        if recorder.set_rate(ppb).is_ok() {
+            return Err(format!("the driver accepted a rate of {ppb} ppb"));
+        }
+    }
+    recorder.set_rate(-MAX_PPB)?;
+    if device.status()?.rate_ppb != -MAX_PPB {
+        return Err("the status does not know the rate".into());
+    }
     recorder.finish()?;
-    if device.status()?.reader {
-        return Err("the reader is still there after its handle closed".into());
+    let after = device.status()?;
+    if after.reader || after.rate_ppb != 0 {
+        return Err("the reader or its rate is still there after its handle closed".into());
     }
     let mut buffer = vec![0; MAX_READ + 1];
     for (what, code, length) in [
@@ -254,7 +295,8 @@ pub fn misuse() -> std::result::Result<(), String> {
         ("GET_STATUS with a short buffer", ioctl::GET_STATUS, Status::SIZE - 1),
         ("READ with a header's room only", ioctl::READ, PacketHeader::SIZE),
         ("READ with too much room", ioctl::READ, MAX_READ + 1),
-        ("an unknown code", ioctl::GET_STATUS + 4, 100),
+        ("an unknown code", ioctl::SET_RATE + 4, 100),
+        ("SET_RATE without a rate", ioctl::SET_RATE, 0),
         ("READ as a buffered request", ioctl::READ & !3, MAX_READ),
     ] {
         match device.call(code, &mut buffer[..length]) {

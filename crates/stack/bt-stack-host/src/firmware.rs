@@ -89,18 +89,24 @@ impl Firmware {
     }
 }
 
-/// What the stack is started with. Forgets what an earlier start read.
-pub fn setup(firmware: Option<Firmware>) -> Option<LoaderSetup> {
+/// Forgets what an earlier start read, and why it failed
+pub fn forget() {
     driver_files::reset_loaded();
     *lock(&FAILURE) = None;
+}
+
+/// What the stack is started with. Forgets what an earlier start read.
+pub fn setup(firmware: Option<Firmware>) -> Option<LoaderSetup> {
+    forget();
     let Firmware { chip, dir, adapter, progress } = firmware?;
-    Some(LoaderSetup { make: Box::new(move || Firmware::loader(chip, dir, adapter)), progress })
+    Some(LoaderSetup::new(Box::new(move || Firmware::loader(chip, dir, adapter)), progress))
 }
 
 /// The loader failed (told in the log already)
 pub fn failed(f: &LoadFailure, adapter: Option<(u16, u16)>) -> InitFailure {
     let loaded = driver_files::loaded_firmware();
-    let (failure, mut why) = bt_config::loader_failure(f.vendor, &f.error, f.missing.clone(), &loaded, f.step);
+    let (failure, mut why) =
+        bt_config::loader_failure(f.vendor, &f.error, f.missing.clone(), &loaded, f.step, f.answered);
     // Whether the vendor's driver is there: "install it" or "its version has
     // no firmware for this adapter"
     if let Some(FirmwareFailure::Missing { folder: false, driver_installed, .. }) = &mut why {
@@ -122,7 +128,7 @@ mod tests {
     fn what_a_realtek_loader_failure_is_told_as() {
         let failure = |error: LoadError, missing: &[&str], step| {
             let missing = missing.iter().map(|m| (*m).to_owned()).collect();
-            let f = LoadFailure { vendor: "Realtek", error, missing, step };
+            let f = LoadFailure { vendor: "Realtek", error, missing, step, answered: true };
             (failed(&f, None), firmware_failure())
         };
         let unknown = LoadError::Unsupported("a Realtek chip BlueCaster does not know");
@@ -134,5 +140,14 @@ mod tests {
         let (init, why) = failure(LoadError::Timeout("firmware download"), &[], "download");
         assert_eq!(init, InitFailure::FirmwareFailed);
         assert!(matches!(why, Some(FirmwareFailure::Download { step, .. }) if step == "download"));
+        // Not one answer: no firmware failure
+        let silent = LoadFailure {
+            vendor: "Intel",
+            error: LoadError::Timeout("Read Version"),
+            missing: vec![],
+            step: "Read Version",
+            answered: false,
+        };
+        assert_eq!((failed(&silent, None), firmware_failure()), (InitFailure::NoAnswer, None));
     }
 }

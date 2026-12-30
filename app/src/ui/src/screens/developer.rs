@@ -54,6 +54,7 @@ use crate::screens::chip_tools::ChipTools;
 use crate::screens::gaia::Gaia;
 use crate::screens::hid_enable_dialog::open_peripherals_dialog;
 use crate::screens::hid_host::{HidSection, hid_off_dialog_then};
+use crate::screens::le_sink::LeSink;
 use crate::screens::measure::Measure;
 use crate::screens::more_headphones::MoreHeadphones;
 use crate::screens::own_driver_dialog::open_own_driver_dialog;
@@ -358,6 +359,7 @@ pub struct Developer {
     chip: Option<Entity<ChipTools>>,
     measure: Option<Entity<Measure>>,
     sink: Option<Entity<Sink>>,
+    le_sink: Option<Entity<LeSink>>,
     more_headphones: Option<Entity<MoreHeadphones>>,
     pc_link: Option<Entity<PcLink>>,
     gaia: Option<Entity<Gaia>>,
@@ -440,6 +442,7 @@ impl Developer {
             chip: None,
             measure: None,
             sink: None,
+            le_sink: None,
             more_headphones: None,
             pc_link: None,
             gaia: None,
@@ -475,6 +478,7 @@ impl Developer {
                 "chip" => tool(Some(Tool::Chip)),
                 "measure" => tool(Some(Tool::Measure)),
                 "sink" => tool(Some(Tool::Sink)),
+                "le-sink" => tool(Some(Tool::LeSink)),
                 "more-headphones" => tool(Some(Tool::MoreHeadphones)),
                 "pc-link" => tool(Some(Tool::PcLink)),
                 "rate-test" => tool(Some(Tool::RateTest)),
@@ -581,6 +585,9 @@ impl Developer {
         }
         if wants(Tool::Sink) != self.sink.is_some() {
             self.sink = wants(Tool::Sink).then(|| cx.new(|cx| Sink::new(window, cx)));
+        }
+        if wants(Tool::LeSink) != self.le_sink.is_some() {
+            self.le_sink = wants(Tool::LeSink).then(|| cx.new(|cx| LeSink::new(window, cx)));
         }
         if wants(Tool::MoreHeadphones) != self.more_headphones.is_some() {
             self.more_headphones = wants(Tool::MoreHeadphones).then(|| cx.new(|cx| MoreHeadphones::new(window, cx)));
@@ -737,6 +744,7 @@ impl Developer {
             Tool::Chip => t("ui.dev.chip"),
             Tool::Measure => t("ui.dev.measure"),
             Tool::Sink => t("ui.dev.sink"),
+            Tool::LeSink => t("ui.dev.le_sink"),
             Tool::MoreHeadphones => t("ui.dev.multi"),
             Tool::PcLink => t("ui.dev.pc_link"),
             Tool::Gaia => t("gaia.title"),
@@ -771,6 +779,7 @@ impl Developer {
             Tool::Chip => self.chip.clone().map_or_else(|| div().into_any_element(), |c| c.into_any_element()),
             Tool::Measure => self.measure.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
             Tool::Sink => self.sink.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
+            Tool::LeSink => self.le_sink.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
             Tool::MoreHeadphones => {
                 self.more_headphones.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element())
             }
