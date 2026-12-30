@@ -64,9 +64,7 @@ pub(crate) fn watch(state: &Arc<CoreState>, events: Receiver<ServiceEvent>) {
 /// (a cable installed by its own setup, outside BlueCaster), a burst of
 /// them (one install adds several devices) taken as one
 fn watch_audio_endpoints(state: &Arc<CoreState>) {
-    if let Ok(devices) = session_host::devices::render_devices() {
-        state.watch_cables(&devices);
-    }
+    let _ = state.look_at_outputs();
     let (tx, rx) = mpsc::channel::<()>();
     // In this process, or in the session agent (watched again by each new one)
     let _watch = match session_host::endpoints::watch_endpoints(move || {

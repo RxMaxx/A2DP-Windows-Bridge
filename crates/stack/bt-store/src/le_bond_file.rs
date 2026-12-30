@@ -13,8 +13,11 @@
 //! and rewritten encrypted.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bt_api::store::TlvStore;
+
+use crate::saver::{self, Forgetting, Saver};
 
 /// The target of this module's log lines: its path from when it was in
 /// bt-host, which the diagnostics match on
@@ -36,6 +39,10 @@ pub struct StoredLeBond {
     pub authenticated: bool,
     pub secure_connection: bool,
 }
+
+/// One change at a time of a file that no stack holds: each begins with a
+/// read. The threads of callers only, a stack's never waits here.
+static CHANGE_LOCK: Mutex<()> = Mutex::new(());
 
 const MAGIC: &[u8] = b"BTstack";
 const HEADER_LEN: usize = 8;
@@ -115,22 +122,32 @@ pub fn adapter_file(shared: &Path, local: &[u8; 6]) -> PathBuf {
 /// The adapters' bonds files beside the shared file `shared` (see
 /// [`adapter_file`]), in name order
 pub fn adapter_files(shared: &Path) -> Vec<PathBuf> {
-    let (Some(dir), Some(stem)) = (shared.parent(), shared.file_stem()) else { return Vec::new() };
-    let prefix = format!("{}_", stem.to_string_lossy());
-    let ext = shared.extension().map(|e| e.to_string_lossy().into_owned());
-    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut files: Vec<PathBuf> = read
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            let name_ok = p.file_stem().is_some_and(|s| {
-                s.to_string_lossy()
-                    .strip_prefix(&prefix)
-                    .is_some_and(|hex| hex.len() == 12 && hex.chars().all(|c| c.is_ascii_hexdigit()))
-            });
-            name_ok && p.extension().map(|e| e.to_string_lossy().into_owned()) == ext
-        })
-        .collect();
+    let Some(Ok(read)) = shared.parent().map(std::fs::read_dir) else { return Vec::new() };
+    let mut files: Vec<PathBuf> =
+        read.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| is_adapter_file(shared, p)).collect();
     files.sort();
+    files
+}
+
+fn is_adapter_file(shared: &Path, file: &Path) -> bool {
+    let Some(stem) = shared.file_stem() else { return false };
+    let prefix = format!("{}_", stem.to_string_lossy());
+    let name_ok = file.file_stem().is_some_and(|s| {
+        s.to_string_lossy()
+            .strip_prefix(&prefix)
+            .is_some_and(|hex| hex.len() == 12 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+    });
+    name_ok && file.extension() == shared.extension()
+}
+
+/// [`adapter_files`] with those that still wait for the disk
+pub(crate) fn adapter_files_to_come(shared: &Path) -> Vec<PathBuf> {
+    // First these: they are in the folder once they wait no more
+    let mut files = saver::not_written_yet();
+    files.retain(|f| f.parent() == shared.parent() && is_adapter_file(shared, f));
+    files.extend(adapter_files(shared));
+    files.sort();
+    files.dedup();
     files
 }
 
@@ -140,21 +157,31 @@ pub fn adapter_files(shared: &Path) -> Vec<PathBuf> {
 /// `BtHost::forget_le_bond`). Returns how many were dropped; a
 /// missing file has none.
 pub fn forget(path: &Path, addr: &[u8; 6]) -> std::io::Result<usize> {
-    forget_except(path, None, addr)
+    // Dropped last, which waits for the disk
+    let saver = Saver::running();
+    let _forgetting = Forgetting::begin();
+    forget_except(path, None, addr, saver.as_ref())
 }
 
 /// [`forget`], but the file `held` (the one a running stack holds and
 /// deletes from itself) is left alone. A file that cannot be changed does
 /// not keep the bond in the files after it: every file is tried, then the
-/// first error is returned.
-pub fn forget_except(path: &Path, held: Option<&Path>, addr: &[u8; 6]) -> std::io::Result<usize> {
+/// first error is returned. With a `saver` its thread writes the files, and
+/// logs a write that fails. The caller has a [`Forgetting`] from before the
+/// stack deleted the bond.
+pub fn forget_except(
+    path: &Path,
+    held: Option<&Path>,
+    addr: &[u8; 6],
+    saver: Option<&Arc<Saver>>,
+) -> std::io::Result<usize> {
     let mut dropped = 0;
     let mut failed = None;
-    for file in std::iter::once(path.to_path_buf()).chain(adapter_files(path)) {
+    for file in std::iter::once(path.to_path_buf()).chain(adapter_files_to_come(path)) {
         if Some(file.as_path()) == held {
             continue;
         }
-        match forget_in(&file, addr) {
+        match forget_in(&file, addr, saver) {
             Ok(n) => dropped += n,
             Err(e) => failed = failed.or(Some(e)),
         }
@@ -170,13 +197,14 @@ pub fn forget_except(path: &Path, held: Option<&Path>, addr: &[u8; 6]) -> std::i
 /// the shared file `shared` for an adapter that has none yet (None: the
 /// adapter is not known). Err as [`read`].
 pub fn read_for_adapter(shared: &Path, local: Option<&[u8; 6]>) -> std::io::Result<Vec<StoredLeBond>> {
-    match local.map(|l| adapter_file(shared, l)).filter(|own| own.exists()) {
+    match local.map(|l| adapter_file(shared, l)).filter(|own| saver::exists(own)) {
         Some(own) => read(&own),
         None => read(shared),
     }
 }
 
-fn forget_in(path: &Path, addr: &[u8; 6]) -> std::io::Result<usize> {
+fn forget_in(path: &Path, addr: &[u8; 6], saver: Option<&Arc<Saver>>) -> std::io::Result<usize> {
+    let _one = CHANGE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let data = match crate::secret_files::read(path) {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -187,7 +215,10 @@ fn forget_in(path: &Path, addr: &[u8; 6]) -> std::io::Result<usize> {
     kept.retain(|(t, v)| !(is_bond_tag(*t) && entry(v).is_some_and(|b| b.addr == *addr)));
     let dropped = before - kept.len();
     if dropped > 0 {
-        crate::secret_files::write(path, &format(&kept))?;
+        match saver {
+            Some(_) => saver::save(saver, path, format(&kept), write),
+            None => crate::secret_files::write(path, &format(&kept))?,
+        }
     }
     Ok(dropped)
 }
@@ -197,6 +228,13 @@ fn forget_in(path: &Path, addr: &[u8; 6]) -> std::io::Result<usize> {
 pub struct TlvFile {
     path: PathBuf,
     entries: Vec<(u32, Vec<u8>)>,
+    /// None: a change waits until the file is written
+    saver: Option<Arc<Saver>>,
+}
+
+fn write(path: &Path, data: &[u8]) -> Result<(), ()> {
+    crate::secret_files::to_disk(path, data)
+        .map_err(|e| tracing::error!(target: LOG_TARGET, "LE Audio: cannot write the bonds file: {e}"))
 }
 
 impl TlvFile {
@@ -212,7 +250,13 @@ impl TlvFile {
         };
         let bonds = entries.iter().filter(|(t, _)| is_bond_tag(*t)).count();
         tracing::info!(target: LOG_TARGET, "LE Audio: {bonds} bond(s) loaded");
-        TlvFile { path: path.to_path_buf(), entries }
+        TlvFile { path: path.to_path_buf(), entries, saver: None }
+    }
+
+    /// Changes from now on wait for no disk
+    pub fn saved_by(mut self, saver: Option<Arc<Saver>>) -> TlvFile {
+        self.saver = saver;
+        self
     }
 
     /// The bonds of the adapter with the public address `local`
@@ -222,7 +266,7 @@ impl TlvFile {
     /// them; another adapter re-pairs a device whose keys were not its own.
     pub fn open_for_adapter(shared: &Path, local: &[u8; 6]) -> TlvFile {
         let path = adapter_file(shared, local);
-        if path.exists() {
+        if saver::exists(&path) {
             let file = TlvFile::open(&path);
             tracing::info!(target: LOG_TARGET, "LE Audio: the bonds of this adapter, its own file");
             return file;
@@ -237,9 +281,7 @@ impl TlvFile {
     }
 
     fn save(&self) {
-        if let Err(e) = crate::secret_files::write(&self.path, &format(&self.entries)) {
-            tracing::error!(target: LOG_TARGET, "LE Audio: cannot write the bonds file: {e}");
-        }
+        saver::save(self.saver.as_ref(), &self.path, format(&self.entries), write);
     }
 }
 
@@ -535,5 +577,44 @@ mod tests {
         assert!(file.entries.is_empty());
         assert!(!adapter_file(&shared, &[0x33; 6]).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    mod fuzz {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+            /// Any file; what is kept of it is written so that it is read the
+            /// same
+            #[test]
+            fn any_file(
+                parts in proptest::collection::vec((0u32..4, 0usize..100, any::<u8>(), 0u8..12), 0..12),
+                cut in any::<prop::sample::Index>(),
+                magic in 0u8..12,
+            ) {
+                let mut f = if magic == 0 { b"BTstick\0".to_vec() } else { b"BTstack\0".to_vec() };
+                for (tag, len, fill, damage) in parts {
+                    f.extend((u32::from_be_bytes(*b"BTD\0") + tag).to_be_bytes());
+                    // One in twelve lies about its length
+                    let told = if damage == 0 { u32::from(fill) << 24 } else { len as u32 };
+                    f.extend(told.to_be_bytes());
+                    let mut value = vec![fill; len];
+                    // An address type that is one
+                    if let Some(kind) = value.get_mut(4..8) {
+                        kind.copy_from_slice(&[fill & 1, 0, 0, 0]);
+                    }
+                    f.extend(value);
+                }
+                if magic < 6 {
+                    f.truncate(cut.index(f.len() + 1));
+                }
+                let kept = entries(&f);
+                prop_assert_eq!(entries(&format(&kept)), kept);
+                parse(&f);
+            }
+        }
     }
 }

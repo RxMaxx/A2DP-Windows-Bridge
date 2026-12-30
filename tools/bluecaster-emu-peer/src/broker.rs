@@ -8,8 +8,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 /// Connection Complete, Connection Request, Disconnection Complete,
-/// Encryption Change
-const LINK_EVENTS: [&str; 4] = ["0x03", "0x04", "0x05", "0x08"];
+/// Encryption Change, Synchronous Connection Complete
+const LINK_EVENTS: [&str; 5] = ["0x03", "0x04", "0x05", "0x08", "0x2c"];
 
 type Counts = BTreeMap<String, u64>;
 
@@ -57,7 +57,8 @@ pub fn summary(entries: &[Value]) -> Value {
             let (to, event) = (text(out, "to"), text(out, "event"));
             count(&mut ways, format!("{from} -> {to}"));
             if from == "controller" && LINK_EVENTS.contains(&event) {
-                count(events.entry(event).or_default(), to.into());
+                let nobody = || Counts::from(["bluecaster", "windows"].map(|to| (to.to_string(), 0)));
+                count(events.entry(event).or_insert_with(nobody), to.into());
             }
             let status = out["status"].as_str().unwrap_or("0x00");
             if to == "windows" && from == "windows" && status != "0x00" {
@@ -80,6 +81,12 @@ pub fn summary(entries: &[Value]) -> Value {
     })
 }
 
+/// How many packets went out with all these fields, each by name
+pub fn told(entries: &[Value], fields: &[(&str, String)]) -> usize {
+    let fits = |out: &&Value| fields.iter().all(|(name, value)| text(out, name) == value);
+    entries.iter().flat_map(outputs).filter(fits).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,12 +104,14 @@ mod tests {
         let expected = json!({
             "packets": 3,
             "ways": {"windows -> windows": 1, "controller -> bluecaster": 1},
-            "events": {"0x04": {"bluecaster": 1}},
+            "events": {"0x04": {"bluecaster": 1, "windows": 0}},
             "unanswered": {"command 0x2017": 1},
             "unanswered_count": 1,
             "refused": {"0x0405 status 0x0c": 1},
         });
         assert_eq!(summary(&entries), expected);
+        assert_eq!(["bluecaster", "windows"].map(|to| told(&entries, &[("to", to.into())])), [1, 1]);
+        assert_eq!(told(&entries, &[("to", "windows".into()), ("status", "0x0d".into())]), 0);
         assert!(matches(&entries[0], Some("windows"), Some("0x0405")));
         assert!(!matches(&entries[0], Some("controller"), None));
         assert!(!matches(&entries[2], None, Some("0x0405")));

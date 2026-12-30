@@ -1132,7 +1132,7 @@ pub fn repair(instance_id: &str, goal: RepairGoal) -> Result<RepairOutcome, Driv
         before.status.problem,
         before.status.need_restart
     );
-    let ladder = if before.status.working() {
+    let ladder = if !goal.needed(&before.status) {
         tracing::info!("driver: the device runs already; nothing to repair");
         LadderOutcome::default()
     } else {
@@ -1470,6 +1470,17 @@ fn uninstall_own_package(path: &[u16; 260]) -> bool {
 /// The published names (oemNN.inf) of every installed package of
 /// BlueCaster's own driver, any version. Read-only.
 fn own_packages() -> Vec<String> {
+    published_packages(driver_info::version::is_own_package)
+}
+
+/// Whether the driver store has a package for `hardware_id`, of any
+/// version. Without administrator rights; read-only.
+pub fn package_installed(hardware_id: &str) -> bool {
+    !published_packages(|inf| inf.hardware_ids().iter().any(|id| id.eq_ignore_ascii_case(hardware_id))).is_empty()
+}
+
+/// The published names of the installed packages whose INF `is_wanted`
+fn published_packages(is_wanted: impl Fn(&crate::inf::Inf) -> bool) -> Vec<String> {
     let Some(entries) = windows_dir().and_then(|d| std::fs::read_dir(format!(r"{d}\INF")).ok()) else {
         return Vec::new();
     };
@@ -1477,7 +1488,7 @@ fn own_packages() -> Vec<String> {
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|name| generated_package::published_name(name))
-        .filter(|name| installed_inf(name).is_some_and(|inf| driver_info::version::is_own_package(&inf)))
+        .filter(|name| installed_inf(name).is_some_and(|inf| is_wanted(&inf)))
         .collect()
 }
 

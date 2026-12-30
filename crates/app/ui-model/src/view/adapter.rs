@@ -24,10 +24,12 @@ pub fn chip_setting(s: &Settings) -> ChipSetting<'_> {
 }
 
 /// The adapters BlueCaster can use first (WinUSB), the ones without a driver
-/// and then the ones it cannot use at all last
+/// and then the ones it cannot use at all last, after them what is no
+/// Bluetooth adapter
 pub fn usable_first(list: &[AdapterInfo]) -> Vec<AdapterInfo> {
     let rank = |a: &AdapterInfo| {
-        (if adapter_supported(a) { 0 } else { 3 })
+        (if a.not_bluetooth() { 6 } else { 0 })
+            + (if adapter_supported(a) { 0 } else { 3 })
             + match a.driver {
                 DriverKind::Winusb | DriverKind::OwnDriver => 0,
                 DriverKind::None => 2,
@@ -40,15 +42,11 @@ pub fn usable_first(list: &[AdapterInfo]) -> Vec<AdapterInfo> {
     sorted
 }
 
-fn hex4(n: u16) -> String {
-    format!("{n:04X}")
-}
-
 /// The adapter BlueCaster has open (AdapterState::active, which the core
 /// takes from this list): the listed one with its VID:PID on WinUSB, and of
 /// two such the one at `instance` (AdapterState::active_instance)
 pub fn is_active_adapter(a: &AdapterInfo, active: Option<&ActiveAdapter>, instance: Option<&str>) -> bool {
-    active.is_some_and(|active| a.vid == active.vid && a.pid == active.pid && a.driver.usable())
+    active.is_some_and(|active| a.vid == active.vid && a.pid == active.pid && a.usable())
         && instance.is_none_or(|i| a.instance_id.eq_ignore_ascii_case(i))
 }
 
@@ -76,7 +74,7 @@ pub fn adapter_use_button(
     active: Option<&ActiveAdapter>,
     instance: Option<&str>,
 ) -> Option<UseButton> {
-    if !a.driver.usable() {
+    if !a.usable() {
         return None;
     }
     if is_chosen_adapter(a, chosen) {
@@ -90,13 +88,13 @@ pub fn adapter_use_button(
 
 /// A chosen adapter that is not on WinUSB (unplugged, or its driver changed)
 pub fn chosen_missing(list: &[AdapterInfo], chosen: &str) -> bool {
-    !chosen.trim().is_empty() && !list.iter().any(|a| a.driver.usable() && is_chosen_adapter(a, chosen))
+    !chosen.trim().is_empty() && !list.iter().any(|a| a.usable() && is_chosen_adapter(a, chosen))
 }
 
 /// The buttons choosing the adapter to use show: once two are on WinUSB or
 /// while one is chosen
 pub fn show_choice(list: &[AdapterInfo], chosen: &str) -> bool {
-    list.iter().filter(|a| a.driver.usable()).count() > 1 || !chosen.trim().is_empty()
+    list.iter().filter(|a| a.usable()).count() > 1 || !chosen.trim().is_empty()
 }
 
 /// `s` without the first " (0x0BDA:0xA729)" (any case)
@@ -139,7 +137,9 @@ pub fn adapter_name(a: &AdapterInfo) -> String {
     let name = a.windows_name.as_deref().map(str::trim).unwrap_or_default();
     if name.is_empty() {
         let chip = without_unsupported(&without_usb_ids(&a.display_name)).trim().to_owned();
-        if a.vendor.is_empty() || chip.to_lowercase().starts_with(&a.vendor.to_lowercase()) {
+        // One that is no USB device has a name, whoever made it
+        let unknown = a.vendor == "Unknown" && a.usb_id().is_none();
+        if a.vendor.is_empty() || unknown || chip.to_lowercase().starts_with(&a.vendor.to_lowercase()) {
             return chip;
         }
         return format!("{} {chip}", a.vendor);
@@ -176,6 +176,16 @@ pub fn adapter_title(a: &AdapterInfo, s: &Settings) -> String {
     adapter_title_in(a, &s.adapter_labels)
 }
 
+/// [`adapter_title_in`] with the address, or the USB ID while the address is
+/// not known: two adapters can share a name
+pub fn adapter_choice_label(a: &AdapterInfo, labels: &BTreeMap<String, String>) -> String {
+    let title = adapter_title_in(a, labels);
+    match a.address.clone().or_else(|| a.usb_id()) {
+        Some(at) => format!("{title} · {at}"),
+        None => title,
+    }
+}
+
 /// [`adapter_title`] from Settings.adapter_labels alone
 pub fn adapter_title_in(a: &AdapterInfo, labels: &BTreeMap<String, String>) -> String {
     label_in(a, labels).map(str::to_owned).unwrap_or_else(|| adapter_name(a))
@@ -194,13 +204,14 @@ pub fn set_adapter_label(s: &mut Settings, a: &AdapterInfo, label: &str) {
     }
 }
 
-/// "8C:88:4B:46:DD:AE | 0BDA:A729 | v5.1": what is known of it
+/// "8C:88:4B:46:DD:AE | 0BDA:A729 | v5.1": what is known of it, and nothing
+/// for an adapter that is no USB device until its address is
 pub fn adapter_ids(a: &AdapterInfo) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(address) = a.address.as_deref().filter(|s| !s.is_empty()) {
         parts.push(address.to_owned());
     }
-    parts.push(format!("{}:{}", hex4(a.vid), hex4(a.pid)));
+    parts.extend(a.usb_id());
     if let Some(v) = a.bt_version.as_deref().filter(|s| !s.is_empty()) {
         parts.push(format!("v{v}"));
     }
@@ -340,6 +351,12 @@ pub fn package_line(a: &AdapterInfo, name: &str) -> String {
         Some(g) => format!("{} ({}, {})", g.published, g.original, g.provider),
         None => name.to_string(),
     }
+}
+
+/// What restoring the original driver means for the device. BlueCaster never
+/// streams through one that is no Bluetooth adapter, before or after.
+pub fn restore_explain(a: &AdapterInfo) -> &'static str {
+    if a.not_bluetooth() { "error.adapter_not_bluetooth" } else { "ui.adapter.restore_explain" }
 }
 
 /// Why "Restore original driver" will leave the adapter on WinUSB although
@@ -772,6 +789,15 @@ mod tests {
         let known = AdapterInfo { bt_version: Some("5.1".into()), ..addressed };
         assert_eq!(adapter_ids_hint(&known), None);
         assert_eq!(adapter_ids(&known), "00:E0:4C:23:99:87 | 0BDA:A729 | v5.1");
+        // Linux's own adapter that is no USB device: its name in the
+        // system, and no made-up USB ID
+        let system = AdapterInfo { vid: 0, pid: 0, ..adapter("Bluetooth adapter (hci0)", "Unknown") };
+        assert_eq!(adapter_name(&system), "Bluetooth adapter (hci0)");
+        assert_eq!(adapter_ids(&system), "");
+        assert_eq!(adapter_choice_label(&system, &BTreeMap::new()), "Bluetooth adapter (hci0)");
+        let used = AdapterInfo { address: known.address.clone(), bt_version: known.bt_version.clone(), ..system };
+        assert_eq!(adapter_ids(&used), "00:E0:4C:23:99:87 | v5.1");
+        assert_eq!(adapter_choice_label(&used, &BTreeMap::new()), "Bluetooth adapter (hci0) · 00:E0:4C:23:99:87");
         // The driver in two names only, whatever the manufacturer
         assert_eq!(driver_text(DriverKind::Bluetooth).text, "Original driver");
         assert_eq!(driver_text(DriverKind::Other).text, "Original driver");
@@ -850,6 +876,38 @@ mod tests {
         assert!(show_choice(&[rtl.clone(), winusb("B", 3, 4)], ""));
         let windows = AdapterInfo { driver: DriverKind::Bluetooth, ..winusb("B", 3, 4) };
         assert!(!show_choice(&[rtl, windows], " "));
+    }
+
+    #[test]
+    fn a_network_adapter_on_winusb_says_so_and_cannot_be_chosen() {
+        let network = AdapterInfo {
+            instance_id: "NET".into(),
+            health: Some(ipc::AdapterHealth {
+                issue: ipc::AdapterIssue::NotBluetooth,
+                message: Msg::new("error.adapter_not_bluetooth"),
+                fix: None,
+            }),
+            ..winusb("NET", 0x0BDA, 0x8152)
+        };
+        let line = health_line(&network, false).unwrap();
+        assert!(line.text.contains("not a Bluetooth adapter"), "{}", line.text);
+        assert_eq!(line.fix, None);
+        assert!(network.driver.usable() && !network.usable());
+        // The restore dialog promises no streaming through it either
+        assert_eq!(restore_explain(&network), "error.adapter_not_bluetooth");
+        assert_eq!(restore_explain(&winusb("A", 1, 2)), "ui.adapter.restore_explain");
+        // No button on it, nor on a real one for its sake
+        let real = winusb("A", 1, 2);
+        assert_eq!(adapter_use_button(&network, "", None, None), None);
+        assert_eq!(adapter_use_button(&network, "NET", None, None), None);
+        assert!(!show_choice(&[network.clone(), real.clone()], ""));
+        assert!(chosen_missing(std::slice::from_ref(&network), "NET"));
+        // It comes last, and the setup leaves it out
+        let ids = |l: Vec<AdapterInfo>| l.into_iter().map(|a| a.instance_id).collect::<Vec<_>>();
+        assert_eq!(ids(usable_first(&[network.clone(), real.clone()])), ["A", "NET"]);
+        assert_eq!(ids(crate::view::setup::supported_first(&[network.clone(), real])), ["A"]);
+        assert!(crate::view::setup::chosen_adapter(std::slice::from_ref(&network), Some("NET")).is_none());
+        assert!(crate::view::setup::needs_setup(&[crate::profile::new_profile()], &[network]));
     }
 
     // ---- adapter firmware (the card's rules) ----

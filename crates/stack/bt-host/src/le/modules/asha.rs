@@ -18,7 +18,7 @@
 //! so a hearing aid that stalls never delays the audio.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -48,6 +48,9 @@ const DATA_LENGTH: u8 = 167;
 /// busy with another command, this many times
 const UPDATE_RETRY_MS: u32 = 20;
 const UPDATE_TRIES: u32 = 50;
+/// A volume the link has no room for is written again after this, so often
+const VOLUME_RETRY_MS: u32 = 10;
+const VOLUME_TRIES: u32 = 100;
 
 /// What the encode thread and the BTstack thread share of one channel
 #[derive(Default)]
@@ -163,23 +166,46 @@ struct VolumeState {
     /// Muted ([`BtHost::asha_mute`]): the hearing aids are at -128, and a
     /// new level waits for the unmute
     muted: std::sync::atomic::AtomicBool,
+    /// Counts the volumes written: one that still waits for the link gives
+    /// way to a newer one
+    writes: Arc<AtomicU32>,
 }
 
 impl VolumeState {
     /// Writes `volume` to each hearing aid of the stream
     fn write(&self, poster: &LePoster, volume: i8) {
         let targets = self.targets.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let value = [volume as u8];
+        let writes = self.writes.clone();
+        let number = writes.fetch_add(1, Ordering::AcqRel) + 1;
         poster.post(move |ctx| {
-            for (device, handle) in targets {
-                if let Some(con) = ctx.device(device).filter(|d| d.connected()).map(|d| d.acl) {
-                    let status = ctx.stack().gatt_write_without_response(con, handle, &value);
-                    if status != 0 {
-                        debug!("ASHA: device {device}: volume not written (0x{status:02x})");
-                    }
-                }
+            for target in targets {
+                write_volume(ctx, target, volume, (writes.clone(), number), VOLUME_TRIES);
             }
         });
+    }
+}
+
+/// Writes the volume of one hearing aid, again a little later while the
+/// link takes no packet: the audio may fill the adapter's buffers
+fn write_volume(
+    ctx: &mut LeCtx<'_>,
+    target: (LeDeviceId, u16),
+    volume: i8,
+    (writes, number): (Arc<AtomicU32>, u32),
+    tries: u32,
+) {
+    let (device, handle) = target;
+    if writes.load(Ordering::Acquire) != number {
+        return;
+    }
+    let Some(con) = ctx.device(device).filter(|d| d.connected()).map(|d| d.acl) else { return };
+    match ctx.stack().gatt_write_without_response(con, handle, &[volume as u8]) {
+        0 => {}
+        btstack_sys::consts::GATT_CLIENT_BUSY if tries > 1 => {
+            let again = move |ctx: &mut LeCtx<'_>| write_volume(ctx, target, volume, (writes, number), tries - 1);
+            ctx.run_after(VOLUME_RETRY_MS, Box::new(again));
+        }
+        status => warn!("ASHA: device {device}: volume not written (0x{status:02x})"),
     }
 }
 

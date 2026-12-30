@@ -12,6 +12,8 @@ english_only: true
 - **Verified on real hardware**:
   - classic HFP: mSBC and Auto on the UB500 + WH-1000XM4 (2026-11-08), and the
     microphone on a Qualcomm FastConnect 7800 (2026-12-20, #979)
+  - Auto over six days on an ASUS USB-BT600 + OnePlus Bullets Wireless Z3 with
+    3.1.9 (#1212)
   - LE Audio: the microphone on several adapters (#498, #641, #686), and Auto on
     an MT7922 + WH-1000XM6 with 3.1.6 (2026-12-15, #674)
 - See [Verified](#verified) and the
@@ -178,7 +180,7 @@ In `app/src/core/src/cli.rs`, "Headset microphone":
   value, on. In an `--le-audio` run: the conversational configuration.
 - **`--mic-output <name|path.wav>`**: a render device by id or part of its
   friendly name, or a WAV file to write. Defaults to the Windows default
-  output.
+  output, on Linux to BlueCaster's own microphone (below).
 - **`--voice-codec <cvsd|msbc|lc3_swb>`** and **`--mic-rate <hz>`**: see
   [Choosing the microphone's codec](#choosing-the-microphones-codec-issue-86).
 - **`--headset-mic-toggle <on_s>,<off_s>[,<on_s>,<off_s>...]`** (development /
@@ -273,8 +275,8 @@ How the plan uses the rate:
   microphone preset (`ui/codec_dev.rs`, `Profile::le_mic_preset`).
 - **CLI**: `--voice-codec`, `--mic-rate`.
 - **Emulator**:
-  - `run_test.py --voice lc3swb-msbc`: the HF offers LC3-SWB, mSBC is chosen;
-  - `--le-audio mic-rate-16k`: 16 kHz chosen from 16 / 32 kHz.
+  - `bluecaster-emu-test voice/lc3swb-msbc`: the HF offers LC3-SWB, mSBC is chosen;
+  - `bluecaster-emu-test le-audio/mic-rate-16k`: 16 kHz chosen from 16 / 32 kHz.
 
 ## Auto mode
 
@@ -333,7 +335,9 @@ stateDiagram-v2
   - It applies the hysteresis below and wakes the session on each change.
   - On hardware (XM4, 5 cycles), Auto detected a recording 52-76 ms after it
     started (150-190 ms with the tick).
-- **The poll** (Developer > Stream > Codec settings > Microphone "Auto: look for
+  - On Linux, the watcher asks BlueCaster's own microphone, which PipeWire
+    tells of each change (see `mic_output` below).
+- **The poll** (Windows and macOS; Developer > Stream > Codec settings > Microphone "Auto: look for
   recording apps only every 200 ms", `DevOverrides::auto_mic_tick_poll`):
   checks on every session tick (200 ms), with a full look-up each time, as
   BlueCaster did before the watcher. `AUTO_POLL` (150 ms) is the shortest time
@@ -388,7 +392,7 @@ stateDiagram-v2
     after the recording.
 - **The emulator** cannot test the detection: there are no Windows capture
   sessions there.
-  - `run_test.py --voice cvsd-auto` runs `--headset-mic auto` with a WAV
+  - `bluecaster-emu-test voice/cvsd-auto` runs `--headset-mic auto` with a WAV
     output. It checks Auto's "an application records" log line in addition
     to the cvsd checks.
   - The pairing rule and the hysteresis are unit-tested
@@ -408,7 +412,8 @@ stateDiagram-v2
   `audio-render`, `dsp`, `rtrb`, `tracing`, `sbc-voice-sys` / `lc3-sys`
   (codecs), `thiserror`.
 - audio-render's dependencies: `wasapi`, `win-sys` (COM apartment, MMCSS),
-  `test-signal`, `rtrb`, `tracing`, `thiserror`; on macOS `cpal` and `resample`.
+  `test-signal`, `rtrb`, `tracing`, `thiserror`; on macOS `cpal` and `resample`;
+  on Linux `pipewire`, `audio-devices` and `resample`.
 - `voice_link` is in `OWN_TARGETS` in `app/src/core/src/logging.rs`.
   audio-render logs under voice-link's targets (`voice_link::render`,
   `voice_link::wav`, `voice_link::signal_out`).
@@ -481,9 +486,12 @@ impl MicTarget {
     pub fn device_id(&self) -> &str;     // "" for a file
     pub fn nth(&self, n: u32) -> MicTarget; // x.wav, x-2.wav, ... for later LE streams
 }
-/// id, friendly-name part, ".wav" path; None / "": the default output.
+/// id, friendly-name part, ".wav" path; None / "": own_microphone(), else
+/// the default output.
 /// None when there is no output device at all.
 pub fn resolve_mic_output(spec: Option<&str>) -> Option<MicTarget>;
+/// Linux: the input device BlueCaster makes; None elsewhere
+pub fn own_microphone() -> Option<MicTarget>;
 /// profiles::mic_output_conflicts against the default output now
 pub fn mic_conflict(target: &MicTarget, source: &SourceRequest) -> Option<&'static str>;
 pub enum MicOutput { Device(Renderer), Wav(WavSink) }
@@ -500,6 +508,26 @@ impl MicOutput {
 - **LE session**: opens it at the microphone's LC3 rate when the stream starts
   (`le_stream::LeMicPath`). The le-decode thread's `PcmOut` is a small adapter
   around the `PcmProducer`.
+- **On Linux**, the default output is the PipeWire input device
+  `bluecaster-microphone` ("BlueCaster Microphone"), `audio_devices::OwnMicrophone`.
+  - It is its own recording side (`paired_capture_device`), so the default input
+    switch works. The switch may come before the device exists: PipeWire keeps
+    the choice, and the device takes over once it is there.
+  - It is not in the list of input devices that BlueCaster can send.
+  - The device exists as long as anything holds it: Auto's watcher for the
+    whole stream, and the open voice link. An app can therefore choose it
+    before the headphones' microphone is on. It stays the same device when the
+    voice link opens and closes, so the app keeps recording, with silence in
+    between.
+  - An app records when a stream linked to the device is in PipeWire's state
+    "running". Level meters (`stream.monitor`, `resample.peaks`), such as the
+    one in a desktop's sound settings, do not count.
+  - `session-host` (`portable/own_microphone.rs`) plays the voice to the
+    device: silence until the prefill is there, then a speed that follows the
+    queue's level (at most 0.5 % faster or slower), because the headphones and
+    PipeWire have separate clocks. No sample is repeated or left out for that,
+    which would click. After a restart of PipeWire, the watcher adds the device
+    again.
 
 ## SCO transport (crates `hci-transport`, `win-sys`, `btstack-sys`)
 
@@ -617,8 +645,9 @@ Write SCO PCM Int once per start, right after HCI init. The bytes are in
 `bt-chips/src/broadcom_voice.rs`. This has not been tested on real hardware yet.
 
 Tests: `bt-stack-host/src/tests/voice.rs` runs whole calls, also over
-`UsbTransport` on its in-memory adapter. `tools/emu/usb_voice_test.py` runs
-the emulator's voice cases over usbfs on Linux.
+`UsbTransport` on its in-memory adapter. The `usb` suite of
+[`bluecaster-emu-test`](emu-test-dev.md#linux-own-bluetooth) runs four of the
+voice cases over usbfs on Linux.
 
 ## HFP audio (crate `bt-host`)
 
@@ -988,49 +1017,25 @@ stack:
 - **CLI**: the LE flow (`cli.rs` `le_run`) uses the same `le_mic_target` /
   `start_mic` and prints "Microphone: LC3 at N Hz -> <target>".
 
-## Emulator (tools/emu)
+## Emulator
 
 ### HFP
 
-`emu_sink.py --hfp [cvsd|msbc|lc3swb]` adds an HF role (`hfp_audio.py`:
-`HfpEmuController`, `HfSide`; Bumble `HfProtocol`, HF SDP record, codec
-list).
+The [test runner](emu-test-dev.md#their-microphone) has the voice cases in its
+suite `voice`: `bluecaster-emu-test "voice/*"`. The virtual adapters support
+BR/EDR and carry SCO and eSCO ([details](virtual-controller-dev.md#voice)).
+BTstack therefore turns on synchronous flow control. BTstack then fills all 8
+of the adapter's SCO buffers, which adds 60 ms of delay to BlueCaster's audio.
 
-- It accepts the AG's audio connection, sinks SCO and sends a 1.5 kHz tone
-  back.
-- For mSBC / LC3-SWB, the tone is four frames from BlueCaster's own encoders
-  (`tools/emu/voice_frames.py`). They are generated by `cargo run -p
-  voice-link --example emu_voice_frames` and checked by
-  `voice-link/tests/emu_frames.rs`.
+The headphones send a 1.5 kHz tone as their microphone audio. For mSBC and LC3-SWB,
+the tone is four frames from BlueCaster's own encoders
+(`tools/bluecaster-emu-headset/src/voice_frames.rs`). `cargo run -p voice-link
+--example emu_voice_frames` prints them, and `voice-link/tests/emu_frames.rs`
+checks them.
 
-Emulator facts:
+### The voice cases
 
-- **BTstack's non-H2 SCO path on TCP**:
-  - The emulated controller lists Write Synchronous Flow Control Enable.
-    (`hfp_audio.py` would turn it on and send Number Of Completed Packets per
-    SCO packet.)
-  - But its features say "no BR/EDR" (octet 4 bit 5, Bumble's default), so
-    `hci_classic_supported()` is false during HCI init.
-  - BTstack therefore skips its classic init steps, the SCO commands
-    included. The HCI captures have no 0x0C2F / 0x0C5B, with or without
-    voice.
-  - BTstack then paces SCO by the packets it receives (`sco_tx_ready`), which
-    the controller sends in its 7.5 ms interval.
-  - Packets per second each way: 267 (CVSD), 133 (mSBC, LC3-SWB).
-  - So the emulator cannot show the SCO init commands. Its captures do show
-    SCO hidden at work: octet 10 of Read Local Supported Commands as BTstack
-    saw it is 0xF4 with voice, 0xE4 without.
-- **eSCO only** on the bus. Synchronous Connection Complete reports interval
-  12 slots, window 2, 60-byte packets. BTstack picks S4 (CVSD) and T2 (mSBC,
-  LC3-SWB).
-- **HF variants**:
-  - `cvsd`: no codec negotiation;
-  - `msbc`: offers CVSD + mSBC;
-  - `lc3swb`: offers CVSD + mSBC + LC3-SWB.
-
-### `run_test.py --voice`
-
-`run_test.py --voice [<case> ...]` (base port + 400) runs `--headset-mic --mic-output <out>/mic.wav`. It checks:
+The `voice` suite runs `--headset-mic --mic-output <out>/mic.wav`. It checks:
 
 - the negotiated codec in both logs;
 - SCO both ways in both captures;
@@ -1057,16 +1062,17 @@ The other cases:
 | `cvsd-auto` | `--headset-mic auto` |
 | `lc3swb-msbc`, `lc3swb-cvsd` | `--voice-codec` picks a lower codec than the HF offers |
 | `msbc-gain` | `--mic-gain 6` |
+| `cvsd-noise-suppression` | `--mic-noise-suppression`, with synthetic speech and constant background noise instead of the tone. The speech in mic.wav must match the source. The noise in the pauses must be at least 12 dB quieter |
 | `msbc-agent`, `cvsd-agent-killed` | The microphone output runs in the session agent, and the agent is killed |
 | `msbc-pc-link`, `msbc-pc-link-agent` | A paired sending PC uses the microphone |
 
 ### LE
 
-- `emu_le_audio_sink.py --mic [SINKS]` (1-based sink numbers, default all)
-  and `--mic-rates` add a Source PAC, source contexts and a source ASE.
+- `bluecaster-emu-le-headset --microphone HZ[,HZ]` adds a Source PAC, source
+  contexts and a source ASE.
 - The source ASE sends a 1 kHz tone (frames from the ignored test
   `mic_frames` in `crates/codecs/codec-lc3/src/lib.rs`).
-- The `run_test.py --le-audio` cases in `le_audio_tests/mic.py`
+- The `mic-*` cases of the `le-audio` suite
   run `--headset-mic --mic-output <out>/mic.wav`. They check:
   - the planned microphone preset;
   - Receiver Start / Stop Ready;
@@ -1202,6 +1208,42 @@ How it was measured:
   same ~180-210 packets of status 2 and ~0.27 s of silence, 3 cycles each.
   They were tried with a temporary result-code call in the shim, not kept.
 
+### Auto in everyday use (user report, 3.1.9, issue #1212)
+
+ASUS USB-BT600 (RTL8761C, WinUSB) + OnePlus Bullets Wireless Z3, Windows 10.
+The figures come from six days of logs. The return to music was not checked by
+ear every time.
+
+- **Switching**: 291 of 291 recordings went from A2DP to mSBC and back to AAC
+  at 250 kbps. USB alt 1 was selected each time, and alt 0 at the end.
+  - Recording detected to eSCO up: median 72 ms, longest 819 ms.
+  - End of recording decided to A2DP resumed: median 72 ms, longest 946 ms.
+- **Packets**: 3,673,539 SCO packets received, 0 marked bad, 2,654 mSBC frames
+  concealed.
+- **Longest link**: 90 min 20 s. 333.3 packets/s received, 0 marked bad, 2,364
+  frames concealed (0.3 %).
+
+The same user later ran the missing tests with a develop-v3.x build of
+2026-12-29. A phone played a repeating test signal near the microphone, and
+another program recorded CABLE Output.
+
+- **CVSD**: the audio connection opened 3 of 3 times, about 3 min 11 s in
+  total (8 kHz, eSCO, alt 2, 48-byte payloads). The signal is in all three
+  recordings. Each close went back to alt 0, and AAC resumed. One SCO write
+  failed with 0x57 at the first open, none at the other two.
+- **70 minutes of mSBC**: one link of 70 min 8 s with 420 render reports of
+  10 s. The renderer had 0 underruns and 0 overflows. It dropped 87 samples and
+  repeated 573, a correction of -7.3 ppm for an estimated clock difference of
+  -8.9 ppm. The signal is in every 10 s of the recording.
+- **Link loss**: with the headphones shielded, SCO and ACL ended with 0x08
+  (Connection Timeout). Auto opened the voice link again 2.2 s after the
+  headphones had reconnected, and the signal came back at CABLE Output.
+- **Still open**: nobody listened to the recordings, so "no clicks" is not
+  confirmed. They contain short peaks, often a multiple of 50 ms apart. Their
+  source is unknown. On a walk at the edge of the range, all 4,002 mSBC frames
+  of 30 s were concealed although none of the 10,005 SCO packets was marked
+  bad. The cause is unknown.
+
 ## Not verified / hardware checklist
 
 Checked so far on the UB500 + WH-1000XM4 (mSBC, full speed, one link):
@@ -1212,6 +1254,15 @@ Checked so far on the UB500 + WH-1000XM4 (mSBC, full speed, one link):
 - 12 (accepted, no call UI)
 - 13 (one on/off cycle, and Auto's two record / stop cycles)
 - 14 (12 s, not an hour)
+
+Also checked on an ASUS USB-BT600 (#1212, see
+[above](#auto-in-everyday-use-user-report-319-issue-1212)):
+
+- 2 and 3 with CVSD (alt 2, 48-byte payloads). For 4, only that one write
+  failed with 0x57 at the first open
+- 13 (291 on/off cycles in Auto, and one link loss)
+- 14 (70 minutes of mSBC, with the drift counters and a recording of CABLE
+  Output), except that nobody has listened for clicks
 
 Still open, in this order:
 
@@ -1304,10 +1355,11 @@ Still open, in this order:
 
 ## Open questions / risks
 
-- **WinUSB isochronous** is measured on one full speed adapter (RTL8761BU,
-  alt 1, one mSBC link). A FastConnect 7800 also carries voice (2026-12-20,
-  #979). Not verified: CVSD (alt 2 / 48-byte packets), two links, and the
-  Intel / MediaTek loaders with voice.
+- **WinUSB isochronous** is measured on one full speed adapter (RTL8761BU, alt
+  1, one mSBC link). A FastConnect 7800 also carries voice (2026-12-20, #979),
+  and so does an ASUS USB-BT600 (#1212), with mSBC (alt 1) and with CVSD (alt 2,
+  48-byte packets). Not verified: two links, and the Intel / MediaTek loaders
+  with voice.
 - **No call state**: the AG opens HFP audio with
   `hfp_ag_establish_audio_connection` and no call state. The WH-1000XM4
   accepts it silently. Other headphones may refuse or show a call UI, and
@@ -1573,8 +1625,9 @@ Easy-MIC-Booster (same author, MIT OR Apache-2.0).
   dialog has one switch for everything and four sliders: Gain, Noise
   suppression, Noise gate and Compressor (left end: Off, except for Gain).
   Sliders save when let go.
-- **Emulator**: `run_test.py --voice msbc-gain` (`--mic-gain 6`: mic.wav's
-  tone 6 dB louder). With `--mic-noise-suppression`, the steady 1.5 kHz test
-  tone is removed (as noise), so no case checks it.
+- **Emulator**: `bluecaster-emu-test voice/msbc-gain` (`--mic-gain 6`: mic.wav's
+  tone 6 dB louder). Noise suppression removes the steady 1.5 kHz test tone, so
+  `voice/cvsd-noise-suppression` uses synthetic speech with constant background noise
+  (`tools/bluecaster-emu-headset/src/speech.rs`).
 - **Not verified**: real headsets (the sound of noise suppression on CVSD's
   narrow band, the gate's hold on speech), CPU on slow ARM64 machines.

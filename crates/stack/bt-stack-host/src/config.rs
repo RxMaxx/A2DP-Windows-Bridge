@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use bt_api::A2dpSetup;
+use bt_config::HidConfig;
 use bt_hci::UsbNeeds;
 use bt_hci::capture::HciCapture;
 use bt_stack::ThreadPriority;
@@ -43,10 +44,10 @@ pub struct LeAudio {
 /// | bt-config | here |
 /// |:--|:--|
 /// | `local_name`, `link_key_file`, `media_payload_limit`, `capture`, `a2dp` | the same |
-/// | `afh` (`AfhSource`) | `channels`: a closure over its `classify`, with an empty controller history (this stack does not read the controller's map) |
+/// | `afh` (`AfhSource`) | `channels`: a closure over its `classify` |
 /// | `le_audio`, `le_keys`, `asha` | `le` |
 /// | `battery`, `voice` | the same |
-/// | `hid` | none: this role answers "not available" |
+/// | `hid` | the same; its LE devices need `le` |
 /// | `intel_loader`, `mediatek_loader`, `qualcomm_loader`, `atheros_loader`, `realtek_*`, `broadcom_*`, `firmware_dir`, `firmware_adapter`, `on_loader` | `firmware` |
 pub struct HostConfig {
     /// The adapter's Bluetooth name, as headphones show it
@@ -62,6 +63,10 @@ pub struct HostConfig {
     /// Which channels Bluetooth leaves to Wi-Fi. None: the controller
     /// decides alone.
     pub channels: Option<Box<dyn ChannelChooser>>,
+    /// The adapter is an RTL8761BU, whatever firmware it runs. What a
+    /// packet's report tells of its tries, and when a map of channels comes
+    /// into force, was measured on no other chip.
+    pub rtl8761bu: bool,
     /// Raises the priority of the stack's thread
     pub thread_priority: Option<ThreadPriority>,
     /// Firmware the adapter needs first
@@ -72,6 +77,8 @@ pub struct HostConfig {
     pub battery: bool,
     /// The headset microphone's voice link is offered
     pub voice: bool,
+    /// Keyboards and mice of this list may connect. None: none may.
+    pub hid: Option<HidConfig>,
     /// What a USB transport is told
     pub usb: UsbNeeds,
 }
@@ -85,11 +92,13 @@ impl HostConfig {
             capture: HciCapture::new(),
             a2dp,
             channels: None,
+            rtl8761bu: false,
             thread_priority: None,
             firmware: None,
             le: None,
             battery: false,
             voice: false,
+            hid: None,
             usb: UsbNeeds::default(),
         }
     }

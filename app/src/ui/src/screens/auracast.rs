@@ -25,8 +25,8 @@ use ui_model::t;
 use ui_model::view::auracast::{
     Arrangement, Channels, Choices, DeviceNames, Latency, MAX_BIGS, PairMode, Quality, ReceiverPick, SOURCE_SETTLE_MS,
     Session, SingleLayout, Source, SourceParams, arrangements, auracast_adapter_choices,
-    auracast_assist_adapter_choices, followable, receiver_options, settled_source, show_adapter, source_of_info,
-    source_options, source_params,
+    auracast_assist_adapter_choices, followable, followed_source, receiver_options, settled_source, show_adapter,
+    source_of_info, source_options, source_params,
 };
 
 use crate::app;
@@ -47,6 +47,9 @@ pub struct AuracastSession {
     names: DeviceNames,
     /// The last broadcast started was asked for (auracast.last_start)
     restored: bool,
+    /// The last broadcast's source as the core had it when last known here:
+    /// the core follows its device over a driver update
+    core_source: Option<Source>,
     _follow: Subscription,
 }
 
@@ -79,6 +82,7 @@ fn session(core: &Entity<Core>, cx: &mut App) -> Entity<AuracastSession> {
             s: Session::default(),
             names: DeviceNames::new(),
             restored: false,
+            core_source: None,
             _follow: follow,
         }
     });
@@ -294,6 +298,7 @@ impl Auracast {
         cx.spawn_in(window, async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
             let Ok(Some(last)) = task.await else { return };
             let Some(mut c) = Choices::from_start(&last) else { return };
+            let source = c.source.clone();
             let name = match &last {
                 Method::StreamStartBroadcast { source_id: Some(id), source_name: Some(n), .. } => {
                     Some((id.clone(), n.clone()))
@@ -301,6 +306,9 @@ impl Auracast {
                 _ => None,
             };
             let _ = this.update_in(cx, |this, window, cx| {
+                this.session.update(cx, |s, _| {
+                    s.core_source.get_or_insert(source);
+                });
                 let untouched = {
                     let now = &this.session.read(cx).choices;
                     *now == Choices { follow: now.follow, ..Choices::default() }
@@ -418,6 +426,12 @@ impl Auracast {
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let outputs = outputs.await.ok();
             let inputs = inputs.await.ok();
+            // After the lists: reading them has the core follow the devices
+            let Ok(last) = this.update(cx, |_, cx| app::request::<Option<Method>>(Method::AuracastLastStart, cx))
+            else {
+                return;
+            };
+            let last = last.await.ok().flatten().as_ref().and_then(Source::from_start);
             let _ = this.update(cx, |this, cx| {
                 this.session.update(cx, |s, _| {
                     for d in outputs.iter().chain(inputs.iter()).flatten() {
@@ -430,10 +444,25 @@ impl Auracast {
                 if let Some(list) = inputs {
                     this.inputs = list;
                 }
+                if let Some(now) = last {
+                    this.follow_device(now, cx);
+                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The last broadcast's source is `now` in the core: the form follows
+    /// its device to a new ID ([`followed_source`])
+    fn follow_device(&mut self, now: Source, cx: &mut Context<Self>) {
+        let s = self.session.read(cx);
+        let before = s.core_source.as_ref();
+        let followed = before.and_then(|b| followed_source(&s.choices.source, b, &now, &self.outputs, &self.inputs));
+        self.session.update(cx, |s, _| s.core_source = Some(now));
+        if let Some(source) = followed {
+            self.set(cx, |c| c.source = source);
+        }
     }
 
     /// The core keeps "follow" between broadcasts and windows: the switch shows it
@@ -500,7 +529,8 @@ impl Auracast {
             .detach();
             return;
         }
-        let sent = self.params_of(&session.read(cx).choices.source, cx);
+        let source = session.read(cx).choices.source.clone();
+        let sent = self.params_of(&source, cx);
         let request = session.update(cx, |s, cx| {
             s.s.asking = true;
             s.s.failed = None;
@@ -519,7 +549,9 @@ impl Auracast {
         cx.spawn(async move |_, cx: &mut AsyncApp| {
             let ok = task.await.is_some();
             session.update(cx, |s, cx| {
-                if !ok {
+                if ok {
+                    s.core_source = Some(source);
+                } else {
                     s.s.mine = false;
                 }
                 s.s.asking = false;
@@ -580,6 +612,9 @@ impl Auracast {
                 });
                 return;
             }
+            let _ = this.update(cx, |this, cx| {
+                this.session.update(cx, |s, _| s.core_source = Some(source.clone()));
+            });
             // A source that cannot be captured: the broadcast goes on with
             // the one before, which its stream info then still names
             cx.background_executor().timer(Duration::from_millis(SOURCE_SETTLE_MS)).await;

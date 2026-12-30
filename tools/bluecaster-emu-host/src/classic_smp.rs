@@ -2,7 +2,7 @@
 //! the link key, and tell each other who they are over LE (Core Vol 3 Part H,
 //! 2.4.2.5, 3.6.1 and Part C, 14.1).
 
-use crate::smp::{Features, IDENTITY, code, reason};
+use crate::smp::{CT2, Features, IDENTITY, code, reason};
 use crate::wire::reversed;
 use crate::{Address, Event, Host, crypto};
 
@@ -21,8 +21,6 @@ pub enum LeKeys {
 
 /// Bits of the key distribution: the long term key is made on both sides
 const LONG_TERM_KEY: u8 = 0x01;
-/// The link key is made into the long term key with h7
-const CT2: u8 = 0x20;
 
 pub(crate) struct Deriving {
     /// This host asked for it

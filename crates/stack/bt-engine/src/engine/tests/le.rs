@@ -38,6 +38,7 @@ impl Sim {
             le: true,
             battery: false,
             voice: false,
+            hid: false,
             random: |b| b.fill(0x5A),
         });
         e.start();
@@ -149,8 +150,32 @@ fn a_device_is_heard_connected_and_read() {
     assert_eq!(s.told(), Some(Told::Gatt { id: 8, result: Err(0x1F) }));
     assert_eq!(s.told(), Some(Told::Disconnected { handle: H, reason: 0x08 }));
     assert!(s.e.le_links().is_empty());
-    s.e.le_pair(T0, H);
+    s.e.le_pair(T0, H, false);
     assert!(matches!(s.told(), Some(Told::Paired { result: Err(Failure::LinkDown(_)), .. })));
+}
+
+#[test]
+fn the_background_scan_makes_way_for_a_link() {
+    let quiet = ScanTiming { interval: 0x100, window: 0x18 };
+    let mut s = Sim::new();
+    s.e.le_background_scan(T0, Some(quiet));
+    s.run();
+    assert_eq!(s.opcodes(), [0x200B, 0x200C]);
+    let report: [&[u8]; 3] = [&[2, 1, 0, 0], &WIRE, &[0, 0xC4]];
+    s.event(0x3E, &report);
+    assert!(matches!(s.told(), Some(Told::Heard(r)) if r.addr == PEER));
+    // Whoever scans gets the reports
+    s.e.le_scan(T0, true, SCAN);
+    s.event(0x3E, &report);
+    assert!(matches!(s.told(), Some(Told::Report(_))));
+    s.e.le_stop_scan(T0);
+    s.run();
+    s.opcodes();
+    s.e.le_connect(T0, PEER, SCAN, PARAMS, Duration::from_secs(8));
+    s.run();
+    assert_eq!(s.opcodes(), [0x200C, 0x200D]);
+    s.event(0x3E, &[&[1, 0, 0x40, 0, 0, 0], &WIRE, &[24, 0, 0, 0, 0xF4, 1, 0]]);
+    assert_eq!(s.opcodes()[..2], [0x200B, 0x200C]);
 }
 
 #[test]
@@ -172,17 +197,106 @@ fn what_arrives_before_the_link_is_told_of_waits() {
 fn a_pairing_that_the_link_ends_is_told_before_its_end() {
     let mut s = Sim::new();
     s.le_connected();
-    s.e.le_pair(T0, H);
+    s.e.le_pair(T0, H, false);
     assert_eq!(s.sent().1, 6);
     s.event(0x05, &[&[0, 0x40, 0, 0x13]]);
     let result = Err(Failure::LinkDown(0x13));
-    assert_eq!(s.told(), Some(Told::Paired { handle: H, result }));
+    assert_eq!(s.told(), Some(Told::Paired { handle: H, by_device: false, result }));
     assert_eq!(s.told(), Some(Told::Disconnected { handle: H, reason: 0x13 }));
     s.e.le_connect(T0, PEER, SCAN, PARAMS, Duration::from_secs(8));
     s.e.le_cancel_connect(T0);
     s.run();
     s.event(0x3E, &[&[1, 2, 0, 0, 0, 0], &WIRE, &[0; 7]]);
     assert_eq!(s.told(), Some(Told::ConnectFailed { peer: PEER, failure: ConnectFailure::Cancelled }));
+}
+
+const SINK: LeAddr = LeAddr { random: true, addr: BdAddr([0xDA, 5, 4, 3, 2, 1]) };
+
+fn advertise(s: &mut Sim) {
+    s.e.le_accept(T0, Connectable { set: 9, addr: SINK.addr, interval: (0xA0, 0xF0), data: vec![2, 1, 6] });
+    s.run();
+    assert_eq!(s.opcodes(), [0x2036, 0x2035, 0x2037, 0x2039]);
+}
+
+/// A device connects to this side, as a central
+fn accepted(s: &mut Sim) {
+    advertise(s);
+    s.event(0x3E, &[&[1, 0, 0x40, 0, 1, 0], &WIRE, &[24, 0, 0, 0, 0xF4, 1, 0]]);
+    assert_eq!(s.told(), Some(Told::Accepted { handle: H, peer: PEER, interval: 24 }));
+}
+
+/// The controller asks for the key named so; the answer
+fn key_asked(s: &mut Sim, rand: [u8; 8], ediv: u16) {
+    let rand: Vec<u8> = rand.into_iter().rev().collect();
+    s.event(0x3E, &[&[5, 0x40, 0], &rand, &ediv.to_le_bytes()]);
+}
+
+#[test]
+fn a_device_connects_pairs_and_comes_back_with_its_key() {
+    let mut s = Sim::new();
+    accepted(&mut s);
+    // The device: another Security Manager
+    let mut device = smp::Smp::new(|b| b.fill(0x11));
+    device.on_link_up(H, true, PEER, SINK);
+    device.pair(T0, H, smp::Transport::Le { cross: true }, false);
+    let theirs = loop {
+        match device.next_output() {
+            Some(smp::Output::Frame { frame, .. }) => s.data(H, 6, &frame[4..]),
+            Some(smp::Output::Encrypt { key, .. }) => {
+                key_asked(&mut s, [0; 8], 0);
+                let mut reply = s.commands.pop().unwrap();
+                reply[5..].reverse();
+                assert_eq!((&reply[..5], &reply[5..]), (&[0x1A, 0x20, 18, 0x40, 0][..], &key[..]));
+                s.event(0x08, &[&[0, 0x40, 0, 1]]);
+                device.on_encrypted(T0, H, Ok(()));
+            }
+            Some(smp::Output::Paired { result, .. }) => break result.unwrap(),
+            Some(o) => panic!("{o:?}"),
+            None => {
+                let (H, 6, pdu) = s.sent() else { panic!() };
+                device.on_message(T0, H, &pdu, None);
+            }
+        }
+    };
+    let Some(Told::Paired { handle: H, by_device: true, result: Ok(ours) }) = s.told() else { panic!() };
+    // The keys are for the address advertised, and none for BR/EDR
+    assert_eq!((ours.ltk, theirs.identity, ours.link_key), (theirs.ltk, Some(SINK), None));
+    assert!(ours.ltk.is_some());
+
+    // The next time the layer above is asked for the key
+    let mut s = Sim::new();
+    accepted(&mut s);
+    key_asked(&mut s, [1, 2, 3, 4, 5, 6, 7, 8], 9);
+    let asked = Told::KeyAsked { handle: H, peer: PEER, ediv: 9, rand: [1, 2, 3, 4, 5, 6, 7, 8] };
+    assert_eq!((s.told(), s.opcodes()), (Some(asked), vec![]));
+    s.e.le_key_reply(T0, H, ours.ltk);
+    s.run();
+    assert_eq!(s.opcodes(), [0x201A]);
+    s.event(0x08, &[&[0, 0x40, 0, 1]]);
+    assert_eq!(s.told(), Some(Told::Encrypted { handle: H, result: Ok(()) }));
+}
+
+#[test]
+fn nobody_connects_once_the_advertising_ended() {
+    let mut s = Sim::new();
+    advertise(&mut s);
+    s.e.le_stop_accept(T0, 9);
+    s.run();
+    assert_eq!(s.opcodes(), [0x2039, 0x203C]);
+    s.event(0x3E, &[&[1, 0, 0x40, 0, 1, 0], &WIRE, &[24, 0, 0, 0, 0xF4, 1, 0]]);
+    assert_eq!((s.told(), s.opcodes()), (None, vec![0x0406]));
+}
+
+#[test]
+fn as_an_le_device_this_side_is_not_found_by_br_edr() {
+    let mut s = Sim::new();
+    for (on, scans) in [(true, 0), (false, 2)] {
+        s.e.set_le_only(on);
+        s.e.set_le_only(on);
+        s.run();
+        assert_eq!(s.commands, [vec![0x1A, 0x0C, 1, scans]]);
+        s.commands.clear();
+    }
 }
 
 /// Answers the question for the fixed channels

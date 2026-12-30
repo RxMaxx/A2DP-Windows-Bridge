@@ -172,6 +172,13 @@ pub fn send_media_key(key: Key, dry_run: bool) {
     crate::host().send_media_key(key, dry_run)
 }
 
+/// The user turned the headphones' buttons on: macOS asks for the permission
+/// that they need. Other systems need none.
+pub fn ask_for_media_keys() {
+    #[cfg(target_os = "macos")]
+    system::ask_for_media_keys();
+}
+
 /// A media key in this process: pressed (SendInput), or only logged
 pub(crate) fn press_key(key: Key, dry_run: bool) {
     if dry_run {

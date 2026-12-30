@@ -214,9 +214,13 @@ impl Store {
                 return only(Change::State);
             }
             // The window closes (the shell ends this process); not state.
-            // Headphone buttons and serial data are for other clients: not
-            // state, no revision
-            Event::UiClose | Event::MediaButton(_) | Event::RfcommData(_) | Event::RfcommClosed(_) => {
+            // Headphone buttons and serial data are for other clients, and
+            // a notification is the application's: not state, no revision
+            Event::UiClose
+            | Event::MediaButton(_)
+            | Event::Notification(_)
+            | Event::RfcommData(_)
+            | Event::RfcommClosed(_) => {
                 return only(Change::Nothing);
             }
             _ => {}
@@ -259,6 +263,7 @@ impl Store {
             Event::V1Running(v) => snap.v1_running = v,
             Event::Verbose(v) => snap.verbose = v,
             Event::Crashes(v) => snap.crashes = v,
+            Event::WorksReport(v) => snap.works_report = v,
             Event::AudioEndpoints(v) => snap.audio_endpoints = v,
             Event::HidDevices(v) => snap.hid_devices = v,
             Event::HidCandidates(v) => snap.hid_candidates = v,
@@ -269,12 +274,16 @@ impl Store {
             }
             Event::HidHealth(v) => snap.hid_health = v,
             Event::Sink(v) => snap.sink = v,
+            Event::LeSink(v) => snap.le_sink = v,
             Event::Outputs(v) => snap.outputs = v,
             Event::OutputsChannel(v) => snap.outputs_channel = v,
             Event::PcLink(v) => snap.pc_link = v,
             Event::Gaia(v) => snap.gaia = v,
             Event::RateTest(v) => snap.rate_test = v,
             Event::HotkeysFailed(v) => snap.hotkeys_failed = v,
+            Event::DesktopKeys(v) => snap.desktop_keys = v,
+            Event::Tray(b) => snap.tray = b,
+            Event::TrayMenu(m) => snap.tray_menu = Some(m),
             _ => return false,
         }
         true
@@ -595,13 +604,15 @@ mod tests {
         assert!(snap(&s).scanning);
     }
 
-    /// Not state and no revision either: closing the window, serial data
+    /// Not state and no revision either: closing the window, a notification,
+    /// serial data
     #[test]
     fn ignores_events_that_are_not_state() {
         let mut s = Store::new();
         send(&mut s, snapshot_msg(5, sample_snapshot()));
         for ev in [
             json!({"kind": "ui_close"}),
+            json!({"kind": "notification", "value": {"title": "Headphones", "text": "LDAC", "url": null}}),
             json!({"kind": "rfcomm_closed", "value": {"channel_id": 1, "reason": "remote"}}),
         ] {
             let applied = s.on_message(event(9, ev));

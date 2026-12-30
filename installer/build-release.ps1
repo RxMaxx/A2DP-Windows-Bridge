@@ -257,8 +257,10 @@ if ($doPrograms) {
         'third-party/BTstack-LICENSE.txt'         = Join-Path $ext 'btstack/LICENSE'
         'third-party/libldac-LICENSE.txt'         = Join-Path $ext 'libldac/LICENSE'
         'third-party/libldac-NOTICE.txt'          = Join-Path $ext 'libldac/NOTICE'
-        # The Bluedroid SBC encoder in BTstack (ported to Rust) is Apache-2.0
-        # without a licence file of its own; libldac's LICENSE is the full text
+        'third-party/libldacdec-LICENSE.txt'      = Join-Path $ext 'libldacdec/LICENSE'
+        # The Bluedroid SBC encoder in BTstack (ported to Rust) and the LHDC V5
+        # decoder are Apache-2.0 without a licence file of their own; libldac's
+        # LICENSE is the full text
         'third-party/Apache-2.0.txt'              = Join-Path $ext 'libldac/LICENSE'
         'third-party/fdk-aac-NOTICE.txt'          = Join-Path $ext 'fdk-aac/NOTICE'
         'third-party/libopenaptx-LGPL-2.1.txt'    = Join-Path $ext 'libopenaptx/COPYING'

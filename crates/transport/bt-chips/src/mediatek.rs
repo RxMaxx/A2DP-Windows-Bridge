@@ -45,7 +45,7 @@
 //! MediaTek card has it even after the adapter moved to WinUSB. The MT7663
 //! driver installs its patch as a plain file instead.
 
-mod mt7663;
+pub(crate) mod mt7663;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -173,14 +173,14 @@ const SETTLE_MS: u32 = 100;
 
 /// One section to send: the 52 bytes of its map, its data
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Section {
+pub(crate) struct Section {
     spec: Vec<u8>,
     data: Vec<u8>,
 }
 
 /// A firmware file as `chip` takes it: the sections with data, in the order
 /// to send them. Err: why the file is not one
-fn parse_firmware(file: &[u8], chip: u16) -> Result<Vec<Section>, &'static str> {
+pub(crate) fn parse_firmware(file: &[u8], chip: u16) -> Result<Vec<Section>, &'static str> {
     let count_at = HEADER_SIZE + 12;
     let count = file.get(count_at..count_at + 4).ok_or("too short for a MediaTek firmware header")?;
     let count = u32::from_le_bytes([count[0], count[1], count[2], count[3]]) as usize;
@@ -951,7 +951,7 @@ pub fn from_windows_driver(name: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
 
     use super::*;
@@ -1150,6 +1150,12 @@ mod tests {
     }
 
     const NAME: &str = "BT_RAM_CODE_MT7925_1_1_hdr.bin";
+
+    /// A chip that takes the files, and the loader with them (crate::fuzz)
+    pub(crate) fn working() -> (Box<dyn SimController>, Box<dyn crate::bringup::ChipLoader>) {
+        let files = files(&[600, 300]);
+        (Box::new(Chip::new()), Box::new(Loader::new(Box::new(move |name| files.get(name).cloned()))))
+    }
 
     fn run(chip: &mut Chip, files: HashMap<String, Vec<u8>>) -> sim::SimRun {
         let mut loader = Loader::new(Box::new(move |name| files.get(name).cloned()));
@@ -1389,7 +1395,7 @@ mod tests {
 
     /// A file with these maps (offset, size, download size, type) and
     /// section data that tells its offset
-    fn file_with_maps(maps: &[(u32, u32, u32, u32)]) -> Vec<u8> {
+    pub(crate) fn file_with_maps(maps: &[(u32, u32, u32, u32)]) -> Vec<u8> {
         let len = maps.iter().map(|&(offset, size, _, _)| (offset + size) as usize).max().unwrap();
         let mut f: Vec<u8> = (0..len).map(|n| (n * 7 + n / 251) as u8).collect();
         f[..HEADER_SIZE + GLOBAL_SIZE + maps.len() * SECTION_MAP_SIZE].fill(0);

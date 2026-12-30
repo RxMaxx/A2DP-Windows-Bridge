@@ -3,7 +3,7 @@
 //! - [`usb::UsbTransport`]: a USB Bluetooth controller (HCI over USB,
 //!   "H2") through a [`usb_link::UsbLink`]: WinUSB (macOS: IOKit, Linux:
 //!   usbfs) through `nusb`, or on Windows BlueCaster's own driver
-//! - [`tcp::TcpH4`]: H4 over TCP to a virtual controller (tools/emu)
+//! - [`tcp::TcpH4`]: H4 over TCP to a virtual controller (bluecaster-emu)
 //! - [`hci_socket::HciSocketTransport`]: a controller the system's own
 //!   driver runs (Linux), over an HCI socket
 //! - [`shared::SharedRadio`]: a USB controller shared with Windows' BLE
@@ -32,7 +32,7 @@ pub mod usb_link;
 pub use hci_socket::HciSocketTransport;
 #[cfg(debug_assertions)]
 pub use source::EmulatedShare;
-pub use source::{Transport, TransportConfig};
+pub use source::{StandIn, Transport, TransportConfig};
 pub use tcp::TcpH4;
 pub use usb::{UsbCandidate, UsbSelector, UsbTransport, usb_backend};
 pub use usb_link::LinkMethod;
@@ -47,6 +47,10 @@ static THREAD_PRIORITY_HOOK: std::sync::OnceLock<ThreadPriorityHook> = std::sync
 
 pub fn set_thread_priority_hook(hook: ThreadPriorityHook) {
     let _ = THREAD_PRIORITY_HOOK.set(hook);
+    // Every completion comes through this one thread. On Windows, that is
+    // usb_link::winusb::set_completion_pool.
+    #[cfg(target_os = "linux")]
+    nusb::event_thread::on_start(|| thread_priority("USB completion thread"));
 }
 
 fn thread_priority(thread: &'static str) -> Option<Box<dyn std::any::Any>> {

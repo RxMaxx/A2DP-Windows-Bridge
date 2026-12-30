@@ -10,7 +10,7 @@
 //! A command left without any answer would hold BTstack's command slot for
 //! good (BTstack has no command timeout once HCI is up): RSSI, AFH and every
 //! later command would stop. A controller can list a command and still never
-//! answer it (Bumble with Read Remote Version). After [`COMMAND_TIMEOUT`]
+//! answer it (one did so with Read Remote Version). After [`COMMAND_TIMEOUT`]
 //! with no Command Complete / Status of any kind, [`LinkTracker::overdue`]
 //! counts the command as unsupported for this HCI session and the app frees
 //! the slot (see `HostApp::link_command_timeout`).
@@ -40,6 +40,15 @@ pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_millis(1500);
 /// 1.5 s for the reading once the stream is set up.
 pub(crate) const CENTRAL_WAIT: Duration = Duration::from_millis(1000);
 
+/// The poll interval a stream asks for ([`LinkRead::ShortPoll`]), in µs, and
+/// the token rate that goes with it, in bytes/s. An RTL8761BU refuses both a
+/// shorter one and a stream's real rate (0x2D, QoS Rejected).
+const SHORT_POLL_US: u32 = 7500;
+const SHORT_POLL_TOKEN_RATE: u32 = 20_000;
+
+/// HCI event: QoS Setup Complete
+const HCI_EVENT_QOS_SETUP_COMPLETE: u8 = 0x0D;
+
 /// A reading of a link, or a setting given to it again
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LinkRead {
@@ -66,10 +75,16 @@ pub(crate) enum LinkRead {
     /// Sniff allowed again, as at connection set-up: the stream stopped,
     /// or a voice link is up
     SniffOn,
+    /// QoS Setup with a short latency, once a stream starts. A central
+    /// polls an idle link every 40 slots (25 ms) unless asked for less, and
+    /// an RTL8761BU sends nothing before that poll, also when audio came in
+    /// meanwhile: each time its queue ran dry the next packet waited about
+    /// 21 ms with the air free
+    ShortPoll,
 }
 
 impl LinkRead {
-    const ALL: [LinkRead; 8] = [
+    const ALL: [LinkRead; 9] = [
         LinkRead::PiconetClock,
         LinkRead::FailedContacts,
         LinkRead::LinkQuality,
@@ -78,6 +93,7 @@ impl LinkRead {
         LinkRead::PacketTypes,
         LinkRead::SniffOff,
         LinkRead::SniffOn,
+        LinkRead::ShortPoll,
     ];
 
     fn opcode(self) -> u16 {
@@ -89,6 +105,7 @@ impl LinkRead {
             LinkRead::SupervisionTimeout => HCI_OPCODE_READ_LINK_SUPERVISION_TIMEOUT,
             LinkRead::PacketTypes => HCI_OPCODE_CHANGE_CONNECTION_PACKET_TYPE,
             LinkRead::SniffOff | LinkRead::SniffOn => HCI_OPCODE_WRITE_LINK_POLICY_SETTINGS,
+            LinkRead::ShortPoll => HCI_OPCODE_QOS_SETUP,
         }
     }
 
@@ -102,6 +119,7 @@ impl LinkRead {
             LinkRead::SupervisionTimeout => (11, 0),
             LinkRead::PacketTypes => (1, 6),
             LinkRead::SniffOff | LinkRead::SniffOn => (5, 2),
+            LinkRead::ShortPoll => (4, 6),
         }
     }
 
@@ -115,6 +133,7 @@ impl LinkRead {
             LinkRead::PacketTypes => stack.cmd_restore_acl_packet_types(handle),
             LinkRead::SniffOff => stack.cmd_allow_sniff(handle, false),
             LinkRead::SniffOn => stack.cmd_allow_sniff(handle, true),
+            LinkRead::ShortPoll => stack.cmd_qos_setup(handle, SHORT_POLL_TOKEN_RATE, SHORT_POLL_US),
         }
     }
 }
@@ -295,6 +314,15 @@ impl LinkTracker {
         }
     }
 
+    /// The stream that started runs on a controller that leaves an idle link
+    /// alone until its next poll ([`LinkRead::ShortPoll`]). Only the central
+    /// sets the poll interval.
+    pub fn short_poll(&mut self, handle: Option<u16>) {
+        if let Some(h) = handle.filter(|h| self.links.get(h).is_some_and(|acl| acl.d.central != Some(false))) {
+            self.queue(LinkRead::ShortPoll, h);
+        }
+    }
+
     /// The stream stopped (suspended, closed, or its link is going down):
     /// sniff as the headphones like it
     pub fn stream_stopped(&mut self, handle: Option<u16>) {
@@ -453,6 +481,13 @@ impl LinkTracker {
             self.in_flight = None;
         }
         match ev {
+            HCI_EVENT_QOS_SETUP_COMPLETE => {
+                match u8_at(p, 2) {
+                    Some(ERROR_CODE_SUCCESS) => tracing::info!("link details: poll interval of 7.5 ms accepted"),
+                    status => tracing::info!("link details: short poll interval refused ({status:02X?})"),
+                }
+                false
+            }
             HCI_EVENT_COMMAND_COMPLETE => {
                 let (Some(opcode), Some(status)) = (le16(p, 3), u8_at(p, 5)) else { return false };
                 if opcode == HCI_OPCODE_READ_LOCAL_SUPPORTED_COMMANDS {
@@ -934,6 +969,30 @@ mod tests {
         // No link, or another one: nothing
         t.stream_stopped(None);
         t.stream_started(Some(0x0C));
+        assert!(t.reads.is_empty());
+    }
+
+    #[test]
+    fn a_stream_asks_once_for_a_short_poll_interval() {
+        let mut t = tracker_with(0x0B, [1; 6]);
+        t.short_poll(Some(0x0B));
+        t.short_poll(Some(0x0B));
+        assert_eq!(t.reads, [(LinkRead::ShortPoll, 0x0B)]);
+        // No link, or another one: nothing
+        t.reads.clear();
+        t.short_poll(None);
+        t.short_poll(Some(0x0C));
+        assert!(t.reads.is_empty());
+        // The headphones are the central: theirs to decide
+        t.links.get_mut(&0x0B).unwrap().d.central = Some(false);
+        t.short_poll(Some(0x0B));
+        assert!(t.reads.is_empty());
+        // A controller that does not list QoS Setup (octet 4, bit 6)
+        let mut t = tracker_with(0x0B, [1; 6]);
+        let mut listed = [0xFF; 64];
+        listed[4] = 0xBF;
+        t.supported = Some(listed);
+        t.short_poll(Some(0x0B));
         assert!(t.reads.is_empty());
     }
 

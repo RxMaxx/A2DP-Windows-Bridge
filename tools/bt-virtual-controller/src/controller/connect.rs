@@ -79,8 +79,17 @@ impl Controller {
             }
             cmd::DISCONNECT => {
                 let (handle, reason) = (r.handle()?, r.u8()?);
+                if self.is_stream(handle) {
+                    self.disconnect_stream(opcode, handle, reason);
+                    return Some(());
+                }
+                if let Some(peer) = self.sync_peer_of(handle) {
+                    self.disconnect_sync(opcode, peer, reason);
+                    return Some(());
+                }
                 if let Some(peer) = self.le_peer_of(handle) {
                     self.status(opcode, error::SUCCESS);
+                    self.flush_streams_of(peer);
                     self.send(peer, Ll::Terminate { reason });
                     return Some(());
                 }
@@ -180,7 +189,8 @@ impl Controller {
         // Both page each other: one page gets through, that of the higher
         // address (a real pair settles it by chance)
         let crossed = self.connecting.pages.contains_key(&from);
-        if self.links.contains_key(&from) || crossed && self.config.address > from || !self.answers_pages(from) {
+        let connected = self.links.get(&from).is_some_and(|l| !l.peer_left);
+        if connected || crossed && self.config.address > from || !self.answers_pages(from) {
             return;
         }
         if crossed {
@@ -256,7 +266,18 @@ impl Controller {
         self.drop_link(peer, error::CONNECTION_TIMEOUT);
     }
 
-    pub(super) fn drop_link(&mut self, peer: BdAddr, reason: u8) {
+    /// The connection to `peer` is over, and this side does not notice.
+    /// False: there is none
+    pub(crate) fn miss_the_end(&mut self, peer: BdAddr) -> bool {
+        let link = self.links.get_mut(&peer);
+        link.map(|l| l.peer_left = true).is_some()
+    }
+
+    pub(crate) fn drop_link(&mut self, peer: BdAddr, reason: u8) {
+        if self.links.contains_key(&peer) {
+            // Voice needs the connection: it ends first
+            self.drop_sync_of(peer, reason);
+        }
         let Some(link) = self.links.remove(&peer) else { return };
         self.outgoing.push_back(Outgoing::Forget { peer });
         self.note(What::Disconnected { peer, handle: link.handle, reason });

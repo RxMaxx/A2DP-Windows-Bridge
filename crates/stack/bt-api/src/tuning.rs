@@ -266,3 +266,34 @@ pub fn set_le_side_names(on: bool) {
 pub fn le_side_names() -> bool {
     LE_SIDE_NAMES.load(Ordering::Relaxed)
 }
+
+/// A manual LC3 preset the codec tester injects for a "build any variant" test:
+/// the raw QoS the stream plan otherwise reads from a named preset. Held
+/// process-wide (like the Game Mode presets) and added to the plan's table only
+/// while set; a normal stream never references the reserved name, so it is inert.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CustomPreset {
+    /// The reserved name the force request references (e.g. "lc3_custom").
+    pub name: String,
+    pub rate_hz: u32,
+    /// 7500 or 10000.
+    pub frame_us: u16,
+    /// Per codec frame and channel.
+    pub octets: u16,
+    pub rtn: u8,
+    pub max_transport_latency_ms: u16,
+    pub presentation_delay_us: u32,
+}
+
+static CUSTOM_PRESETS: Mutex<Vec<CustomPreset>> = Mutex::new(Vec::new());
+
+/// Sets the manual LC3 presets the next streams add to the plan's table (the
+/// codec tester's manual panel); an empty list (the default) adds none.
+pub fn set_custom_presets(presets: Vec<CustomPreset>) {
+    *CUSTOM_PRESETS.lock().unwrap_or_else(|e| e.into_inner()) = presets;
+}
+
+/// [`set_custom_presets`]'s value.
+pub fn custom_presets() -> Vec<CustomPreset> {
+    CUSTOM_PRESETS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}

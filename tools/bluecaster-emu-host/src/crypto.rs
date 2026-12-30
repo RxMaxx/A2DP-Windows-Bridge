@@ -46,12 +46,20 @@ impl KeyPair {
     }
 }
 
-fn cmac(key: &[u8; 16], parts: &[&[u8]]) -> [u8; 16] {
+pub fn cmac(key: &[u8; 16], parts: &[&[u8]]) -> [u8; 16] {
     let mut mac = <Cmac<Aes128> as KeyInit>::new(key.into());
     for part in parts {
         mac.update(part);
     }
     mac.finalize().into_bytes().into()
+}
+
+/// The key of a coordinated set, as its members give it to those who are
+/// paired with them (sef; CSIS 1.0, 4.5). Doing it again gives the key back.
+pub fn set_key_for(long_term_key: &[u8; 16], set_key: &[u8; 16]) -> [u8; 16] {
+    let salt = cmac(&[0; 16], &[b"SIRKenc"]);
+    let mask = cmac(&cmac(&salt, &[long_term_key]), &[b"csis"]);
+    std::array::from_fn(|i| mask[i] ^ set_key[i])
 }
 
 /// The confirm value (f4). `u` and `v`: the X of the public keys
@@ -99,6 +107,18 @@ pub fn long_term_key_from(link_key: &[u8; 16], h7: bool) -> [u8; 16] {
         cmac(link_key, &[b"tmp2"])
     };
     cmac(&between, &[b"brle"])
+}
+
+/// The link key made from an LE long term key (2.4.2.4): the other way round
+pub fn link_key_from(long_term_key: &[u8; 16], h7: bool) -> [u8; 16] {
+    let between = if h7 {
+        let mut salt = [0; 16];
+        salt[12..].copy_from_slice(b"tmp1");
+        cmac(&salt, &[long_term_key])
+    } else {
+        cmac(long_term_key, &[b"tmp1"])
+    };
+    cmac(&between, &[b"lebr"])
 }
 
 /// The hash in a private address (ah)
@@ -177,6 +197,23 @@ mod tests {
         let salt = hex("000000000000000000000000746D7031");
         assert_eq!(cmac(&salt, &[&key]), hex("fb173597c6a3c0ecd2998c2a75a57011"));
         assert_ne!(long_term_key_from(&key, true), long_term_key_from(&key, false));
+    }
+
+    /// Appendix A.2 of the service's specification
+    #[test]
+    fn keys_of_sets() {
+        let long_term_key = hex("676e1b9bd448696f061ec622 3ce5ced9");
+        let set_key = hex("457d7d0921a1fd22cecd8c86dd72cccd");
+        let encrypted = set_key_for(&long_term_key, &set_key);
+        assert_eq!(encrypted, hex("170a3835e13524a07e2562 d5f25fd346"));
+        assert_eq!(set_key_for(&long_term_key, &encrypted), set_key);
+    }
+
+    #[test]
+    fn link_keys_from_long_term_keys() {
+        let key = hex("368df9bce3264b58bd066c33334fbf64");
+        assert_eq!(link_key_from(&key, true), hex("287ad379dca402530a39f1f43047b835"));
+        assert_eq!(link_key_from(&key, false), hex("bc1ca4ef633fc1bd0d8230afee388fb0"));
     }
 
     #[test]

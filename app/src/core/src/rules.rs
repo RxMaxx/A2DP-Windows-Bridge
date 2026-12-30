@@ -374,6 +374,8 @@ mod tests {
             ("peripherals", settings_call(|x| x.dev_features.peripherals = true)),
             ("pairing keys", settings_call(|x| x.dev_features.pairing_keys = true)),
             ("chip tools", settings_call(|x| x.dev_features.chip_tools = true)),
+            // Has the service read a device only administrators may open
+            ("own cable", settings_call(|x| x.dev_features.own_cable = true)),
             ("dev_log", settings_call(|x| x.dev_log.keep_days += 1)),
             ("custom firmware", settings_call(|x| x.realtek_custom_firmware = !x.realtek_custom_firmware)),
             ("chip", settings_call(|x| x.bt_chip_pid = 0x1234)),
@@ -383,6 +385,7 @@ mod tests {
             ("shared radio", settings_call(|x| x.shared_radio_enabled = true)),
             ("shared radio adapter", settings_call(|x| x.shared_radio_adapter = "8087:0033".into())),
             ("shared radio for all devices", settings_call(|x| x.shared_radio_all = true)),
+            ("shared radio with voice", settings_call(|x| x.shared_radio_voice = true)),
             (
                 "shared radio peers",
                 settings_call(|x| {

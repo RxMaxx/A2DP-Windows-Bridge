@@ -100,6 +100,9 @@ pub struct Field {
     /// Usage Page in effect at the Input item
     pub usage_page: u16,
     pub usages: Vec<UsageSpec>,
+    /// How many usages there are up to and with each entry of `usages`: a
+    /// report with thousands of values looks up a usage for each of them
+    usage_ends: Vec<u64>,
     pub logical_min: i64,
     pub logical_max: i64,
     pub flags: FieldFlags,
@@ -107,18 +110,13 @@ pub struct Field {
 
 impl Field {
     fn usage_total(&self) -> u64 {
-        self.usages.iter().map(|u| u.len()).sum()
+        self.usage_ends.last().copied().unwrap_or(0)
     }
 
-    fn usage_at(&self, mut n: u64) -> Option<u32> {
-        for spec in &self.usages {
-            let len = spec.len();
-            if n < len {
-                return Some(spec.nth(n));
-            }
-            n -= len;
-        }
-        None
+    fn usage_at(&self, n: u64) -> Option<u32> {
+        let i = self.usage_ends.partition_point(|&end| end <= n);
+        let before = i.checked_sub(1).map_or(0, |i| self.usage_ends[i]);
+        Some(self.usages.get(i)?.nth(n - before))
     }
 
     /// Usage of value `index` of a variable field: past the list, the
@@ -415,6 +413,14 @@ impl ReportDescriptor {
             count: globals.report_count,
             usage_page: globals.usage_page,
             usages: locals.usages.clone(),
+            usage_ends: locals
+                .usages
+                .iter()
+                .scan(0, |end, u| {
+                    *end += u.len();
+                    Some(*end)
+                })
+                .collect(),
             logical_min: globals.logical_min,
             logical_max,
             flags,

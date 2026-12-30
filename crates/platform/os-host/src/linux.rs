@@ -1,5 +1,5 @@
-//! os-api's roles on Linux, as far as std and the files in /proc reach. Each
-//! call is one of:
+//! os-api's roles on Linux, as far as std, the files in /proc and linux-sys
+//! reach. Each call is one of:
 //!
 //! - answered (names, uptime, the process's cost, secrets, ...);
 //! - nothing to do or to report, as only Windows has such a thing (the
@@ -13,9 +13,11 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use driver_info::usb::{UsbDevice, UsbNode};
+use linux_sys::sleep::Sleep;
+use linux_sys::thread_priority::{Level, PriorityGuard};
 use os_api::OsError;
 use os_api::adapters::{AdapterCallback, AdapterWatch, SystemController};
-use os_api::power::{PlanUsb, PowerSource, SleepCallback, SleepSetup, SleepWatch};
+use os_api::power::{PlanUsb, PowerEvent, PowerSource, SleepCallback, SleepSetup, SleepWatch};
 use os_api::process::ProAudio;
 use os_api::radios::WindowsRadio;
 use os_api::secrets::Scope;
@@ -24,9 +26,11 @@ use os_api::wifi::{AccessPoint, ScanError, WifiSurvey};
 
 use crate::linux_hci;
 use crate::linux_keystore::SecretService;
+use crate::linux_power;
 use crate::linux_text;
 use crate::linux_usb;
 use crate::linux_usb_events;
+use crate::linux_wifi;
 use crate::secret_store::{SecretStore, WithoutKeystore};
 use crate::unix::{self, MACHINE_ARM64, MACHINE_X64, NOT_IMPLEMENTED, not_yet};
 
@@ -69,6 +73,10 @@ impl os_api::Adapters for LinuxOs {
         linux_usb::may_open(Path::new(linux_usb::DEVICES), Path::new(linux_usb::NODES), instance_id)
     }
 
+    fn usb_serials(&self) -> Vec<(String, String)> {
+        linux_usb::serials(Path::new(linux_usb::DEVICES))
+    }
+
     fn watch_adapters(&self, callback: AdapterCallback) -> Result<Option<Box<dyn AdapterWatch>>, OsError> {
         linux_usb_events::watch(callback).map(|w| Some(Box::new(w) as Box<dyn AdapterWatch>)).map_err(|e| {
             let code = e.raw_os_error().unwrap_or_default().unsigned_abs();
@@ -107,15 +115,27 @@ impl os_api::Names for LinuxOs {
     }
 }
 
+/// Ends when it is dropped
+struct Watch(#[expect(dead_code, reason = "held for its Drop")] linux_sys::sleep::SleepWatch);
+
+impl SleepWatch for Watch {}
+
 impl os_api::Power for LinuxOs {
-    /// Not there yet: systemd-logind tells of sleep, over D-Bus
-    fn watch_sleep(&self, _callback: SleepCallback) -> Result<Box<dyn SleepWatch>, OsError> {
-        Err(not_yet("sleep and resume notifications"))
+    /// From systemd-logind. The system goes to sleep once the callback has
+    /// returned from a Suspend.
+    fn watch_sleep(&self, callback: SleepCallback) -> Result<Box<dyn SleepWatch>, OsError> {
+        let watch = linux_sys::sleep::SleepWatch::new(move |sleep| {
+            callback(match sleep {
+                Sleep::Starts => PowerEvent::Suspend,
+                Sleep::Ended => PowerEvent::Resume,
+            });
+        });
+        let watch = watch.map_err(|e| OsError { code: 0, text: format!("systemd-logind: {e}") })?;
+        Ok(Box::new(Watch(watch)))
     }
 
-    /// Not known yet
     fn power_source(&self) -> PowerSource {
-        PowerSource::default()
+        linux_power::source(Path::new(linux_power::SUPPLIES))
     }
 
     fn plan_usb(&self) -> PlanUsb {
@@ -131,7 +151,8 @@ impl os_api::Power for LinuxOs {
         fs::read_to_string("/proc/uptime").ok().and_then(|t| linux_text::uptime(&t)).unwrap_or_default()
     }
 
-    /// Not known yet
+    /// Not known: the kernel tells how long the computer has slept in all,
+    /// not when it last woke
     fn since_last_wake(&self) -> Option<Duration> {
         None
     }
@@ -160,9 +181,11 @@ impl os_api::Process for LinuxOs {
         Ok(())
     }
 
-    /// Not there yet: a thread's priority takes a system call, or RealtimeKit
+    /// A real-time priority, or a nice level where the system grants no more.
+    /// The error says what was tried.
     fn raise_to_pro_audio(&self) -> Result<ProAudio, OsError> {
-        Err(not_yet("real-time thread priority"))
+        let guard = PriorityGuard::raise(Level::ProAudio).map_err(|e| OsError { code: 0, text: e.to_string() })?;
+        Ok(ProAudio { task: 0, how: Some(guard.granted().to_string()), guard: Box::new(guard) })
     }
 
     fn in_service_session(&self) -> bool {
@@ -175,14 +198,16 @@ impl os_api::Process for LinuxOs {
 }
 
 impl os_api::Radios for LinuxOs {
-    /// Not there yet: BlueZ knows them
+    /// The controllers of the kernel's driver, switched on or off. Without a
+    /// name, an address or a version, which sysfs does not tell.
     fn radios(&self) -> Vec<WindowsRadio> {
-        Vec::new()
+        linux_hci::radios(Path::new(linux_hci::CONTROLLERS), Path::new(linux_hci::SWITCHES))
     }
 
-    /// Not known yet, as [`Self::radios`]
+    /// From the wireless switches (rfkill): airplane mode, a key, or the
+    /// Bluetooth switch of the desktop's settings
     fn radios_switched_on(&self) -> Option<bool> {
-        None
+        linux_hci::switched_on(Path::new(linux_hci::CONTROLLERS), Path::new(linux_hci::SWITCHES))
     }
 }
 
@@ -225,6 +250,15 @@ impl os_api::System for LinuxOs {
         unix::windows_version()
     }
 
+    /// The distribution and the kernel. Tried on Ubuntu under WSL only.
+    fn os_version(&self) -> Option<String> {
+        // os-release(5): the file in /usr/lib where /etc has none
+        let release =
+            ["/etc/os-release", "/usr/lib/os-release"].into_iter().find_map(|path| fs::read_to_string(path).ok());
+        let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").ok();
+        linux_text::version(release.as_deref(), kernel.as_deref())
+    }
+
     /// What this program was built for: Linux runs no other kind by itself
     fn native_machine(&self) -> Option<u16> {
         if cfg!(target_arch = "aarch64") {
@@ -263,13 +297,20 @@ impl os_api::System for LinuxOs {
     }
 }
 
-/// Not there yet. An error, as an empty answer would say that the PC has no
-/// Wi-Fi.
 impl os_api::Wifi for LinuxOs {
+    /// From NetworkManager. An error where that does not run: an empty answer
+    /// would say that the computer has no Wi-Fi.
     fn wifi_survey(&self) -> Result<WifiSurvey, OsError> {
-        Err(not_yet("reading the Wi-Fi channels"))
+        if !linux_wifi::there(Path::new(linux_wifi::INTERFACES)) {
+            return Ok(WifiSurvey::default());
+        }
+        let found =
+            linux_sys::wifi::interfaces().map_err(|e| OsError { code: 0, text: format!("NetworkManager: {e}") })?;
+        let interface = |i: linux_sys::wifi::Interface| linux_wifi::interface(i.name, i.connected, i.mhz);
+        Ok(WifiSurvey { interfaces: found.into_iter().map(interface).collect() })
     }
 
+    /// Not there yet: NetworkManager scans, too
     fn wifi_scan_24ghz(&self, _wait: Duration) -> Result<Vec<AccessPoint>, ScanError> {
         Err(ScanError::Failed(NOT_IMPLEMENTED))
     }

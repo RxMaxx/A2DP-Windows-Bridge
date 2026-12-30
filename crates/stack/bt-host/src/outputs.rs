@@ -41,8 +41,8 @@ use crate::media::{MediaPacket, RTP_HEADER_SIZE, StreamingFlag};
 use crate::stats::LinkStats;
 use crate::{BtHost, ConfigureError, ConnectFailure};
 
-/// The source's endpoints take slots 0..12, the A2DP sink tool's 12..21
-const FIRST_SLOT: usize = 21;
+/// The source's endpoints take slots 0..12, the A2DP sink tool's 12..23
+const FIRST_SLOT: usize = 23;
 /// Endpoints of one set (the stack's source endpoints, at most 12)
 const SLOTS_PER_OUTPUT: usize = 12;
 const L2CAP_HEADER_SIZE: usize = 4;
@@ -216,6 +216,11 @@ impl Outputs {
         for o in self.slots.iter().flatten().filter(|o| o.avrcp_cid != 0) {
             stack.avrcp_target_set_playback_status(o.avrcp_cid, status);
         }
+    }
+
+    /// Further headphones are connected, or connecting
+    pub fn in_use(&self) -> bool {
+        self.slots.iter().any(Option::is_some)
     }
 
     /// The A2DP / AVDTP connection `cid` is a further headphone's

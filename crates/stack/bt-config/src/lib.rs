@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod afh;
+pub mod air;
 mod loader_failure;
 pub mod media_flush;
 
@@ -29,7 +30,8 @@ pub const SDP_SERVICES_DEADLINE: Duration = Duration::from_secs(15);
 
 /// Fills the AFH host channel classification from the PC's Wi-Fi (core
 /// implements it through os-api); called every 30 s or when the policy
-/// changes, by BTstack on its run loop thread
+/// changes: by BTstack on its run loop thread, by the Rust stack on a thread
+/// of its own
 pub trait AfhSource: Send {
     /// None: nothing to avoid (policy "off", no Wi-Fi). `controller` holds
     /// the current link's recent AFH maps (for "blend-*").

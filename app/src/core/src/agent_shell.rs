@@ -15,7 +15,7 @@ use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::platform::windows::EventLoopBuilderExtWindows;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use win_sys::notify::{Balloon, BalloonIcon, ClickAction, TrayNotifier};
 
@@ -66,20 +66,30 @@ fn shell_loop() -> Option<EventLoopProxy<ShellEvent>> {
         .map(|p| p.lock().unwrap_or_else(|e| e.into_inner()).clone())
 }
 
-fn build_menu(model: &TrayModel) -> Menu {
+/// The native menu of `model`, for this tray and the resident core's
+pub(crate) fn build_menu(model: &TrayModel) -> Menu {
     let menu = Menu::new();
     for item in &model.items {
-        let _ = match item {
-            TrayItem::Item { id, label, enabled } => {
-                menu.append(&MenuItem::with_id(id.as_str(), label, *enabled, None))
-            }
-            TrayItem::Check { id, label, enabled, checked } => {
-                menu.append(&CheckMenuItem::with_id(id.as_str(), label, *enabled, *checked, None))
-            }
-            TrayItem::Separator => menu.append(&PredefinedMenuItem::separator()),
-        };
+        let _ = menu.append(native(item).as_ref());
     }
     menu
+}
+
+fn native(item: &TrayItem) -> Box<dyn IsMenuItem> {
+    match item {
+        TrayItem::Item { id, label, enabled } => Box::new(MenuItem::with_id(id.as_str(), label, *enabled, None)),
+        TrayItem::Check { id, label, enabled, checked } => {
+            Box::new(CheckMenuItem::with_id(id.as_str(), label, *enabled, *checked, None))
+        }
+        TrayItem::Submenu { label, items } => {
+            let submenu = Submenu::new(label, true);
+            for i in items {
+                let _ = submenu.append(native(i).as_ref());
+            }
+            Box::new(submenu)
+        }
+        TrayItem::Separator => Box::new(PredefinedMenuItem::separator()),
+    }
 }
 
 /// A balloon's click opens web pages only

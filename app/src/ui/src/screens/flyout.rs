@@ -212,7 +212,7 @@ impl Flyout {
             .text_color(p.text_2)
             .text_center()
             .child(icon(IconName::Headphones).size(px(40.)))
-            .child(div().child(t("ui.home.no_device")))
+            .child(div().min_w_0().child(t("ui.home.no_device")))
             .child(
                 ui::button("fly-add-device", t("ui.home.add_device"), ButtonKind::Strong)
                     .icon(icon(IconName::Add))
@@ -508,7 +508,7 @@ impl Render for Flyout {
             core.snap().filter(|_| core.ready()).map(|snap| {
                 (
                     flyout_parts(snap),
-                    app::mixer_shown(Some(&snap.settings)),
+                    app::mixer_shown(Some(&snap.settings), &crate::host::offers(cx)),
                     flyout_error(self.req_error.as_ref(), snap),
                 )
             })

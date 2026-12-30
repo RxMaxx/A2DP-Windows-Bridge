@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bluecaster_emu_host::gatt_server::{Characteristic, Service, property};
 use bluecaster_emu_host::runtime::Application;
-use bluecaster_emu_host::{Address, Advertising, ChannelId, Event, Host, Identity, Link, OwnAddress, StreamId, data};
+use bluecaster_emu_host::{
+    Address, Advertising, ChannelId, Event, Host, Identity, Link, OwnAddress, StreamId, data, private_address,
+};
 use serde_json::{Value, json};
 
 use crate::central::Central;
@@ -19,6 +21,7 @@ use crate::reports::{
     CONTROL_PSM, GAMEPAD, HID_RECORD, INTERRUPT_PSM, KEYBOARD_AND_MOUSE, LE_REPORTS, OBJECT_PUSH_RECORD, hid_record,
     object_push_record,
 };
+use crate::voice::VoiceLink;
 
 /// The address with `le_address` "static", and the key of the private ones
 const STATIC_ADDRESS: Address = Address { bytes: [0xF0, 0xA2, 0xD0, 0, 0, 0x21], random: true };
@@ -30,6 +33,8 @@ const KEYBOARD_CLASS: u32 = 0x25C0 | OBJECT_TRANSFER;
 const GAMEPAD_CLASS: u32 = 0x2508 | OBJECT_TRANSFER;
 /// The RFCOMM channel files come in on
 pub const PUSH_CHANNEL: u8 = 1;
+const HID_SERVICE: u16 = 0x1124;
+const OBJECT_PUSH_SERVICE: u16 = 0x1105;
 
 pub fn class_of_device() -> u32 {
     KEYBOARD_CLASS
@@ -99,6 +104,8 @@ pub struct LeHid {
     pub address_kind: AddressKind,
     /// The address it advertised with last
     pub address: Option<Address>,
+    /// The private address it takes next
+    pub next_private: Address,
     /// Report ID and handle of the input reports; empty before the first start
     pub reports: Vec<(u8, u16)>,
     lights: u16,
@@ -140,12 +147,17 @@ pub struct Peer {
     pub le: LeHid,
     /// Not to be found or connected to until a role starts again
     pub stay_away: bool,
+    /// Whether it can be connected to and found; None: as the roles need it
+    pub scans: Option<(bool, bool)>,
+    /// It advertises as many devices in turn
+    pub crowd: bool,
     pub serving: Option<Serving>,
     pub inbox: Option<Inbox>,
     receivers: BTreeMap<StreamId, Receiver>,
     /// What came on the streams files are sent on
     pub answers: BTreeMap<StreamId, Answers>,
     pub central: Central,
+    pub voice: VoiceLink,
 }
 
 pub fn transport(link: &Link) -> &'static str {
@@ -179,6 +191,7 @@ impl Peer {
                 input: InputState::default(),
                 address_kind: AddressKind::Public,
                 address: None,
+                next_private: private_address(&PRIVACY_KEY),
                 reports: Vec::new(),
                 lights: 0,
                 link: None,
@@ -187,11 +200,14 @@ impl Peer {
                 links: 0,
             },
             stay_away: false,
+            scans: None,
+            crowd: false,
             serving: None,
             inbox: None,
             receivers: BTreeMap::new(),
             answers: BTreeMap::new(),
             central: Central::default(),
+            voice: VoiceLink::default(),
         }
     }
 
@@ -218,6 +234,9 @@ impl Peer {
     }
 
     pub fn start(&mut self, host: &mut Host, role: Role, kind: AddressKind) -> Result<Address, String> {
+        if role == Role::Hogp && self.crowd {
+            return Err("wait for the event crowd_done first".into());
+        }
         self.stay_away = false;
         let mut address = host.address();
         if role == Role::Hogp {
@@ -258,14 +277,31 @@ impl Peer {
         } else {
             self.classic.active = None;
             host.remove_record(HID_RECORD);
-            host.stop_listening(CONTROL_PSM);
-            host.stop_listening(INTERRUPT_PSM);
+            if !self.central.takes_keyboards {
+                host.stop_listening(CONTROL_PSM);
+                host.stop_listening(INTERRUPT_PSM);
+            }
         }
         self.update_visibility(host);
     }
 
     pub fn update_visibility(&mut self, host: &mut Host) {
-        host.set_visible(!self.stay_away && (self.classic.active.is_some() || self.serving.is_some()));
+        let (connectable, discoverable) = self.visibility();
+        self.tell_services(host);
+        host.set_scan(connectable, discoverable);
+    }
+
+    /// Whether it can be connected to, and found
+    pub fn visibility(&self) -> (bool, bool) {
+        let needed = !self.stay_away && (self.classic.active.is_some() || self.serving.is_some());
+        self.scans.unwrap_or((needed, needed))
+    }
+
+    /// To those who find it by an inquiry
+    pub fn tell_services(&self, host: &mut Host) {
+        let input = self.classic.active.map(|_| HID_SERVICE);
+        let files = self.serving.as_ref().map(|_| OBJECT_PUSH_SERVICE);
+        host.set_inquiry_response(&input.into_iter().chain(files).collect::<Vec<u16>>());
     }
 
     fn add_le_service(&mut self, host: &mut Host) {
@@ -307,7 +343,10 @@ impl Peer {
         let (own, identity) = match self.le.address_kind {
             AddressKind::Public => (OwnAddress::Public, Identity::default()),
             AddressKind::Static => (OwnAddress::Identity, Identity { address: Some(STATIC_ADDRESS), key: [0; 16] }),
-            AddressKind::Private => (OwnAddress::Private, Identity { address: None, key: PRIVACY_KEY }),
+            AddressKind::Private => {
+                let next = std::mem::replace(&mut self.le.next_private, private_address(&PRIVACY_KEY));
+                (OwnAddress::Chosen(next), Identity { address: None, key: PRIVACY_KEY })
+            }
         };
         host.set_identity(identity);
         const KEYBOARD_APPEARANCE: u16 = 0x03C1;
@@ -418,7 +457,8 @@ impl Peer {
         if self.serving.take().is_some() {
             host.stop_listening_rfcomm(PUSH_CHANNEL);
             host.remove_record(OBJECT_PUSH_RECORD);
-            // Still there for connections, as the Python peer
+            // Still there for connections
+            self.tell_services(host);
         }
     }
 
@@ -501,6 +541,9 @@ impl Application for Peer {
             Event::NumberShown { link, number } => {
                 self.event("number_shown", with(about(&link), json!({"number": format!("{number:06}")})));
             }
+            Event::ChannelOpened { link, channel, psm } if self.classic.active.is_none() => {
+                self.central.on_channel_opened(&link, channel, psm);
+            }
             Event::ChannelOpened { link, channel, psm } => self.hid_channel_opened(link.handle, channel, psm),
             Event::ChannelData { channel, data } => self.on_channel_data(host, channel, &data),
             Event::ChannelClosed { channel } => {
@@ -530,7 +573,7 @@ impl Application for Peer {
                 self.central.on_inquiry_result(address, class_of_device, rssi, &data);
             }
             Event::InquiryEnded => {}
-            Event::Advertisement { address, connectable, rssi, data } => {
+            Event::Advertisement { address, connectable, rssi, data, .. } => {
                 self.central.on_advertisement(address, connectable, rssi, &data);
             }
             Event::Written { link, handle, value } => {
@@ -556,7 +599,45 @@ impl Application for Peer {
             }
             // It lists no channel for them
             Event::LeKeysAsked(_) | Event::LeKeysMade { .. } | Event::LeKeysFailed { .. } => {}
+            // Its LE pairings leave none
+            Event::LinkKeyMade { .. } => {}
+            // It takes no streams
+            Event::IsoAsked { .. }
+            | Event::IsoUp { .. }
+            | Event::IsoDown { .. }
+            | Event::IsoData { .. }
+            | Event::SduReceived(_)
+            | Event::IsoSent { .. }
+            | Event::WriteAsked { .. }
+            | Event::Read { .. } => {}
+            // Nor broadcasts
+            Event::TrainFound { .. }
+            | Event::TrainNotFound { .. }
+            | Event::TrainData { .. }
+            | Event::GroupTold { .. }
+            | Event::TrainLost { .. }
+            | Event::GroupUp { .. }
+            | Event::GroupDown { .. } => {}
+            Event::VoiceAsked { link, .. } => {
+                let taken = self.voice.asked(host, &link);
+                self.event("voice_asked", with(about(&link), json!({"taken": taken})));
+            }
+            Event::VoiceUp { link, voice, .. } => {
+                self.voice.up(&link, voice);
+                self.event("voice_up", about(&link));
+            }
+            Event::VoiceFailed { link, reason } => {
+                self.event("voice_failed", with(about(&link), json!({"reason": format!("0x{reason:02X}")})));
+            }
+            Event::VoiceDown { voice, reason } => {
+                if let Some(address) = self.voice.down(voice) {
+                    self.event("voice_down", json!({"address": address, "reason": format!("0x{reason:02X}")}));
+                }
+            }
+            Event::VoiceData { voice, status, data } => self.voice.data(voice, status, &data),
             Event::Problem(problem) => self.event("problem", json!({"error": problem})),
+            // Not asked for here
+            Event::ChannelRequested(_) | Event::CloseHeld(_) | Event::Searched(_) | Event::EarlySent { .. } => {}
         }
     }
 

@@ -12,6 +12,11 @@
 //! by the endpoint's mute), so mute is never read nor written here
 //! (mute_output.rs mutes it for the session).
 //!
+//! On macOS and Linux the "Windows" side is that system's device volume. On
+//! Linux, BlueCaster's own output device has none to sync: its volume is in
+//! the audio it captures (tests/pipewire_volume.rs has what ran there; it has
+//! not run on a Linux desktop).
+//!
 //! The Windows side is [`OutputVolume`](session_host::volume::OutputVolume)
 //! (in this process `!Send`, or watched by the session agent), bound to one
 //! device: a [`VolumeSyncer`] lives on the session thread and reopens the
@@ -123,7 +128,8 @@ impl EndpointChoice {
                 SourceRequest::TestTone
                 | SourceRequest::InputDevice { .. }
                 | SourceRequest::Received
-                | SourceRequest::PcLink,
+                | SourceRequest::PcLink
+                | SourceRequest::Cable { .. },
             ) => None,
             (VolumeSync::Device(id), _) if !id.is_empty() => Some(EndpointChoice::Device(id.clone())),
             (VolumeSync::Auto, SourceRequest::VirtualDevice { id, .. } | SourceRequest::OutputDevice { id, .. })
@@ -498,7 +504,7 @@ impl Endpoint for SimulatedEndpoint {
     fn set_volume(&self, scalar: f32) -> bool {
         let level = scalar_to_level(scalar);
         self.level.set(level);
-        // The emulator tests read these lines (tools/emu/le_audio_tests/vcp.py)
+        // The emulator tests read these lines (the cases vcp-* of bluecaster-emu-test)
         tracing::info!("VCP test: simulated Windows volume set to {level}/127 (by VolumeSync)");
         true
     }

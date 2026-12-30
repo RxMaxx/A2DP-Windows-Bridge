@@ -23,6 +23,19 @@ fn chip_table_lookups() {
     }
 }
 
+/// The IDs network adapters have, too, keep their chip but are not taken by
+/// the ID alone
+#[test]
+fn ids_of_network_adapters_are_not_taken_alone() {
+    let firmware = bt_chips::realtek_common::table::USB_FIRMWARE;
+    let tables = OEM_TABLE.iter().map(|m| (m.vid, m.pid)).chain(firmware.iter().map(|c| (c.0, c.1)));
+    let shared: Vec<_> = tables.filter(|&(vid, pid)| also_network(vid, pid)).collect();
+    assert_eq!(shared, [(0x0BDA, 0x8150), (0x0BDA, 0x8151), (0x0BDA, 0x8152), (0x0BDA, 0x818B)]);
+    let known = known_usb_ids();
+    assert!(shared.iter().all(|id| !known.contains(id)));
+    assert!(known.contains(&(0x0BDA, 0x8771)));
+}
+
 #[test]
 fn realtek_pid_resolution() {
     let btstack = [

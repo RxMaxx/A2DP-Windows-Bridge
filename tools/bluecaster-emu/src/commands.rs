@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use bt_virtual_controller::{
-    Controller, ControllerId, Counters, Fault, FaultId, LeLinkState, Link, LinkState, Mode, Note, Role, Rule, What,
+    Controller, ControllerId, Counters, Fault, FaultId, LeLinkState, LeStreamState, Link, LinkState, Mode, Note, Role,
+    Rule, SyncLinkState, What,
 };
 use serde_json::{Value, json};
 
@@ -143,6 +144,9 @@ fn fault(a: &mut Arguments<'_>) -> Result<Fault, String> {
             ends_link: a.optional("ends_link", "true or false", Value::as_bool)?.unwrap_or(false),
         },
         "le_update_refused" => Fault::LeUpdateRefused { status: a.number("status")? },
+        "le_stream_refused" => Fault::LeStreamRefused { stream: a.number("stream")?, status: a.number("status")? },
+        "le_stream_told_late" => Fault::LeStreamToldLate { by: a.needed_time("by")? },
+        "le_stream_never_completes" => Fault::LeStreamNeverCompletes { stream: a.number("stream")? },
         "hang" => Fault::Hang {
             lasts: a.needed_time("lasts")?,
             ends_links: a.optional("ends_links", "true or false", Value::as_bool)?.unwrap_or(false),
@@ -172,6 +176,7 @@ fn controller(link: &Link, id: ControllerId) -> Value {
         "discoverable": discoverable,
         "connectable": connectable,
         "links": c.links().map(|l| link_json(&l)).collect::<Vec<_>>(),
+        "voice": c.sync_links().map(|l| sync_link_json(&l)).collect::<Vec<_>>(),
         "le": le(c),
         "counters": counters(c.counters()),
     })
@@ -185,6 +190,19 @@ fn le(controller: &Controller) -> Value {
         "scanning": activity.scanning,
         "connecting": activity.connecting,
         "links": controller.le_links().map(|l| le_link_json(&l)).collect::<Vec<_>>(),
+        "streams": controller.le_streams().map(|s| le_stream_json(&s)).collect::<Vec<_>>(),
+    })
+}
+
+fn le_stream_json(stream: &LeStreamState) -> Value {
+    json!({
+        "handle": stream.handle,
+        "peer": stream.peer.map(|p| p.to_string()),
+        "group": stream.group,
+        "stream": stream.stream,
+        "role": role(stream.role),
+        "up": stream.up,
+        "buffers_used": stream.buffers_used,
     })
 }
 
@@ -221,6 +239,17 @@ fn link_json(link: &LinkState) -> Value {
     })
 }
 
+fn sync_link_json(link: &SyncLinkState) -> Value {
+    json!({
+        "peer": link.peer.to_string(),
+        "handle": link.handle,
+        "type": if link.extended { "esco" } else { "sco" },
+        "air_mode": link.air_mode,
+        "interval": link.interval,
+        "buffers_used": link.buffers_used,
+    })
+}
+
 fn counters(c: Counters) -> Value {
     json!({
         "commands": c.commands,
@@ -230,6 +259,15 @@ fn counters(c: Counters) -> Value {
         "acl_to_host": c.acl_to_host,
         "acl_dropped": c.acl_dropped,
         "acl_completed": c.acl_completed,
+        "sco_from_host": c.sco_from_host,
+        "sco_to_host": c.sco_to_host,
+        "sco_dropped": c.sco_dropped,
+        "sco_completed": c.sco_completed,
+        "iso_from_host": c.iso_from_host,
+        "iso_to_host": c.iso_to_host,
+        "iso_dropped": c.iso_dropped,
+        "iso_completed": c.iso_completed,
+        "iso_late": c.iso_late,
         "pages_unanswered": c.pages_unanswered,
         "host_mistakes": c.host_mistakes,
     })
@@ -246,8 +284,15 @@ pub fn note(note: &Note) -> Value {
         What::Connected { peer, handle, role: r } | What::LeConnected { peer, handle, role: r } => {
             json!({"peer": peer.to_string(), "handle": handle, "role": role(*r)})
         }
-        What::Disconnected { peer, handle, reason } | What::LeDisconnected { peer, handle, reason } => {
+        What::Disconnected { peer, handle, reason }
+        | What::SyncDown { peer, handle, reason }
+        | What::LeDisconnected { peer, handle, reason }
+        | What::LeStreamDown { peer, handle, reason } => {
             json!({"peer": peer.to_string(), "handle": handle, "reason": reason})
+        }
+        What::SyncUp { peer, handle, extended, air_mode } => {
+            let kind = if *extended { "esco" } else { "sco" };
+            json!({"peer": peer.to_string(), "handle": handle, "type": kind, "air_mode": air_mode})
         }
         What::Encryption { peer, on } | What::LeEncryption { peer, on } => {
             json!({"peer": peer.to_string(), "on": on})
@@ -255,6 +300,23 @@ pub fn note(note: &Note) -> Value {
         What::LeParameters { peer, parameters: p } => {
             json!({"peer": peer.to_string(), "interval": p.interval, "latency": p.latency, "timeout": p.timeout})
         }
+        What::LeStreamUp { peer, handle, group, stream } => {
+            json!({"peer": peer.to_string(), "handle": handle, "group": group, "stream": stream})
+        }
+        What::BigCreated { big, set, streams, sdu_interval, max_sdu, retransmissions, encrypted } => json!({
+            "big": big,
+            "set": set,
+            "streams": streams,
+            "sdu_interval": seconds(*sdu_interval),
+            "max_sdu": max_sdu,
+            "retransmissions": retransmissions,
+            "encrypted": encrypted,
+        }),
+        What::BigEnded { big, reason } => json!({"big": big, "reason": reason}),
+        What::LeSduLate { handle, sequence, by, count } => {
+            json!({"handle": handle, "sequence": sequence, "by": seconds(*by), "count": count})
+        }
+        What::LeScanning { on } => json!({"on": on}),
         What::RoleChanged { peer, role: r } => json!({"peer": peer.to_string(), "role": role(*r)}),
         What::Fault { id, name } => json!({"fault": id.0, "kind": name}),
         What::HostMistake(what) => json!({"what": what}),
@@ -301,6 +363,9 @@ mod tests {
             json!({"kind": "le_connection_lost", "after": 0.05, "reason": "0x3E"}),
             json!({"kind": "le_encryption_fails", "reason": 6, "ends_link": true}),
             json!({"kind": "le_update_refused", "status": "0x3B"}),
+            json!({"kind": "le_stream_refused", "stream": 1, "status": "0x1E"}),
+            json!({"kind": "le_stream_told_late", "by": 0.5}),
+            json!({"kind": "le_stream_never_completes", "stream": 0}),
             json!({"kind": "hang", "lasts": 5, "ends_links": true}),
         ];
         for mut rule in rules {

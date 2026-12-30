@@ -1,7 +1,7 @@
 //! Home as the user sees it: the maker's app hint over the cards while the
 //! stream that fell back plays, without hovering the codec's warning icon.
 
-use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AnyWindowHandle, TestAppContext};
 use serde_json::{Value, json};
 
@@ -54,4 +54,45 @@ fn the_makers_app_hint_shows_while_the_stream_plays(cx: &mut TestAppContext) {
         s["stream"]["info"] = Value::Null;
     });
     assert!(!hint_shown(&mut h, cx, w));
+}
+
+const ASK: &str = "Is Test Buds working well with LDAC?";
+
+/// LDAC streams, and the core asks for a device report
+fn open_asking(cx: &mut TestAppContext) -> (Harness, AnyWindowHandle) {
+    let (mut h, w) = open(cx, json!({"key": "status.connected", "args": ["LDAC"]}));
+    h.answer("report.works_answered", Answer::Ok(Value::Null));
+    assert!(!shown(&mut h, cx, w, ASK));
+    h.edit(cx, |s| {
+        s["works_report"] = json!({"device": "Test Buds", "codecs": [{"codec": "LDAC", "minutes": 45}]});
+    });
+    assert!(shown(&mut h, cx, w, ASK));
+    (h, w)
+}
+
+fn shown(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, label: &str) -> bool {
+    h.on(cx, w, |window, _| window.try_find_by_label(label).is_some_and(|e| e.visible()))
+}
+
+#[gpui_kit::test]
+fn the_device_report_question_goes_with_its_answer(cx: &mut TestAppContext) {
+    let (mut h, w) = open_asking(cx);
+    h.edit(cx, |s| s["works_report"] = Value::Null);
+    assert!(!shown(&mut h, cx, w, ASK));
+}
+
+#[gpui_kit::test]
+fn closing_the_question_answers_it(cx: &mut TestAppContext) {
+    let (mut h, w) = open_asking(cx);
+    h.on(cx, w, |window, cx| window.click("works-dismiss", cx));
+    assert_eq!(h.calls("report.works_answered").len(), 1);
+    assert!(h.calls("settings.set").is_empty());
+}
+
+#[gpui_kit::test]
+fn dont_ask_again_turns_the_setting_off(cx: &mut TestAppContext) {
+    let (mut h, w) = open_asking(cx);
+    h.on(cx, w, |window, cx| window.click("works-never", cx));
+    let saved = h.calls("settings.set");
+    assert_eq!(saved.last().map(|p| &p["settings"]["ask_device_report"]), Some(&json!(false)));
 }

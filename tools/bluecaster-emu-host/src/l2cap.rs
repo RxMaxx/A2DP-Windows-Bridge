@@ -29,6 +29,37 @@ pub(crate) struct Channel {
     announced: bool,
 }
 
+/// The other side wants a channel ([`Event::ChannelRequested`]). Without an
+/// answer it waits, as with a device that ignores it
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelRequest {
+    pub link: u16,
+    pub psm: u16,
+    identifier: u8,
+    remote: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelAnswer {
+    /// Accepted, if the PSM is listened on
+    Accept,
+    /// With this result (4.3), 4 is "no resources"
+    Refuse(u16),
+    /// Accepted, but this side never sends its configuration: the channel does
+    /// not open
+    LeaveUnconfigured,
+}
+
+/// The other side wants to close a channel ([`Event::CloseHeld`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloseRequest {
+    pub channel: ChannelId,
+    pub link: u16,
+    identifier: u8,
+    local: u16,
+    remote: u16,
+}
+
 /// Who gets what comes over a channel
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum User {
@@ -48,7 +79,7 @@ mod cid {
     pub const CLASSIC_SMP: u16 = 0x0007;
 }
 
-mod code {
+pub(crate) mod code {
     pub const REJECT: u8 = 0x01;
     pub const CONNECTION_REQUEST: u8 = 0x02;
     pub const CONNECTION_RESPONSE: u8 = 0x03;
@@ -62,6 +93,9 @@ mod code {
     pub const INFORMATION_RESPONSE: u8 = 0x0B;
     pub const PARAMETER_UPDATE_REQUEST: u8 = 0x12;
     pub const PARAMETER_UPDATE_RESPONSE: u8 = 0x13;
+    pub const LE_CONNECTION_REQUEST: u8 = 0x14;
+    pub const LE_CONNECTION_RESPONSE: u8 = 0x15;
+    pub const CREDITS: u8 = 0x16;
 }
 
 pub(crate) mod psm {
@@ -94,11 +128,46 @@ pub(crate) fn refusal(result: u16) -> String {
 impl Host {
     /// Lets others open channels to a PSM
     pub fn listen(&mut self, psm: u16) {
-        self.psms.insert(psm);
+        self.listen_with_mtu(psm, OWN_MTU);
+    }
+
+    /// The same, with the longest payload this side takes on channels opened
+    /// from now on
+    pub fn listen_with_mtu(&mut self, psm: u16, mtu: u16) {
+        self.psms.insert(psm, mtu);
     }
 
     pub fn stop_listening(&mut self, psm: u16) {
         self.psms.remove(&psm);
+    }
+
+    /// Asks the application about every channel the other side wants, with
+    /// [`Event::ChannelRequested`]; the answer is [`Host::answer_channel`]
+    pub fn ask_about_channels(&mut self) {
+        self.asks_about_channels = true;
+    }
+
+    pub fn answer_channel(&mut self, request: ChannelRequest, answer: ChannelAnswer) {
+        let ChannelRequest { link, psm, identifier, remote } = request;
+        match answer {
+            ChannelAnswer::Accept => self.accept_channel(link, identifier, psm, remote, true),
+            ChannelAnswer::LeaveUnconfigured => self.accept_channel(link, identifier, psm, remote, false),
+            ChannelAnswer::Refuse(result) => {
+                self.signal(link, code::CONNECTION_RESPONSE, identifier, &[0, remote, result, 0]);
+            }
+        }
+    }
+
+    /// The next request to close a channel of this PSM waits for
+    /// [`Host::confirm_close`]; [`Event::CloseHeld`] tells of it
+    pub fn hold_next_close(&mut self, psm: u16) {
+        self.held_closes.insert(psm);
+    }
+
+    pub fn confirm_close(&mut self, request: CloseRequest) {
+        let CloseRequest { channel, link, identifier, local, remote } = request;
+        self.signal(link, code::DISCONNECTION_RESPONSE, identifier, &[local, remote]);
+        self.channel_ended(channel, Failure::Closed);
     }
 
     /// Opens a channel; the result is a [`Reply::Channel`]
@@ -161,22 +230,28 @@ impl Host {
 
     /// Whether data can be sent
     pub fn is_open(&self, channel: ChannelId) -> bool {
-        self.channels.get(&channel).is_some_and(|c| c.we_configured && c.they_configured && !c.closing)
+        let classic = self.channels.get(&channel);
+        classic.is_some_and(|c| c.we_configured && c.they_configured && !c.closing) || self.le_channel_is_open(channel)
     }
 
     /// The longest payload the other side takes
     pub fn channel_mtu(&self, channel: ChannelId) -> usize {
-        self.channels.get(&channel).map_or(0, |c| c.mtu)
+        self.channels.get(&channel).map_or_else(|| self.le_channel_mtu(channel), |c| c.mtu)
     }
 
     pub fn send(&mut self, channel: ChannelId, payload: &[u8]) {
-        if self.is_open(channel) {
+        if self.le_channels.contains_key(&channel) {
+            self.send_sdu(channel, payload);
+        } else if self.is_open(channel) {
             let (link, remote) = (self.channels[&channel].link, self.channels[&channel].remote);
             self.send_frame(link, remote, payload);
         }
     }
 
     pub fn close_channel(&mut self, id: ChannelId) -> Ticket {
+        if self.le_channels.contains_key(&id) {
+            return self.close_le_channel(id);
+        }
         let ticket = self.tickets.new_ticket();
         let Some(channel) = self.channels.get_mut(&id) else {
             // Closed already, which is what was wanted
@@ -252,11 +327,14 @@ impl Host {
                         User::SdpServer => {
                             let answer = sdp::answer(&self.records, channel.mtu, payload);
                             self.send(id, &answer);
+                            if let Some(link) = self.link(handle) {
+                                self.tell(Event::Searched(link));
+                            }
                         }
                     }
                 }
             }
-            _ => {}
+            (_, true) => self.on_le_packet(handle, cid, payload),
         }
     }
 
@@ -269,7 +347,7 @@ impl Host {
         self.send_frame(handle, if le { cid::SMP } else { cid::CLASSIC_SMP }, pdu);
     }
 
-    fn next_identifier(&mut self, handle: u16) -> u8 {
+    pub(crate) fn next_identifier(&mut self, handle: u16) -> u8 {
         let Some(link) = self.links.get_mut(&handle) else { return 1 };
         let identifier = link.next_identifier;
         // 0 is not allowed
@@ -283,7 +361,7 @@ impl Host {
         self.send_frame(handle, cid, &[&[code, identifier], &length[..], data].concat());
     }
 
-    fn signal(&mut self, handle: u16, code: u8, identifier: u8, fields: &[u16]) {
+    pub(crate) fn signal(&mut self, handle: u16, code: u8, identifier: u8, fields: &[u16]) {
         let data: Vec<u8> = fields.iter().flat_map(|f| f.to_le_bytes()).collect();
         self.signal_bytes(handle, code, identifier, &data);
     }
@@ -297,7 +375,11 @@ impl Host {
         match code {
             code::CONNECTION_REQUEST => {
                 let (psm, remote) = (r.u16()?, r.u16()?);
-                self.on_connection_request(handle, identifier, psm, remote);
+                if self.asks_about_channels {
+                    self.tell(Event::ChannelRequested(ChannelRequest { link: handle, psm, identifier, remote }));
+                } else {
+                    self.accept_channel(handle, identifier, psm, remote, true);
+                }
             }
             code::CONNECTION_RESPONSE => {
                 let (remote, local, result) = (r.u16()?, r.u16()?, r.u16()?);
@@ -338,8 +420,12 @@ impl Host {
                     self.signal(handle, code::REJECT, identifier, &[INVALID_CID, local, remote]);
                     return Some(());
                 };
-                self.signal(handle, code::DISCONNECTION_RESPONSE, identifier, &[local, remote]);
-                self.channel_ended(id, Failure::Closed);
+                let request = CloseRequest { channel: id, link: handle, identifier, local, remote };
+                if self.held_closes.remove(&self.channels[&id].psm) {
+                    self.tell(Event::CloseHeld(request));
+                } else {
+                    self.confirm_close(request);
+                }
             }
             code::DISCONNECTION_RESPONSE => {
                 let (_remote, local) = (r.u16()?, r.u16()?);
@@ -375,11 +461,11 @@ impl Host {
         Some(())
     }
 
-    fn on_connection_request(&mut self, handle: u16, identifier: u8, psm: u16, remote: u16) {
+    fn accept_channel(&mut self, handle: u16, identifier: u8, psm: u16, remote: u16, configure: bool) {
         let user = match psm {
             psm::SDP => Some(User::SdpServer),
             psm::RFCOMM if !self.rfcomm_channels.is_empty() => Some(User::Rfcomm),
-            _ if self.psms.contains(&psm) => Some(User::Program),
+            _ if self.psms.contains_key(&psm) => Some(User::Program),
             _ => None,
         };
         let id = user.and_then(|user| self.add_channel(handle, psm, user, remote));
@@ -389,15 +475,18 @@ impl Host {
         };
         let local = self.channels[&id].local;
         self.signal(handle, code::CONNECTION_RESPONSE, identifier, &[local, remote, 0, 0]);
-        self.configure(id);
+        if configure {
+            self.configure(id);
+        }
     }
 
     /// Tells the other side how long payloads may be
     fn configure(&mut self, id: ChannelId) {
-        let (link, remote) = (self.channels[&id].link, self.channels[&id].remote);
+        let (link, remote, psm) = (self.channels[&id].link, self.channels[&id].remote, self.channels[&id].psm);
+        let mtu = self.psms.get(&psm).copied().unwrap_or(OWN_MTU);
         let identifier = self.next_identifier(link);
         const MTU_OPTION: u16 = 0x0201;
-        self.signal(link, code::CONFIGURE_REQUEST, identifier, &[remote, 0, MTU_OPTION, OWN_MTU]);
+        self.signal(link, code::CONFIGURE_REQUEST, identifier, &[remote, 0, MTU_OPTION, mtu]);
     }
 
     fn on_configure_request(&mut self, id: ChannelId, identifier: u8, flags: u16, mut options: &[u8]) {
@@ -474,7 +563,13 @@ impl Host {
                 let parameters = [&handle.to_le_bytes(), r.bytes(8)?, &[0, 0, 0, 0][..]].concat();
                 self.command(cmd::LE_CONNECTION_UPDATE, &parameters, Then::Nothing);
             }
-            code::REJECT | code::PARAMETER_UPDATE_RESPONSE => {}
+            code::PARAMETER_UPDATE_RESPONSE => {}
+            code::REJECT
+            | code::DISCONNECTION_REQUEST
+            | code::DISCONNECTION_RESPONSE
+            | code::LE_CONNECTION_REQUEST
+            | code::LE_CONNECTION_RESPONSE
+            | code::CREDITS => self.on_le_channel_signal(handle, code, identifier, data)?,
             _ => self.signal(handle, code::REJECT, identifier, &[0]),
         }
         Some(())

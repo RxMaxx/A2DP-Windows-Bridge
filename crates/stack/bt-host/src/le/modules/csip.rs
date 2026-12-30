@@ -60,7 +60,8 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bt_store::le_sets::{FILE_NAME, Stored, read_file, write_file};
+use bt_store::le_sets::{self, FILE_NAME, Stored, read_file};
+use bt_store::saver::Saver;
 use btstack_sys::Stack;
 use le_audio::csip_crypto::{self, Key};
 use le_audio::defs::UUID_SERVICE_CSIS;
@@ -287,10 +288,12 @@ struct State {
     lock_timer: Option<LeTimerId>,
     /// <bond_dir>\le_audio_csip.txt; None: in memory only
     file: Option<PathBuf>,
+    /// Writes it; None: the BTstack thread does
+    saver: Option<Arc<Saver>>,
 }
 
 impl State {
-    fn new(file: Option<PathBuf>) -> State {
+    fn new(file: Option<PathBuf>, saver: Option<Arc<Saver>>) -> State {
         State {
             members: BTreeMap::new(),
             sets: Vec::new(),
@@ -299,6 +302,7 @@ impl State {
             locked: Vec::new(),
             lock_timer: None,
             file,
+            saver,
         }
     }
 
@@ -335,9 +339,8 @@ impl State {
     }
 
     fn save_stored(&self) {
-        let Some(path) = &self.file else { return };
-        if let Err(e) = write_file(path, &self.stored) {
-            tracing::warn!("CSIP: cannot write the SIRK file: {e}");
+        if let Some(path) = &self.file {
+            le_sets::save(path, &self.stored, self.saver.as_ref());
         }
     }
 
@@ -1220,7 +1223,10 @@ pub fn create(setup: &mut LeModuleSetup) -> LeModuleEntry {
     });
     let file = setup.bond_dir.as_ref().map(|d| d.join(FILE_NAME));
     LeModuleEntry {
-        module: Box::new(CsipModule { st: Rc::new(RefCell::new(State::new(file))), shared: shared.clone() }),
+        module: Box::new(CsipModule {
+            st: Rc::new(RefCell::new(State::new(file, setup.saver.clone()))),
+            shared: shared.clone(),
+        }),
         hooks: Some(Arc::new(CsipHooks { shared })),
     }
 }
@@ -1255,7 +1261,7 @@ mod tests {
 
     #[test]
     fn a_bonded_member_is_known_by_its_identity_without_an_rsi() {
-        let mut st = State::new(None);
+        let mut st = State::new(None, None);
         let left = LeAddr { addr: [0xC0, 1, 2, 3, 4, 5], addr_type: 1 };
         assert_eq!(st.stored_set(&left.addr), None);
         st.add_set(&[1; 16], 2);
@@ -1270,7 +1276,7 @@ mod tests {
 
     #[test]
     fn rsi_resolves_to_a_known_set() {
-        let mut st = State::new(None);
+        let mut st = State::new(None, None);
         // No set yet: cached as unresolved
         assert_eq!(st.resolve_rsi(&SAMPLE_RSI), None);
         assert_eq!(st.rsi.get(&SAMPLE_RSI), Some(None));

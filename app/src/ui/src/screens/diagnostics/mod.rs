@@ -297,7 +297,7 @@ impl Diagnostics {
                     .flex()
                     .flex_col()
                     .gap(theme::S3)
-                    .child(div().child(t("ui.diag.bundle_dialog_text")))
+                    .child(div().min_w_0().child(t("ui.diag.bundle_dialog_text")))
                     .child(
                         div()
                             .flex()
