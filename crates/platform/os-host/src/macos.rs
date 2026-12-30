@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use driver_info::usb::{UsbDevice, UsbNode};
 use mac_sys::thread_priority::RealTimeGuard;
 use os_api::OsError;
+use os_api::adapters::{AdapterCallback, AdapterWatch};
 use os_api::power::{PlanUsb, PowerSource, SleepCallback, SleepSetup, SleepWatch};
 use os_api::process::ProAudio;
 use os_api::radios::WindowsRadio;
@@ -26,6 +27,8 @@ use crate::macos_keystore::Keychain;
 use crate::macos_power;
 use crate::macos_text;
 use crate::macos_usb;
+use crate::macos_usb_events;
+use crate::macos_wifi;
 use crate::secret_store::{Keystore, SecretStore, WithoutKeystore};
 use crate::unix::{self, MACHINE_ARM64, MACHINE_X64, NOT_IMPLEMENTED, ask, not_yet};
 
@@ -73,6 +76,16 @@ impl os_api::Adapters for MacOs {
     /// macOS keeps no such values for a device
     fn device_power(&self, _instance_id: &str) -> Vec<(&'static str, u32)> {
         Vec::new()
+    }
+
+    fn usb_serials(&self) -> Vec<(String, String)> {
+        macos_usb::serials().unwrap_or_default()
+    }
+
+    fn watch_adapters(&self, callback: AdapterCallback) -> Result<Option<Box<dyn AdapterWatch>>, OsError> {
+        macos_usb_events::watch(callback)
+            .map(|w| Some(Box::new(w) as Box<dyn AdapterWatch>))
+            .map_err(|e| OsError { code: FAILED, text: format!("IOKit's notifications of USB devices: {e}") })
     }
 }
 
@@ -177,10 +190,10 @@ impl os_api::Process for MacOs {
         unix::timer_resolution()
     }
 
-    /// Not there yet: macOS slows programs down too (App Nap, timer
-    /// coalescing), and opting out takes NSProcessInfo's activities
+    /// Opts out of App Nap and timer coalescing. macOS reports no refusal.
     fn run_at_full_speed(&self) -> Result<(), OsError> {
-        Err(not_yet("opting out of App Nap"))
+        mac_sys::process::run_at_full_speed();
+        Ok(())
     }
 
     /// Real-time scheduling. Every thread that asks (encoding, the Bluetooth
@@ -190,7 +203,7 @@ impl os_api::Process for MacOs {
     /// others on a busy Mac.
     fn raise_to_pro_audio(&self) -> Result<ProAudio, OsError> {
         let guard = RealTimeGuard::for_audio().map_err(mac_error)?;
-        Ok(ProAudio { task: 0, guard: Box::new(guard) })
+        Ok(ProAudio { task: 0, how: None, guard: Box::new(guard) })
     }
 
     fn in_service_session(&self) -> bool {
@@ -259,6 +272,11 @@ impl os_api::System for MacOs {
         unix::windows_version()
     }
 
+    fn os_version(&self) -> Option<String> {
+        let build = mac_sys::system::build();
+        mac_sys::system::product_version().map(|v| macos_text::version(&v, build.as_deref()))
+    }
+
     fn native_machine(&self) -> Option<u16> {
         if cfg!(target_arch = "aarch64") {
             return Some(MACHINE_ARM64);
@@ -295,13 +313,15 @@ impl os_api::System for MacOs {
     }
 }
 
-/// Not there yet: CoreWLAN knows the channels. An error, as an empty
-/// answer would say that the Mac has no Wi-Fi.
 impl os_api::Wifi for MacOs {
     fn wifi_survey(&self) -> Result<WifiSurvey, OsError> {
-        Err(not_yet("reading the Wi-Fi channels"))
+        let found = mac_sys::wifi::interfaces().map_err(|e| OsError { code: FAILED, text: e.to_string() })?;
+        let interface =
+            |i: mac_sys::wifi::Interface| macos_wifi::interface(i.name, i.mode, i.channel.map(|c| (c.number, c.band)));
+        Ok(WifiSurvey { interfaces: found.into_iter().map(interface).collect() })
     }
 
+    /// Not there yet: CoreWLAN scans, too
     fn wifi_scan_24ghz(&self, _wait: Duration) -> Result<Vec<AccessPoint>, ScanError> {
         Err(ScanError::Failed(NOT_IMPLEMENTED))
     }
@@ -347,6 +367,18 @@ mod tests {
         println!("{devices} USB devices, {} nodes", MacOs.usb_nodes().len());
     }
 
+    /// Without a plug: the watch starts, and ends when it is dropped, also
+    /// one of two
+    #[test]
+    fn usb_devices_can_be_watched() {
+        use os_api::Adapters as _;
+        let watch = || MacOs.watch_adapters(Box::new(|_| {})).unwrap().unwrap();
+        let (first, second) = (watch(), watch());
+        drop(first);
+        drop(second);
+        drop(watch());
+    }
+
     /// Without a sleep: the watch starts, and ends when it is dropped
     #[test]
     fn sleep_can_be_watched() {
@@ -359,6 +391,7 @@ mod tests {
         // The host name is always there, if only as "localhost"
         assert!(MacOs.computer_names().len() >= 2);
         assert!(MacOs.uptime() > Duration::ZERO);
+        assert!(MacOs.os_version().is_some_and(|v| v.starts_with("macOS ") && v.contains(", build ")));
         assert!(MacOs.running_programs().iter().any(|p| p == "launchd"));
         assert!(MacOs.power_source().ac.is_some());
         assert!(MacOs.process_cpu_time().is_some());

@@ -4,33 +4,9 @@
 
 use std::path::Path;
 
-use bt_hci::{TransportKind, TransportSource};
+use bt_hci::Controller;
 
 use crate::{HostConfig, broadcom, realtek_btnic};
-
-/// What the controller behind the transport is
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Controller {
-    /// A real USB adapter this stack opens: its chip is set up here
-    Adapter,
-    /// Set up by someone else, or nothing to set up: the emulator's (also
-    /// behind an emulated shared radio), or one the system's driver runs
-    Ready,
-}
-
-impl Controller {
-    pub fn of(transport: &dyn TransportSource) -> Controller {
-        match transport.kind() {
-            TransportKind::Usb => Controller::Adapter,
-            TransportKind::SharedRadio if transport.shared_adapter().is_some() => Controller::Adapter,
-            TransportKind::SharedRadio | TransportKind::Tcp | TransportKind::SystemDriver => Controller::Ready,
-        }
-    }
-
-    pub fn is_adapter(self) -> bool {
-        self == Controller::Adapter
-    }
-}
 
 /// A firmware loader that needs the adapter for itself before HCI init
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,33 +68,6 @@ pub(crate) fn firmware_loader(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_hci::{HciBackend, UsbNeeds};
-
-    #[derive(Debug)]
-    struct Source(TransportKind, Option<(u16, u16)>);
-
-    impl TransportSource for Source {
-        fn kind(&self) -> TransportKind {
-            self.0
-        }
-        fn backend(&self, _: UsbNeeds) -> Box<dyn HciBackend> {
-            unreachable!("only asked what it is")
-        }
-        fn shared_adapter(&self) -> Option<(u16, u16)> {
-            self.1
-        }
-    }
-
-    #[test]
-    fn a_shared_adapter_is_set_up_as_an_own_one() {
-        let of = |kind, adapter| Controller::of(&Source(kind, adapter));
-        assert_eq!(of(TransportKind::Usb, None), Controller::Adapter);
-        assert_eq!(of(TransportKind::SharedRadio, Some((0x0BDA, 0x8771))), Controller::Adapter);
-        // The emulator, alone and shared, and a controller of the system
-        assert_eq!(of(TransportKind::SharedRadio, None), Controller::Ready);
-        assert_eq!(of(TransportKind::Tcp, None), Controller::Ready);
-        assert_eq!(of(TransportKind::SystemDriver, None), Controller::Ready);
-    }
 
     #[test]
     fn each_family_gets_its_loader() {

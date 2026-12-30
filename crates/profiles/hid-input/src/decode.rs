@@ -375,6 +375,7 @@ fn decode_field(field: &Field, data: &[u8], motion: &mut Motion) -> Option<BTree
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::descriptor::MAX_LOCAL_USAGES;
     use crate::descriptor::tests::{COMBO, KEYBOARD, MOUSE};
 
     use InputEvent::*;
@@ -588,6 +589,28 @@ mod tests {
         assert_eq!(d.decode(&[0, 0, 0x04, 0x04, 0, 0, 0, 0]), vec![key(0x04, true)]);
         assert_eq!(d.decode(&[0, 0, 0x04, 0, 0, 0, 0, 0]), Vec::new());
         assert_eq!(d.release_all(), vec![key(0x04, false)]);
+    }
+
+    /// The longest report with the most usages: every value looked through
+    /// the whole list for its usage, about 16 million steps per report
+    #[test]
+    fn many_values_with_many_usages() {
+        let mut bytes = vec![0x05, 0x07];
+        bytes.extend((0..MAX_LOCAL_USAGES as u16).flat_map(|u| [0x0A, u as u8, (u >> 8) as u8]));
+        // 8192 values of 1 bit
+        bytes.extend([0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x96, 0x00, 0x20, 0x81, 0x02]);
+        let mut d = Decoder::from_descriptor(&bytes).unwrap();
+        let mut report = vec![0; 1024];
+        report[1] = 0x01;
+        report[1023] = 0x80;
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            // Past the list the last usage repeats
+            assert_eq!(d.decode(&report), vec![key(0x08, true), key(0x3FF, true)]);
+            d.release_all();
+        }
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(4), "{took:?}");
     }
 
     // Small deterministic generator, so failures repeat

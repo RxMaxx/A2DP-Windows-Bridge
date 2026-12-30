@@ -18,17 +18,21 @@ bt-store.workspace = true
 bt-hci.workspace = true
 # The chip maker's name for the log
 bt-chips.workspace = true
-# LE Audio itself, and the types of the HID calls (not supported yet)
+# LE Audio itself
 le-audio.workspace = true
+# hid/: the types of the HID calls, and keyboard and mouse reports decoded
 hid-types.workspace = true
+hid-input.workspace = true
 rtrb.workspace = true
 media-queue.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# Any bytes: tests named fuzz
+proptest = "1"
 # tests/: a controller and headphones made of its packets
 bt-proto.workspace = true
-# examples/host_smoke.rs: SBC over the virtual controller of tools/emu
+# examples/host_smoke.rs: SBC over the virtual controller of bluecaster-emu
 a2dp-caps.workspace = true
 codec-sbc.workspace = true
 # tests/usb_voice.rs: the voice link over an in-memory USB adapter

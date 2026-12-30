@@ -593,7 +593,7 @@ impl Measure {
             .gap(theme::S2)
             .child(labelled(t("ui.dev.measure_recorder_delay"), delay_input.into_any_element()))
             .child(labelled(t("ui.dev.measure_sum_edge"), edge.into_any_element()))
-            .child(div().flex().gap(theme::S2).child(restart).child(log));
+            .child(ui::inline().child(restart).child(log));
         titled(t("ui.dev.measure_summary"), p).child(table).child(controls)
     }
 
@@ -751,6 +751,7 @@ impl Measure {
             let _ = this.update(cx, |_, cx| cx.notify());
         });
         ui::row()
+            .flex_wrap()
             .justify_start()
             .gap(theme::S4)
             .child(on)
@@ -935,7 +936,7 @@ impl Measure {
             .flex()
             .flex_col()
             .gap(theme::S1)
-            .child(ui::row().justify_start().gap(theme::S4).child(monitor).child(level_select))
+            .child(ui::row().flex_wrap().justify_start().gap(theme::S4).child(monitor).child(level_select))
             .child(ui::hint(t("ui.dev.measure_mic_monitor_hint"), cx))
             .into_any_element();
         // The recording
@@ -951,13 +952,13 @@ impl Measure {
                 .on_click(cx.listener(|this, _, _, cx| this.mic_record(true, cx)))
         };
         let recorded = tools.recording.as_ref().map(|name| {
-            div().child(t!("ui.dev.measure_mic_recorded", name.clone(), format!("{:.1}", tools.recorded_s)))
+            div().min_w_0().child(t!("ui.dev.measure_mic_recorded", name.clone(), format!("{:.1}", tools.recorded_s)))
         });
         let record_row = div()
             .flex()
             .flex_col()
             .gap(theme::S1)
-            .child(ui::row().justify_start().gap(theme::S2).child(button).children(recorded))
+            .child(ui::row().flex_wrap().justify_start().gap(theme::S2).child(button).children(recorded))
             .child(ui::hint(t("ui.dev.measure_mic_record_hint"), cx))
             .into_any_element();
         [gain_row, monitor_row, record_row]
@@ -987,7 +988,9 @@ impl Measure {
         };
         let [gain, monitor, record] = self.mic_tools_rows(voice.is_some(), cx);
         ui::section(t("ui.dev.measure_mic"), None, cx)
-            .child(ui::row().justify_start().gap(theme::S2).child(button).child(div().child(status)))
+            .child(
+                ui::row().flex_wrap().justify_start().gap(theme::S2).child(button).child(div().min_w_0().child(status)),
+            )
             .child(ui::hint(t("ui.dev.measure_mic_hint"), cx))
             .child(gain)
             .child(monitor)
@@ -1218,6 +1221,7 @@ impl Measure {
         let playing = self.playing == Some(true);
         let play = if playing {
             ui::row()
+                .flex_wrap()
                 .justify_start()
                 .gap(theme::S2)
                 .child(
@@ -1228,7 +1232,7 @@ impl Measure {
                 )
                 .child(use_it("measure-apply", "ui.dev.measure_apply", cx))
         } else {
-            ui::row().justify_start().gap(theme::S2).child(
+            ui::row().flex_wrap().justify_start().gap(theme::S2).child(
                 ui::button("measure-play", t("ui.dev.measure_play"), ButtonKind::Strong)
                     .icon(icon(IconName::Headphones))
                     .disabled(self.switching || signal.is_err())
@@ -1236,12 +1240,17 @@ impl Measure {
             )
         };
         let buttons = (!playing).then(|| {
-            ui::row().justify_start().gap(theme::S2).child(use_it("measure-use", "ui.dev.measure_use", cx)).child(
-                ui::button("measure-tone", t("ui.dev.measure_plain_tone"), ButtonKind::Default)
-                    .icon(icon(IconName::ArrowReset))
-                    .disabled(current == Signal::default().to_string() || self.current.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.choose(None, cx))),
-            )
+            ui::row()
+                .flex_wrap()
+                .justify_start()
+                .gap(theme::S2)
+                .child(use_it("measure-use", "ui.dev.measure_use", cx))
+                .child(
+                    ui::button("measure-tone", t("ui.dev.measure_plain_tone"), ButtonKind::Default)
+                        .icon(icon(IconName::ArrowReset))
+                        .disabled(current == Signal::default().to_string() || self.current.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.choose(None, cx))),
+                )
         });
         section
             .child(ui::field(t("ui.dev.measure_level"), None, None, level, cx))
@@ -1272,6 +1281,7 @@ impl Measure {
             })
         };
         ui::row()
+            .flex_wrap()
             .justify_start()
             .gap(theme::S4)
             .child(switch("measure-swap", "ui.dev.measure_swap", self.swap, |m, v| m.swap = v))
@@ -1307,6 +1317,7 @@ impl Measure {
             Ok(path) => {
                 let reveal = path.clone();
                 ui::row()
+                    .flex_wrap()
                     .justify_start()
                     .gap(theme::S2)
                     .child(div().font_family(theme::FONT_MONO).text_size(theme::FS_SMALL).child(path))
@@ -1322,7 +1333,7 @@ impl Measure {
         ui::section(t("ui.dev.measure_wav"), None, cx)
             .child(ui::field(t("ui.dev.measure_rate"), None, None, rate, cx))
             .child(ui::field(t("ui.dev.measure_length"), None, None, seconds, cx))
-            .child(ui::row().justify_start().child(save))
+            .child(ui::row().flex_wrap().justify_start().child(save))
             .children(saved)
             .child(ui::hint(t("ui.dev.measure_wav_hint"), cx))
             .into_any_element()
@@ -1346,7 +1357,12 @@ fn push_row(rows: &mut VecDeque<Vec<f32>>, s: Option<&MeasureSpectrum>) {
 
 /// A block of the spectrum with its title
 fn titled(title: String, p: &theme::Palette) -> gpui_kit::Div {
-    div().flex().flex_col().gap(theme::S2).child(div().text_size(theme::FS_SMALL).text_color(p.text_2).child(title))
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(theme::S2)
+        .child(div().text_size(theme::FS_SMALL).text_color(p.text_2).child(title))
 }
 
 /// The frequency marks of a grid of bands: the usual ones and the codec
@@ -1500,7 +1516,7 @@ fn readout<const N: usize>(parts: [String; N]) -> gpui_kit::Div {
         .flex_wrap()
         .gap_x(theme::S4)
         .text_size(theme::FS_SMALL)
-        .children(parts.into_iter().map(|part| div().whitespace_nowrap().child(part)))
+        .children(parts.into_iter().map(|part| div().min_w_0().max_w_full().child(part)))
 }
 
 /// A side's spectrum, its frequencies and sonogram, as tall as its XY scope
@@ -1533,6 +1549,10 @@ const LOG_EVERY: Duration = Duration::from_secs(10);
 /// Appends `lines` (each with the time) to the measurements' log, off the
 /// window's thread
 fn append_log(lines: Vec<String>, cx: &mut App) {
+    // The tests keep out of the user's logs
+    if cfg!(test) {
+        return;
+    }
     let (stamp, dir) = ui_host::logging::local_stamp();
     cx.background_executor()
         .spawn(async move {

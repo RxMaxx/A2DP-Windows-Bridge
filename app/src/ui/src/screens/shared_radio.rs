@@ -155,6 +155,18 @@ impl SharedRadio {
             },
             cx,
         );
+        let voice = ui::toggle(
+            "shared-voice",
+            t("ui.adapter.shared_voice"),
+            Some(t("ui.adapter.shared_voice_hint").into()),
+            s.shared_radio_voice,
+            false,
+            |v, _, cx| {
+                let v = *v;
+                save_shared(move |s| s.shared_radio_voice = v, cx);
+            },
+            cx,
+        );
         // The saved adapter, also while it cannot be used (unplugged)
         let mut options: Vec<Choice<String>> =
             unique_choices(&choices).into_iter().map(|c| Choice::new(c.value, c.label)).collect();
@@ -246,6 +258,7 @@ impl SharedRadio {
                 .children(shared_radio_banner(s, status).map(|b| sharing_banner(b, cx)))
                 .child(ui::field(t(adapter_label), None, None, adapter_select, cx))
                 .child(all)
+                .child(voice)
                 .child(
                     div()
                         .flex()

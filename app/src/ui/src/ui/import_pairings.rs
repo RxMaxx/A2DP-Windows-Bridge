@@ -222,7 +222,7 @@ fn ui_row(cx: &Context<ImportPairings>) -> gpui_kit::Div {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(div().child(t("ui.adapter.import_windows")))
+            .child(div().min_w_0().child(t("ui.adapter.import_windows")))
             .child(super::hint(t("ui.devices.import_hint"), cx)),
     )
 }

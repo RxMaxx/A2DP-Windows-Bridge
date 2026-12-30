@@ -129,8 +129,13 @@ pub fn hid_notice(full: bool, cx: &App) -> impl IntoElement + use<> {
     let off = ui::button("hid-notice-off", t("ui.dev.hid_off_confirm"), ButtonKind::Default)
         .on_click(|_, window, cx| hid_off_dialog(window, cx));
     if !full {
-        return ui::banner_line(BannerKind::Warn, t("ui.dev.hid_banner_title").into(), off.into_any_element(), cx)
-            .into_any_element();
+        return ui::banner_line(
+            BannerKind::Warn,
+            t("ui.dev.hid_banner_title").into(),
+            Some(off.into_any_element()),
+            cx,
+        )
+        .into_any_element();
     }
     let text = t(if snap.service_mode { "ui.dev.hid_banner_text_service" } else { "ui.dev.hid_banner_text" });
     let body = div().flex().flex_col().gap(theme::S1).child(text).when(hid_test_failed(Some(snap)), |d| {
@@ -254,7 +259,7 @@ pub fn hid_passkey_block(passkey: &HidPasskey, added: &[HidDevice], cx: &App) ->
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(passkey.passkey.clone()),
         )
-        .child(div().child(t("ui.dev.hid_passkey_hint")))
+        .child(div().min_w_0().child(t("ui.dev.hid_passkey_hint")))
 }
 
 /// A device being added: the instruction and the core's countdown
@@ -272,7 +277,7 @@ pub fn hid_check_block(
         .flex_1()
         .min_w_0()
         .child(div().font_weight(FontWeight::SEMIBOLD).child(name_or(&check.name, &check.address).to_owned()))
-        .when(!check.waiting, |d| d.child(div().child(t("status.connecting"))))
+        .when(!check.waiting, |d| d.child(div().min_w_0().child(t("status.connecting"))))
         .when(check.waiting, |d| {
             d.child(div().child(hid_check_hint(&check.kind))).child(ui::muted(t!("ui.dev.hid_check_left", left), cx))
         });

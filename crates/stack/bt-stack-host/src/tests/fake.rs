@@ -17,6 +17,7 @@ use bt_proto::sdp::{Element, Pdu};
 
 use super::earbud::{self, Earbud};
 use super::headset::{self, Headset};
+use super::keyboard;
 use super::usb::ToPc;
 
 pub const HEADPHONES: [u8; 6] = [0, 0xA2, 0xD0, 0, 0, 2];
@@ -70,7 +71,10 @@ pub struct Behaviour {
     pub shared: bool,
     /// The controller has LE
     pub le: bool,
-    /// ... and takes SCO packets
+    /// ... with extended advertising, and the earbud is a phone: it connects
+    /// to the PC and asks its GATT server
+    pub phone: bool,
+    /// The controller takes SCO packets
     pub sco: bool,
     /// The headphones have a microphone, with these codecs (AT+BAC)
     pub codecs: Option<&'static str>,
@@ -87,10 +91,21 @@ pub struct Behaviour {
     pub slow_voice: Duration,
     /// Inquiries go on until they are cancelled
     pub endless_inquiry: bool,
+    /// The controller tells the channels a link hops over: with adaptive
+    /// hopping on (1) or off (0), and the map
+    pub channels: Option<(u8, [u8; 10])>,
     /// The chip maker's company ID; 0: Realtek's
     pub company: u16,
+    /// The controller does not list QoS Setup
+    pub no_qos_setup: bool,
+    /// ... or refuses its values with this status
+    pub refuses_qos: u8,
     /// The controller's ISO buffers; 0: 6 of them
     pub iso_packets: u8,
+    /// The headphones, and the earbud, are keyboards (keyboard.rs)
+    pub keyboard: bool,
+    /// ... and pair with this number typed on them
+    pub types_number: Option<u32>,
 }
 
 struct Channel {
@@ -109,17 +124,25 @@ pub struct World {
     link: bool,
     channels: Vec<Channel>,
     rx: Vec<u8>,
+    /// The same from the LE link
+    le_rx: Vec<u8>,
     assembler: Assembler,
     /// Media packets received
     pub media: usize,
     /// The first bytes of the last one
     pub last_media: Vec<u8>,
+    /// What came on a keyboard's interrupt channel
+    pub to_keyboard: Vec<Vec<u8>>,
     /// AVDTP commands received
     pub signals: Vec<u8>,
     /// Pages received, authentications asked for, HCI commands
     pub pages: u32,
     pub authentications: u32,
     pub commands: Vec<u16>,
+    /// The scans turned on, each time that is set
+    pub scans: Vec<u8>,
+    /// What came with QoS Setup, behind the handle
+    pub qos: Vec<Vec<u8>>,
     /// The chip maker's own commands, whole
     pub vendor_commands: Vec<Vec<u8>>,
     /// ISO packets received, none of them reported completed
@@ -128,6 +151,8 @@ pub struct World {
     /// The transport has a packet; packets it was given meanwhile
     busy: bool,
     pub overruns: u32,
+    /// Packets it did not say are out ([`Behaviour::sent_is_lost`])
+    pub lost: u32,
     /// The slow way of the events
     late: Option<Sender<Vec<u8>>>,
     /// Packets not reported completed
@@ -246,7 +271,9 @@ impl HciBackend for Fake {
                 w.on_packet(packet_type, &packet);
             }
             w.busy = false;
-            if !w.how.sent_is_lost {
+            if w.how.sent_is_lost {
+                w.lost += 1;
+            } else {
                 w.pc().packet_sent();
             }
             if !first {
@@ -320,6 +347,11 @@ impl World {
         self.pc().fail("unplugged");
     }
 
+    /// They take the central's role on the link
+    pub fn leads(&mut self) {
+        self.event(0x12, &[&[0][..], &wire(), &[1]].concat());
+    }
+
     pub fn has_link(&self) -> bool {
         self.link
     }
@@ -350,6 +382,18 @@ impl World {
 
     fn authenticated(&mut self, status: u8) {
         self.event(0x06, &[status, HANDLE as u8, 0]);
+    }
+
+    fn pairs(&mut self) {
+        if self.how.pairing_mode {
+            // Another one each time
+            let key = [self.authentications as u8; 16];
+            self.how.key = Some(key);
+            self.event(0x18, &[&wire()[..], &key, &[4]].concat());
+            self.authenticated(0);
+        } else {
+            self.authenticated(status::PAIRING_NOT_ALLOWED);
+        }
     }
 
     fn link_up(&mut self) {
@@ -415,20 +459,19 @@ impl World {
             // IO Capability Request Reply: User Confirmation Request
             0x042B => {
                 self.complete(opcode, &[0]);
-                self.event(0x33, &[&wire()[..], &[1, 0, 0, 0]].concat());
+                match self.how.types_number {
+                    // The PC has a display: User Passkey Notification
+                    Some(number) if params[6] == 0 => {
+                        self.event(0x3B, &[&wire()[..], &number.to_le_bytes()].concat());
+                        self.pairs();
+                    }
+                    _ => self.event(0x33, &[&wire()[..], &[1, 0, 0, 0]].concat()),
+                }
             }
             // User Confirmation Request Reply
             0x042C => {
                 self.complete(opcode, &[0]);
-                if self.how.pairing_mode {
-                    // Another one each time
-                    let key = [self.authentications as u8; 16];
-                    self.how.key = Some(key);
-                    self.event(0x18, &[&wire()[..], &key, &[4]].concat());
-                    self.authenticated(0);
-                } else {
-                    self.authenticated(status::PAIRING_NOT_ALLOWED);
-                }
+                self.pairs();
             }
             // Set Connection Encryption
             0x0413 => {
@@ -448,6 +491,19 @@ impl World {
                 self.status(opcode);
                 self.event(0x07, &[&[0][..], &wire(), b"Fake\0"].concat());
             }
+            0x1406 if let Some((mode, map)) = self.how.channels => {
+                self.complete(opcode, &[&[0, HANDLE as u8, 0, mode][..], &map].concat());
+            }
+            0x0C1A => {
+                self.scans.push(params[0]);
+                self.complete(opcode, &[0]);
+            }
+            // QoS Setup: the values come back
+            0x0807 => {
+                self.qos.push(params[2..].to_vec());
+                self.status(opcode);
+                self.event(0x0D, &[&[self.how.refuses_qos][..], params].concat());
+            }
             0x1408 => self.complete(opcode, &[0, HANDLE as u8, 0, self.how.key_size]),
             // A Realtek adapter, over USB with its firmware loaded: without
             // it is refused there
@@ -459,8 +515,14 @@ impl World {
             // Read Encryption Key Size, and LE Audio's isochronous channels
             0x1002 => {
                 let mut commands = [0; 64];
+                // QoS Setup
+                commands[4] = u8::from(!self.how.no_qos_setup) << 6;
                 commands[20] = 1 << 4;
                 commands[41] = 1 << 5;
+                // Extended advertising
+                commands[37] = if self.how.phone { 0xE0 } else { 0 };
+                // Read AFH Channel Map
+                commands[15] = u8::from(self.how.channels.is_some()) << 6;
                 self.complete(opcode, &[&[0][..], &commands].concat());
             }
             0x1003 => {
@@ -486,7 +548,15 @@ impl World {
     fn on_acl(&mut self, packet: &[u8]) {
         let (header, data) = AclHeader::parse(packet).unwrap();
         if header.handle == earbud::HANDLE {
-            let (cid, payload) = parse_frame(data).unwrap();
+            // A long frame comes in pieces
+            let starts = header.boundary != Boundary::Continuing;
+            assert_eq!(starts, self.le_rx.is_empty(), "a frame that was not finished, or a piece of none");
+            self.le_rx.extend_from_slice(data);
+            if self.le_rx.len() < 4 + usize::from(u16::from_le_bytes([self.le_rx[0], self.le_rx[1]])) {
+                return;
+            }
+            let f = std::mem::take(&mut self.le_rx);
+            let (cid, payload) = parse_frame(&f).unwrap();
             return self.on_earbud_frame(cid, payload);
         }
         if !self.link || header.handle != HANDLE {
@@ -522,6 +592,7 @@ impl World {
             Some(i) if self.channels[i].psm == AVCTP => self.on_avrcp(payload),
             // A maker's own service: sends back what it gets
             Some(i) if self.channels[i].psm == VENDOR => self.send(self.channels[i].pc, payload),
+            Some(i) if self.channels[i].psm == keyboard::INTERRUPT => self.to_keyboard.push(payload.to_vec()),
             Some(_) => {
                 self.media += 1;
                 self.last_media = payload[..payload.len().min(16)].to_vec();
@@ -605,6 +676,11 @@ impl World {
         self.signal(0x66, Signal::ConnectionRequest { psm, scid });
     }
 
+    /// Whether the PC took the channel
+    pub fn has_channel(&self, psm: u16) -> bool {
+        self.channels.iter().any(|c| c.psm == psm && c.pc != 0)
+    }
+
     pub(super) fn channel_to(&self, psm: u16) -> u16 {
         self.channels.iter().find(|c| c.psm == psm).expect("no such channel").pc
     }
@@ -612,7 +688,9 @@ impl World {
     /// Lists an audio sink, with nothing said of it, or the microphone
     fn on_sdp(&mut self, payload: &[u8]) {
         let (transaction, _) = Pdu::parse(payload).unwrap();
-        let record = Element::Sequence(vec![Element::U16(4), self.headset_protocols(payload)]);
+        let mut record = vec![Element::U16(4), self.headset_protocols(payload)];
+        record.extend(self.hid_record());
+        let record = Element::Sequence(record);
         let part = Element::Sequence(vec![record]).to_bytes();
         let answer = Pdu::ServiceSearchAttributeResponse { part, continuation: vec![] };
         self.send(self.channel_to(SDP), &answer.encode(transaction));
@@ -621,6 +699,10 @@ impl World {
     /// Takes every volume, and says how loud it is when asked to
     fn on_avrcp(&mut self, payload: &[u8]) {
         let m = avctp::Assembler::default().push(payload).unwrap().unwrap();
+        // Another profile's message is answered without a frame
+        if m.invalid_profile {
+            return;
+        }
         let Body::Vendor { pdu, params } = Frame::parse(&m.payload).unwrap().body else { return };
         match pdu {
             _ if m.response => {}

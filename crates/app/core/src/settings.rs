@@ -77,6 +77,9 @@ fn default_away_minutes() -> u32 {
 fn default_away_count() -> u32 {
     10
 }
+fn default_codec_test_stability_secs() -> u32 {
+    15
+}
 
 /// The pages for headphones out of range after the quick attempts
 /// ([`Settings::away_reconnect`])
@@ -142,6 +145,8 @@ pub struct Sharing {
     pub peers: Vec<String>,
     /// It may see and connect to all others too
     pub all: bool,
+    /// Voice links work, for both hosts
+    pub voice: bool,
 }
 
 /// Both modes: a device's choices ([`Settings::device_modes`])
@@ -166,6 +171,10 @@ pub struct DeviceModes {
     /// own), their settings kept
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub eq_off: bool,
+    /// BlueCaster never connects the device by itself, on either side
+    /// ([`Settings::auto_connects`], Discussion #834)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_auto_connect: bool,
 }
 
 impl DeviceModes {
@@ -234,6 +243,11 @@ pub struct Settings {
     /// what the codec runs with and the battery. On by default.
     #[serde(default = "default_true")]
     pub notify_connected: bool,
+    /// Home asks for a device report once headphones have worked without
+    /// trouble for a while. Off: nothing is asked, and no playing time is
+    /// recorded. On by default.
+    #[serde(default = "default_true")]
+    pub ask_device_report: bool,
     /// The low-battery notification: below this level (percent; 20, 10
     /// or 5), 0: never (issue #86)
     #[serde(default = "default_battery_low")]
@@ -367,6 +381,9 @@ pub struct Settings {
     pub shared_radio_peers: Vec<SharedPeer>,
     /// It may see and connect to all other LE devices nearby too
     pub shared_radio_all: bool,
+    /// Voice links while sharing (calls, headset microphones), for both hosts:
+    /// not tested on real adapters yet, so off by default
+    pub shared_radio_voice: bool,
     /// Developer mode: overrides of the codec and media path (in force only
     /// while debug_mode is on)
     pub dev_overrides: codec::dev::DevOverrides,
@@ -388,6 +405,11 @@ pub struct Settings {
     /// dev_features.pc_link are on)
     #[serde(default)]
     pub pc_link: ipc::PcLinkSettings,
+    /// The stable ID of the output device `pc_link` names, by its endpoint
+    /// ID, which a driver update changes ([`Settings::follow_outputs`]).
+    /// Empty in files of older versions and before Windows 11 24H2
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stable_device_ids: BTreeMap<String, String>,
     /// Tools > GAIA's choices
     #[serde(default)]
     pub gaia: ipc::GaiaSettings,
@@ -470,6 +492,19 @@ pub struct Settings {
     pub le_audio_low_latency: bool,
     /// Check stereo timing more often for all LC3 unicast streams.
     pub le_fast_realign: bool,
+    /// An LE Audio headphone that stops answering over LE after a failed
+    /// stream (its ASE/CIS left half-open, every LE connect then returns
+    /// NoAnswer for minutes, e.g. LE520pro) is reset by a brief classic
+    /// (BR/EDR) connection, then LE is retried. On by default, in developer
+    /// mode only ([`Settings::relinks_via_classic`]); needs a classic link
+    /// key (from the LE pairing, see `classic_instead`).
+    pub le_relink_via_classic: bool,
+    /// Codec tester: how many seconds a forced stream must stay up before the
+    /// sweep calls it stable. A stream that negotiates then drops within this
+    /// window is marked Unstable (orange). Longer catches late drops (e.g.
+    /// LE520pro's HCI 0x08 after several seconds) at the cost of a slower sweep.
+    #[serde(default = "default_codec_test_stability_secs")]
+    pub codec_test_stability_secs: u32,
 
     /// Codecs > "Auto-select the codec with the highest quality", for every
     /// device (issue #86; each device had its own before schema 5): on,
@@ -700,6 +735,7 @@ impl Default for Settings {
             flyout_with_quick_settings: false,
             device_order: default_device_order(),
             notify_connected: true,
+            ask_device_report: true,
             battery_low_percent: default_battery_low(),
             resync_hotkey: String::new(),
             hotkeys: BTreeMap::new(),
@@ -735,12 +771,14 @@ impl Default for Settings {
             shared_radio_adapter: String::new(),
             shared_radio_peers: Vec::new(),
             shared_radio_all: false,
+            shared_radio_voice: false,
             dev_overrides: codec::dev::DevOverrides::default(),
             dev_vendors: Default::default(),
             dev_log: DevLog::default(),
             dev_debug: DevDebug::default(),
             dev_features: ipc::DevFeatures::default(),
             pc_link: ipc::PcLinkSettings::default(),
+            stable_device_ids: BTreeMap::new(),
             gaia: ipc::GaiaSettings::default(),
             bt_chip_pid: 0,
             bt_chip_fw_stem: String::new(),
@@ -761,6 +799,8 @@ impl Default for Settings {
             adapter_filter: true,
             le_audio_low_latency: false,
             le_fast_realign: true,
+            le_relink_via_classic: true,
+            codec_test_stability_secs: default_codec_test_stability_secs(),
             auto_codec: true,
             max_media_payload: None,
             other: BTreeMap::new(),
@@ -772,6 +812,24 @@ impl Default for Settings {
 pub const RESYNC_HOTKEY: &str = "resync";
 
 impl Settings {
+    /// Every choice of the adapter `from` (an instance ID) is `to`'s now:
+    /// it was plugged in elsewhere. False: none was.
+    pub fn move_adapter(&mut self, from: &str, to: &str) -> bool {
+        let mut moved = false;
+        for id in [&mut self.adapter_id, &mut self.auracast_adapter_id, &mut self.auracast_assist_adapter_id] {
+            if id.trim().eq_ignore_ascii_case(from) {
+                *id = to.to_owned();
+                moved = true;
+            }
+        }
+        let named = self.adapter_labels.keys().find(|k| k.eq_ignore_ascii_case(from)).cloned();
+        if let Some(label) = named.and_then(|k| self.adapter_labels.remove(&k)) {
+            self.adapter_labels.entry(to.to_owned()).or_insert(label);
+            moved = true;
+        }
+        moved
+    }
+
     /// The stream restart key of `resync_hotkey` into `hotkeys`. Both are
     /// written alike, so a difference is an older version's change: it wins.
     fn take_old_resync_hotkey(&mut self) {
@@ -865,6 +923,14 @@ impl Settings {
         r
     }
 
+    /// The output device the PC audio link plays the other PC's microphone
+    /// on, followed over a driver update as the profiles' devices are
+    /// ([`crate::profiles::follow_devices`])
+    pub fn follow_outputs(&mut self, outputs: &[crate::profiles::Output]) -> crate::profiles::Followed {
+        let named = [(&mut self.pc_link.mic_output, None)];
+        crate::profiles::follow_devices(named, &mut self.stable_device_ids, outputs)
+    }
+
     /// The releases an update check offers: alphas in developer mode only,
     /// and they bring the pre-releases with them
     pub fn update_channel(&self) -> crate::update::Channel {
@@ -931,6 +997,7 @@ impl Settings {
             adapter: self.shared_radio_adapter.clone(),
             peers,
             all,
+            voice: self.shared_radio_voice,
         })
     }
 
@@ -956,6 +1023,29 @@ impl Settings {
     /// may be a stream's source: developer mode with Choose tools > A2DP sink on
     pub fn a2dp_sink(&self) -> bool {
         self.debug_mode && self.dev_features.a2dp_sink
+    }
+
+    /// The headphones' buttons act as media keys. On macOS that needs
+    /// developer mode with Features > media keys on as well: it has not run on
+    /// a Mac yet, and takes a permission of the user's.
+    pub fn media_keys(&self) -> bool {
+        self.media_keys && (!cfg!(target_os = "macos") || self.media_keys_feature())
+    }
+
+    fn media_keys_feature(&self) -> bool {
+        self.debug_mode && self.dev_features.media_keys
+    }
+
+    /// BlueCaster's own virtual audio cable may be a stream's source, read
+    /// from its driver
+    pub fn own_cable(&self) -> bool {
+        self.debug_mode && self.dev_features.own_cable
+    }
+
+    /// The LE Audio sink tool (Tools) may run: developer mode
+    /// with Features > LE Audio sink on
+    pub fn le_audio_sink(&self) -> bool {
+        self.debug_mode && self.dev_features.le_audio_sink
     }
 
     /// Tools > Bit rate test offered (issue #897)
@@ -1013,9 +1103,26 @@ impl Settings {
         self.debug_mode && self.dev_features.afh_blend
     }
 
-    /// Whether a stream mutes the default output device
+    /// Whether a stream mutes the default output device. The switch is the
+    /// volume mixer's, which only Windows has: elsewhere the values of a
+    /// settings file copied from there stay as they are and do nothing.
     pub fn mutes_output(&self) -> bool {
-        self.mute_output && self.volume_mixer && self.debug_mode
+        cfg!(windows) && self.mute_output && self.volume_mixer && self.debug_mode
+    }
+
+    /// BlueCaster may connect the device at `address` by itself: at startup,
+    /// after a lost connection or sleep, and when the device comes back.
+    /// Within what `auto_reconnect` and `connect_at_startup` allow; Connect
+    /// works either way.
+    pub fn auto_connects(&self, address: &str) -> bool {
+        !self.device_modes.get(&address.trim().to_uppercase()).is_some_and(|m| m.no_auto_connect)
+    }
+
+    /// [`Settings::le_relink_via_classic`] in force: developer mode only.
+    /// Headphones out of range or in use by a phone fail the same way, and
+    /// the classic page takes them from the phone.
+    pub fn relinks_via_classic(&self) -> bool {
+        self.debug_mode && self.le_relink_via_classic
     }
 
     /// The pages for headphones out of range in force: as set in developer
@@ -1048,12 +1155,14 @@ impl Settings {
     }
 
     /// A source as a stream or a broadcast takes it: what the A2DP sink tool
-    /// receives only while the tool may run ([`Settings::a2dp_sink`]), System
-    /// Loopback without it
+    /// receives only while the tool may run ([`Settings::a2dp_sink`]), the
+    /// own cable only with its feature ([`Settings::own_cable`]), System
+    /// Loopback without them
     pub fn received_source(&self, source: crate::stream::SourceRequest) -> crate::stream::SourceRequest {
-        use crate::stream::SourceRequest::{Received, SystemLoopback};
+        use crate::stream::SourceRequest::{Cable, Received, SystemLoopback};
         match source {
             Received if !self.a2dp_sink() => SystemLoopback,
+            Cable { .. } if !self.own_cable() => SystemLoopback,
             other => other,
         }
     }
@@ -1086,6 +1195,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_pc_links_microphone_output_follows_its_device() {
+        use crate::profiles::{Followed, Output};
+        let output = |id: &str, stable: Option<&str>| Output {
+            id: id.into(),
+            name: "Cable".into(),
+            stable_id: stable.map(Into::into),
+        };
+        // As an older version saved it
+        let mut s: Settings = serde_json::from_str(r#"{"pc_link": {"mic_output": "{old}"}}"#).unwrap();
+        // No stable ID was kept: nothing to find it by
+        assert_eq!(s.follow_outputs(&[output("{new}", Some("s1"))]), Followed::default());
+        assert_eq!(s.follow_outputs(&[output("{old}", Some("s1"))]), Followed { moved: 0, changed: 1 });
+        // Two with it would be a guess; none listed; an ID still there wins
+        let kept = s.clone();
+        for outputs in [
+            &[output("{x}", Some("s1")), output("{y}", Some("s1"))][..],
+            &[output("{x}", None)],
+            &[],
+            &[output("{x}", Some("s1")), output("{old}", None)],
+        ] {
+            assert_eq!(s.follow_outputs(outputs), Followed::default());
+            assert_eq!(s, kept);
+        }
+        // Over a save and a load
+        let mut s: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(s.follow_outputs(&[output("{new}", Some("s1"))]), Followed { moved: 1, changed: 1 });
+        assert_eq!(s.pc_link.mic_output, "{new}");
+        // Windows' default output again: its stable ID goes, and is not written
+        s.pc_link.mic_output.clear();
+        assert_eq!(s.follow_outputs(&[output("{new}", Some("s1"))]), Followed { moved: 0, changed: 1 });
+        assert!(!serde_json::to_string(&s).unwrap().contains("stable_device_ids"));
+    }
+
+    #[test]
     fn an_unknown_process_priority_is_normal_and_keeps_the_settings() {
         use ipc::ProcessPriority::{High, Normal};
         for (saved, read) in [(r#""high""#, High), (r#""Normal""#, Normal), ("true", Normal)] {
@@ -1106,8 +1249,8 @@ mod tests {
         };
         assert_eq!(s.shared_radio(), None);
         s.debug_mode = true;
-        let mut sharing =
-            Sharing { adapter: "8087:0033".into(), peers: vec!["AC:8E:BD:28:83:A3".to_owned()], all: false };
+        let peers = vec!["AC:8E:BD:28:83:A3".to_owned()];
+        let mut sharing = Sharing { adapter: "8087:0033".into(), peers, all: false, voice: false };
         assert_eq!(s.shared_radio(), Some(sharing.clone()));
         // Off, or with no peripherals: none; the list stays
         s.shared_radio_enabled = false;
@@ -1119,6 +1262,9 @@ mod tests {
         s.shared_radio_all = true;
         sharing.peers.clear();
         sharing.all = true;
+        assert_eq!(s.shared_radio(), Some(sharing.clone()));
+        s.shared_radio_voice = true;
+        sharing.voice = true;
         assert_eq!(s.shared_radio(), Some(sharing));
         s.shared_radio_adapter.clear();
         assert_eq!(s.shared_radio(), None);
@@ -1299,6 +1445,36 @@ mod tests {
     }
 
     #[test]
+    fn the_own_cable_is_a_source_only_with_its_feature() {
+        use crate::stream::SourceRequest;
+        let cable = SourceRequest::Cable { number: Some(1) };
+        let mut s = Settings::default();
+        assert!(!s.dev_features.own_cable, "off by default");
+        s.debug_mode = true;
+        assert_eq!(s.source_in_force(cable.clone()), SourceRequest::SystemLoopback);
+        s.dev_features.own_cable = true;
+        assert_eq!(s.source_in_force(cable.clone()), cable);
+        s.debug_mode = false;
+        assert_eq!(s.source_in_force(cable.clone()), SourceRequest::SystemLoopback);
+        assert_eq!(s.received_source(cable), SourceRequest::SystemLoopback);
+    }
+
+    /// Untested on a Mac, and it takes a permission there
+    #[test]
+    fn the_headphones_buttons_take_developer_mode_on_a_mac_only() {
+        let mac = cfg!(target_os = "macos");
+        let mut s = Settings::default();
+        assert!(s.media_keys && !s.dev_features.media_keys, "the defaults");
+        assert_eq!(s.media_keys(), !mac);
+        s.dev_features.media_keys = true;
+        assert_eq!(s.media_keys(), !mac, "developer mode is off");
+        s.debug_mode = true;
+        assert!(s.media_keys());
+        s.media_keys = false;
+        assert!(!s.media_keys(), "turned off for every system");
+    }
+
+    #[test]
     fn a_profile_packet_size_limit_counts_only_in_developer_mode() {
         let mut s = Settings::default();
         assert_eq!(s.media_payload_limit(679), MEDIA_PAYLOAD_LIMIT_DEFAULT);
@@ -1381,6 +1557,7 @@ mod tests {
         assert!(!s.media_keys);
         assert!(s.minimize_to_tray);
         assert!(s.notify_connected);
+        assert!(s.ask_device_report);
         assert_eq!(s.battery_low_percent, 20);
         assert_eq!(s.legacy_max_media_payload(), 1500);
         assert!(s.le_audio_experimental);
@@ -1467,6 +1644,23 @@ mod tests {
         let saved = serde_json::to_string(&off).unwrap();
         let loaded: Settings = serde_json::from_str(&saved).unwrap();
         assert!(!loaded.le_fast_realign);
+    }
+
+    #[test]
+    fn le_relink_via_classic_defaults_on_and_an_explicit_off_round_trips() {
+        assert!(Settings::default().le_relink_via_classic);
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().le_relink_via_classic);
+
+        let off = Settings { le_relink_via_classic: false, ..Settings::default() };
+        let saved = serde_json::to_string(&off).unwrap();
+        let loaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert!(!loaded.le_relink_via_classic);
+
+        // Developer mode only
+        let on = |debug_mode, le_relink_via_classic| {
+            Settings { debug_mode, le_relink_via_classic, ..Settings::default() }.relinks_via_classic()
+        };
+        assert!(on(true, true) && !on(true, false) && !on(false, true));
     }
 
     #[test]

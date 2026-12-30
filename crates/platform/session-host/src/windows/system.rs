@@ -55,9 +55,10 @@ pub(crate) fn media_backend() -> Box<dyn MediaBackend> {
     Box::new(smtc::WindowsMedia::default())
 }
 
-/// Presses and releases a media key (SendInput)
+/// Presses and releases a media key, or under a replacement shell asks
+/// Windows' media session first
 pub(crate) fn send_media_key(key: Key) -> Result<(), String> {
-    win_sys::media_keys::send(key.into()).map_err(|e| e.to_string())
+    smtc::send_media_key(key)
 }
 
 /// Who records from a capture side. Bound to the thread that opened it (COM).

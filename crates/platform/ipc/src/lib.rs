@@ -313,6 +313,7 @@ mod tests {
         FlowView::export_all(&cfg).unwrap();
         AdapterInfo::export_all(&cfg).unwrap();
         Method::export_all(&cfg).unwrap();
+        CodecPresetQos::export_all(&cfg).unwrap();
         FirmwareFile::export_all(&cfg).unwrap();
         ReceiverState::export_all(&cfg).unwrap();
         MicTestState::export_all(&cfg).unwrap();
@@ -349,5 +350,8 @@ mod tests {
         ClassicStatus::export_all(&cfg).unwrap();
         BroadcastReceiver::export_all(&cfg).unwrap();
         RateTestPlan::export_all(&cfg).unwrap();
+        CodecTestStore::export_all(&cfg).unwrap();
+        CodecMicLevel::export_all(&cfg).unwrap();
+        DeviceScans::export_all(&cfg).unwrap();
     }
 }

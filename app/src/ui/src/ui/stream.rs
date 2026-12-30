@@ -41,8 +41,9 @@ use ui_model::view::stream::{self as model, BatteryTone, FixAction, QualityStatu
 pub use ui_model::view::stream::{
     FALLBACK_NOTE_MS, LinkQuality, MIC_NOTES, QUALITY_AIRTIME_MAX, QUALITY_QUEUE_BACKLOG_MS, QualityCause, abr_label,
     abr_tooltip_key, adapter_drivers, adapter_needing_driver, bitpool_text, bug_report_for, codec_details, codec_name,
-    codec_stop_text, current_profile, entry_state, error_copy_text, fallback_note_key, hidden_by_hung, is_app_fault,
-    link_quality, mic_shown, quality_label, shows_battery, state_label, status_text, voice_codec_name,
+    codec_stop_text, current_profile, device_report_for, entry_state, error_copy_text, fallback_note_key,
+    hidden_by_hung, is_app_fault, link_quality, mic_shown, quality_label, shows_battery, state_label, status_text,
+    voice_codec_name,
 };
 
 use crate::app::{self, AdapterSection, NoticeKind, Route, RouteName};
@@ -771,13 +772,13 @@ pub fn codec_badge(opts: CodecBadge, cx: &App) -> Option<AnyElement> {
             // LE Audio: the LC3 frame, beside the microphone's (one ISO
             // interval when they match)
             .children(i.le.as_ref().and_then(|le| frame_ms(le.frame_us)).map(|f| div().child(f)))
-            .when(i.bits > 0, |d| d.child(div().child(t(&format!("bitdepth.{}", i.bits)))));
+            .when(i.bits > 0, |d| d.child(div().min_w_0().child(t(&format!("bitdepth.{}", i.bits)))));
     }
     // Last, as in the sidebar's line (issue #86)
     badge = badge
         .when(i.abr, |d| d.child(div().id("codec-abr").child(abr_label(i)).tooltip(tip(t(abr_tooltip_key(i))))))
         // LHDC V5 low latency in use (issue #543)
-        .when(i.low_latency, |d| d.child(div().child(t("ui.codec.ll_on"))))
+        .when(i.low_latency, |d| d.child(div().min_w_0().child(t("ui.codec.ll_on"))))
         // A line of its own: the others read the same for every codec (issue #86)
         .when_some(ui_model::codecdetails::live_bitpool(i), |d, bp| {
             d.child(div().id("codec-bitpool").w_full().child(bitpool_text(i).unwrap_or_default()).tooltip(tip(t!(
@@ -1294,7 +1295,11 @@ fn packages_note(a: &AdapterInfo, packages: &[String], also: bool, cx: &App) -> 
         .flex()
         .flex_col()
         .gap(theme::S1)
-        .child(div().child(t(if also { "ui.adapter.packages_remove_also" } else { "ui.adapter.packages_remove" })))
+        .child(div().min_w_0().child(t(if also {
+            "ui.adapter.packages_remove_also"
+        } else {
+            "ui.adapter.packages_remove"
+        })))
         .children(
             packages
                 .iter()
@@ -1350,7 +1355,7 @@ fn repair_dialog(address: String, le_audio: bool, profile: String, window: &mut 
                 .flex_col()
                 .gap(theme::S2)
                 .child(div().font_weight(FontWeight::BOLD).child(name.clone()))
-                .child(div().child(t("ui.device.repair_confirm")))
+                .child(div().min_w_0().child(t("ui.device.repair_confirm")))
                 .into_any_element()
         },
         move |_, cx| {
@@ -1420,6 +1425,42 @@ pub fn open_report(head: String, details: String, cx: &App) {
             host::open_url(&url, cx);
             host::copy_text(report.text, cx);
             app::notify(t("ui.error.report_opened"), NoticeKind::Info, cx);
+        });
+    })
+    .detach();
+}
+
+/// Opens a device report prefilled with what the core knows; Home's
+/// question for one is answered with it
+pub fn open_device_report(cx: &mut App) {
+    // As it is now: the answer takes the question away
+    let Some(snap) = snap(cx) else { return };
+    let info = diag_info(cx);
+    if snap.works_report.is_some() {
+        works_answered(cx);
+    }
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let (_, facts) = info.await;
+        let url = device_report_for(&snap, facts.and_then(|f| f.windows));
+        cx.update(|cx| host::open_url(&url, cx));
+    })
+    .detach();
+}
+
+/// Home's question for a device report goes away for good
+pub fn works_answered(cx: &mut App) {
+    drop(app::request::<serde_json::Value>(Method::ReportWorksAnswered, cx));
+}
+
+/// Opens a bug report prefilled with the diagnostic info
+pub fn open_bug_report(cx: &App) {
+    let info = diag_info(cx);
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let (info, facts) = info.await;
+        cx.update(|cx| {
+            let Some(snap) = snap(cx) else { return };
+            let extra = BugReport::default().with_facts(facts.as_ref());
+            host::open_url(&bug_report_for(&snap, &info, extra), cx);
         });
     })
     .detach();
@@ -1591,10 +1632,10 @@ pub fn winusb_dialog(
                     if losing(cx) {
                         d.child(paired_devices_note(paired.read(cx), cx))
                     } else {
-                        d.child(div().child(t(if mode == WinusbMode::Assign {
+                        d.child(div().min_w_0().child(t(if mode == WinusbMode::Assign {
                             "ui.adapter.assign_explain"
                         } else {
-                            "ui.adapter.restore_explain"
+                            ui_model::view::adapter::restore_explain(&adapter)
                         })))
                     }
                 })
@@ -1604,7 +1645,7 @@ pub fn winusb_dialog(
                     let packages = ui_model::view::adapter::packages_for(&adapter, None);
                     d.when(!packages.is_empty(), |d| d.child(packages_note(&adapter, &packages, true, cx)))
                         .when_some(ui_model::view::adapter::restore_blocked(&adapter), |d, m| {
-                            d.child(ui::banner_line(BannerKind::Warn, m.into(), div().into_any_element(), cx))
+                            d.child(ui::banner_line(BannerKind::Warn, m.into(), None, cx))
                         })
                 })
                 .child(div().text_color(p.text_2).child(t("ui.adapter.uac_note")))

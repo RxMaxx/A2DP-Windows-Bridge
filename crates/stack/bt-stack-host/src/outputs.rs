@@ -161,6 +161,9 @@ impl Shared {
                 self.outputs.update(i, |l| l.avrcp = true);
             }
             AvrcpEvent::Disconnected { .. } => self.outputs.update(i, |l| l.avrcp = false),
+            AvrcpEvent::Failed(why) => {
+                tracing::warn!("more headphones: output {n} AVRCP connection failed ({why:?})");
+            }
             AvrcpEvent::VolumeSent { volume: v, .. } => {
                 tracing::debug!("more headphones: output {n} absolute volume {v} sent");
                 volume(Some(v));

@@ -536,4 +536,4 @@ pub fn preflight(chip: Option<&Chip>, files: &Files, dir: &Path, system: Option<
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

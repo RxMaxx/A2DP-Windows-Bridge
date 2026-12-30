@@ -1,5 +1,5 @@
-//! Fills the buffers of a device that asks for audio (Core Audio calls back
-//! for each one) from a source that is read in blocks at the stream's own
+//! Fills the buffers of a device that asks for audio (Core Audio and
+//! PipeWire call back for each one) from a source that is read in blocks at the stream's own
 //! rate. Nothing here blocks or allocates once made: it runs on the device's
 //! real-time thread.
 
@@ -10,7 +10,7 @@ use resample::Resampler;
 /// band-limited converter makes them, which delays the audio by its filter's
 /// reach: 2.2 ms from 16 kHz to 48 kHz, 0.8 ms from 48 kHz to 44.1 kHz. A
 /// converted peak can pass full scale a little, as it does between the
-/// samples of the source; it is left to Core Audio, which mixes in float.
+/// samples of the source; it is left to the system, which mixes in float.
 pub(crate) struct Puller<const C: usize> {
     /// None at equal rates
     resampler: Option<Resampler>,

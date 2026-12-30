@@ -6,9 +6,13 @@
 
 mod addresses;
 mod advertising;
+mod broadcast;
 mod connecting;
 mod encryption;
+mod iso;
 mod link;
+mod pacing;
+mod periodic;
 mod scanning;
 
 use std::collections::BTreeMap;
@@ -16,9 +20,9 @@ use std::collections::BTreeMap;
 use super::Controller;
 use crate::codes::{error, event, le_event};
 use crate::commands as cmd;
-use crate::message::{Advertising, Envelope, Outgoing};
+use crate::message::{Advertising, Envelope, Outgoing, StreamName};
 use crate::wire::{Params, Reader};
-use crate::{BdAddr, Message, aes};
+use crate::{BdAddr, Message, Role, Time, aes};
 
 use link::LeLink;
 pub use link::{LeLinkState, LeParameters};
@@ -30,7 +34,14 @@ const DEFAULT_EVENT_MASK: u64 = 0x1F;
 /// parameter requests, feature exchange from the peripheral, data length,
 /// privacy, 2M PHY
 const FEATURES: [u8; 6] = [0, 1, 3, 5, 6, 8];
-const EXTENDED_ADVERTISING: u8 = 12;
+/// Extended and periodic advertising
+const EXTENDED_ADVERTISING: [u8; 2] = [12, 13];
+/// Isochronous streams: connected ones as the central and as the peripheral,
+/// broadcast ones as the broadcaster and as a receiver
+const STREAMS: [u8; 4] = [28, 29, 30, 31];
+/// Whether the host does connected ones, which it says with LE Set Host
+/// Feature
+const STREAMS_HOST: u8 = 32;
 /// Every combination of roles without ISO (bits 0 to 41)
 const SUPPORTED_STATES: u64 = (1 << 42) - 1;
 /// PHYs, a bit each: 1M and 2M
@@ -51,6 +62,18 @@ pub struct Le {
     scan: scanning::Scan,
     initiating: Option<connecting::Initiating>,
     links: BTreeMap<BdAddr, LeLink>,
+    /// The periodic advertising to synchronize to
+    wanted: Option<periodic::Wanted>,
+    syncs: BTreeMap<u16, periodic::Sync>,
+    /// Broadcast isochronous groups: sent ones, and those listened to
+    bigs: BTreeMap<u8, broadcast::Big>,
+    big_syncs: BTreeMap<u8, broadcast::BigSync>,
+    /// Isochronous streams by their handles
+    streams: BTreeMap<u16, iso::Stream>,
+    /// When the first SDU interval of all began, while there are streams
+    anchor: Option<Time>,
+    /// The host does connected isochronous streams
+    streams_hosted: bool,
     /// Bytes and time in µs of the longest packet of new connections
     suggested_length: (u16, u16),
     /// PHYs to send and receive on that a peer can have
@@ -69,6 +92,13 @@ impl Default for Le {
             scan: scanning::Scan::default(),
             initiating: None,
             links: BTreeMap::new(),
+            wanted: None,
+            syncs: BTreeMap::new(),
+            bigs: BTreeMap::new(),
+            big_syncs: BTreeMap::new(),
+            streams: BTreeMap::new(),
+            anchor: None,
+            streams_hosted: false,
             suggested_length: (SHORTEST, link::air_time(SHORTEST)),
             default_phys: (PHYS, PHYS),
             // 37 channels
@@ -110,10 +140,29 @@ pub struct LeActivity {
     pub connecting: bool,
 }
 
+/// A connected isochronous stream, or the place of one in the central's
+/// group
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeStreamState {
+    pub handle: u16,
+    /// None: it was not asked for yet
+    pub peer: Option<BdAddr>,
+    /// The numbers the central gave the group and the stream
+    pub group: u8,
+    pub stream: u8,
+    pub role: Role,
+    pub up: bool,
+    pub buffers_used: usize,
+}
+
 #[derive(Debug, Clone)]
 pub enum LeTimer {
     Advertise(u8, u64),
     AdvertisingEnds(u8, u64),
+    /// An event of the periodic advertising of a set
+    Periodic(u8, u64),
+    /// No event was heard for the time the host gave
+    SyncLost(u16, u64),
     ScanEnds(u64),
     /// A rule ends the connection
     LinkEnds {
@@ -124,6 +173,26 @@ pub enum LeTimer {
     /// The peer did not answer a procedure
     Unanswered {
         peer: BdAddr,
+        id: u64,
+    },
+    /// Nobody answered a request for a stream
+    CisUnanswered {
+        handle: u16,
+        attempt: u64,
+    },
+    /// A rule kept from the host that a stream is up
+    CisTold {
+        handle: u16,
+        params: Vec<u8>,
+    },
+    /// The SDU interval of an SDU begins
+    Sdu {
+        handle: u16,
+        id: u64,
+    },
+    /// The buffer of an SDU is free
+    SduReturns {
+        handle: u16,
         id: u64,
     },
 }
@@ -164,6 +233,15 @@ impl Controller {
             | cmd::LE_READ_NUMBER_OF_ADVERTISING_SETS
             | cmd::LE_REMOVE_ADVERTISING_SET
             | cmd::LE_CLEAR_ADVERTISING_SETS => self.extended_advertising_command(opcode, r),
+            cmd::LE_SET_PERIODIC_ADVERTISING_PARAMETERS
+            | cmd::LE_SET_PERIODIC_ADVERTISING_DATA
+            | cmd::LE_SET_PERIODIC_ADVERTISING_ENABLE
+            | cmd::LE_PERIODIC_ADVERTISING_CREATE_SYNC
+            | cmd::LE_PERIODIC_ADVERTISING_CREATE_SYNC_CANCEL
+            | cmd::LE_PERIODIC_ADVERTISING_TERMINATE_SYNC => self.periodic_command(opcode, r),
+            cmd::LE_CREATE_BIG | cmd::LE_TERMINATE_BIG | cmd::LE_BIG_CREATE_SYNC | cmd::LE_BIG_TERMINATE_SYNC => {
+                self.broadcast_command(opcode, r)
+            }
             cmd::LE_SET_SCAN_PARAMETERS
             | cmd::LE_SET_SCAN_ENABLE
             | cmd::LE_SET_EXTENDED_SCAN_PARAMETERS
@@ -196,6 +274,16 @@ impl Controller {
             cmd::LE_ENABLE_ENCRYPTION | cmd::LE_LONG_TERM_KEY_REPLY | cmd::LE_LONG_TERM_KEY_NEGATIVE_REPLY => {
                 self.le_encryption_command(opcode, r)
             }
+            cmd::LE_SET_CIG_PARAMETERS
+            | cmd::LE_SET_CIG_PARAMETERS_TEST
+            | cmd::LE_CREATE_CIS
+            | cmd::LE_REMOVE_CIG
+            | cmd::LE_ACCEPT_CIS_REQUEST
+            | cmd::LE_REJECT_CIS_REQUEST
+            | cmd::LE_SETUP_ISO_DATA_PATH
+            | cmd::LE_REMOVE_ISO_DATA_PATH
+            | cmd::LE_READ_ISO_TX_SYNC
+            | cmd::LE_READ_ISO_LINK_QUALITY => self.iso_command(opcode, r),
             _ => self.le_settings_command(opcode, r),
         }
     }
@@ -238,6 +326,18 @@ impl Controller {
                 encrypted.reverse();
                 ok.bytes(&encrypted)
             }
+            cmd::LE_SET_HOST_FEATURE => {
+                let (bit, on) = (r.u8()?, r.u8().filter(|&v| v <= 1)? != 0);
+                let status = if bit != STREAMS_HOST {
+                    error::UNSUPPORTED_PARAMETER
+                } else if !self.le.links.is_empty() {
+                    error::COMMAND_DISALLOWED
+                } else {
+                    self.le.streams_hosted = on;
+                    error::SUCCESS
+                };
+                Params::new().u8(status)
+            }
             cmd::LE_SET_HOST_CHANNEL_CLASSIFICATION => {
                 self.le.channels = r.array()?;
                 ok
@@ -269,8 +369,12 @@ impl Controller {
 
     /// Features, page 0
     fn le_features(&self) -> [u8; 8] {
-        let extended = self.config.le.as_ref().is_some_and(|c| c.extended_advertising);
-        let bits = FEATURES.into_iter().chain(extended.then_some(EXTENDED_ADVERTISING));
+        let config = self.config.le.as_ref();
+        let extended = config.is_some_and(|c| c.extended_advertising);
+        let streams = config.is_some_and(|c| c.iso_buffers.is_some());
+        let bits = FEATURES.into_iter().chain(EXTENDED_ADVERTISING.into_iter().filter(|_| extended));
+        let bits = bits.chain(STREAMS.into_iter().filter(|_| streams));
+        let bits = bits.chain(self.le.streams_hosted.then_some(STREAMS_HOST));
         bits.fold(0u64, |all, bit| all | 1 << bit).to_le_bytes()
     }
 
@@ -282,6 +386,9 @@ impl Controller {
         }
         match message {
             Message::Advertisement(advertisement) => self.on_advertisement(from, &advertisement),
+            Message::PeriodicAdvertisement(event) => self.on_periodic_advertisement(from, &event),
+            Message::BigEnded { big, reason } => self.on_group_ended(from, big, reason),
+            Message::Iso(frame) if matches!(frame.stream, StreamName::Bis { .. }) => self.on_broadcast(from, &frame),
             Message::Advertising(Advertising::ScanRequest { handle, scanner }) => {
                 self.on_scan_request(from, handle, scanner);
             }
@@ -297,6 +404,7 @@ impl Controller {
             Message::Ll(ll) => self.on_ll(from, ll),
             Message::LeAcl(frame) => self.on_le_frame(from, &frame),
             Message::LeAclTaken { sequence } => self.on_le_frame_taken(from, sequence),
+            Message::Iso(frame) => self.on_iso_frame(from, &frame),
             _ => {}
         }
     }
@@ -309,6 +417,8 @@ impl Controller {
                     self.advertising_ended(handle, error::ADVERTISING_TIMEOUT);
                 }
             }
+            LeTimer::Periodic(handle, id) => self.periodic_event(handle, id),
+            LeTimer::SyncLost(handle, id) => self.sync_timeout(handle, id),
             LeTimer::ScanEnds(id) => self.scan_ended(id),
             LeTimer::LinkEnds { peer, id, reason } => {
                 if self.le.links.get(&peer).is_some_and(|l| l.id == id) {
@@ -320,11 +430,16 @@ impl Controller {
                     self.break_le_link(peer, error::LMP_RESPONSE_TIMEOUT);
                 }
             }
+            LeTimer::CisUnanswered { handle, attempt } => self.cis_unanswered(handle, attempt),
+            LeTimer::CisTold { handle, params } => self.cis_told(handle, params),
+            LeTimer::Sdu { handle, id } => self.sdu_due(handle, id),
+            LeTimer::SduReturns { handle, id } => self.sdu_returns(handle, id),
         }
     }
 
     /// The state after HCI Reset
     pub(in crate::controller) fn clear_le(&mut self) {
+        self.clear_groups();
         for peer in std::mem::take(&mut self.le).links.into_keys() {
             self.outgoing.push_back(Outgoing::ForgetLe { peer });
             self.send(peer, crate::message::Ll::Lost { reason: error::CONNECTION_TIMEOUT });

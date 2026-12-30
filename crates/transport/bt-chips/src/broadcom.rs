@@ -1037,7 +1037,7 @@ pub fn from_windows_driver(name: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
@@ -1055,7 +1055,7 @@ mod tests {
 
     /// A patch: data at 0x0009_0000 (300 bytes in two records) and one
     /// record at 0x0021_0010, out of address order as some real files are
-    fn sample_hex() -> Vec<u8> {
+    pub(crate) fn sample_hex() -> Vec<u8> {
         let mut f = record(0x04, 0, &[0x00, 0x21]);
         f += &record(0x00, 0x0010, &[0xC1; 12]);
         f += &record(0x04, 0, &[0x00, 0x09]);
@@ -1193,6 +1193,11 @@ mod tests {
     }
 
     /// Runs the loader with these files of the driver
+    /// A chip that takes the files, and the loader with them (crate::fuzz)
+    pub(crate) fn working() -> (Box<dyn SimController>, Box<dyn crate::bringup::ChipLoader>) {
+        (Box::new(Chip::rom(BT400, 0x1000)), Box::new(loader(&[(BT400_FILE, sample_hex())])))
+    }
+
     fn run(chip: &mut Chip, files: &[(&'static str, Vec<u8>)]) -> sim::SimRun {
         sim::run(&mut loader(files), chip)
     }

@@ -15,6 +15,7 @@ use std::path::Path;
 use crate::devices::SavedDevice;
 use crate::paths;
 use crate::profiles::Profile;
+use crate::settings::DeviceModes;
 
 /// The sets known, from the file, the running stack and the bonds: each a
 /// list of member addresses (upper case); sets that share an address are
@@ -207,6 +208,31 @@ pub fn move_volumes(volumes: &mut BTreeMap<String, i32>, merges: &[Merge]) -> bo
         changed = true;
     }
     changed
+}
+
+/// A device not connected by itself stays so under the entry it moved to.
+/// True if `modes` changed.
+pub fn move_auto_connect(modes: &mut BTreeMap<String, DeviceModes>, merges: &[Merge]) -> bool {
+    let mut changed = false;
+    for m in merges {
+        if clear_no_auto_connect(modes, &m.drop) {
+            modes.entry(m.keep.to_uppercase()).or_default().no_auto_connect = true;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The device at `address` connects by itself again, as a new one. True if
+/// `modes` changed.
+pub fn clear_no_auto_connect(modes: &mut BTreeMap<String, DeviceModes>, address: &str) -> bool {
+    let key = address.to_uppercase();
+    let Some(m) = modes.get_mut(&key).filter(|m| m.no_auto_connect) else { return false };
+    m.no_auto_connect = false;
+    if *m == DeviceModes::default() {
+        modes.remove(&key);
+    }
+    true
 }
 
 #[cfg(test)]

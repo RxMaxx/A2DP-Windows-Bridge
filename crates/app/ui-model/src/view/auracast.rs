@@ -10,7 +10,7 @@ use ipc::{
     Method, SourceInfo, StreamState, StreamStatus,
 };
 
-use super::adapter::adapter_title_in;
+use super::adapter::adapter_choice_label;
 use crate::format::js_trim;
 use crate::i18n::{js_number, t, tm};
 use crate::series::to_fixed;
@@ -53,6 +53,35 @@ impl Source {
             Source::Tone | Source::Loopback | Source::Received => None,
         }
     }
+
+    /// The source a stream.start_broadcast was sent with; None for another
+    /// method
+    pub fn from_start(m: &Method) -> Option<Source> {
+        let Method::StreamStartBroadcast { source, source_id, .. } = m else { return None };
+        Some(match (source.as_str(), source_id) {
+            ("tone", _) => Source::Tone,
+            ("output" | "virtual", Some(id)) => Source::Output(id.clone()),
+            ("input", Some(id)) => Source::Input(id.clone()),
+            _ => Source::Loopback,
+        })
+    }
+}
+
+/// The source to show after the audio devices changed: the core gives the
+/// last broadcast's source (`before`) its device's new ID after a driver
+/// update (`now`). None: `chosen` stays, as it is another source or its
+/// device is still there.
+pub fn followed_source(
+    chosen: &Source,
+    before: &Source,
+    now: &Source,
+    outputs: &[AudioDevice],
+    inputs: &[AudioDevice],
+) -> Option<Source> {
+    let ((kind, id), (now_kind, now_id)) = (before.device()?, now.device()?);
+    let list = if kind == DeviceKind::Output { outputs } else { inputs };
+    let listed = |id: &str| list.iter().any(|d| d.id == id);
+    (chosen == before && kind == now_kind && !listed(id) && listed(now_id)).then(|| now.clone())
 }
 
 /// The names of the devices listed so far, by id, for a chosen one that is gone
@@ -894,8 +923,6 @@ impl Choices {
             mono,
             split,
             layout,
-            source,
-            source_id,
             follow_volume,
             receivers,
             leave_receivers,
@@ -926,12 +953,7 @@ impl Choices {
             c.channels = Channels::Single;
             c.single = single;
         }
-        c.source = match (source.as_str(), source_id) {
-            ("tone", _) => Source::Tone,
-            ("output" | "virtual", Some(id)) => Source::Output(id.clone()),
-            ("input", Some(id)) => Source::Input(id.clone()),
-            _ => Source::Loopback,
-        };
+        c.source = Source::from_start(m)?;
         c.follow = follow_volume.unwrap_or(false);
         c.leave_receivers = leave_receivers.unwrap_or(false);
         let receivers = receivers.as_deref().unwrap_or_default();
@@ -1085,10 +1107,6 @@ pub fn settled_source(
     playing.filter(|p| p != asked)
 }
 
-fn hex4(n: u16) -> String {
-    format!("{n:04X}")
-}
-
 /// The adapter for broadcasts (Settings::auracast_adapter_id): the current
 /// one first, then each adapter on WinUSB by name and MAC address (two
 /// adapters can share a name, "Bluetooth Controller"), VID:PID while its
@@ -1119,13 +1137,10 @@ fn adapter_choices(
     labels: &std::collections::BTreeMap<String, String>,
     first: String,
 ) -> (String, Vec<(String, String)>) {
-    let winusb: Vec<&AdapterInfo> = list.iter().filter(|a| a.driver.usable()).collect();
+    let winusb: Vec<&AdapterInfo> = list.iter().filter(|a| a.usable()).collect();
     let id = js_trim(chosen);
     let mut options = vec![(String::new(), first)];
-    options.extend(winusb.iter().map(|a| {
-        let at = a.address.clone().unwrap_or_else(|| format!("{}:{}", hex4(a.vid), hex4(a.pid)));
-        (a.instance_id.clone(), format!("{} · {at}", adapter_title_in(a, labels)))
-    }));
+    options.extend(winusb.iter().map(|a| (a.instance_id.clone(), adapter_choice_label(a, labels))));
     let found = winusb.iter().find(|a| !id.is_empty() && a.instance_id.to_lowercase() == id.to_lowercase());
     if !id.is_empty() && found.is_none() {
         options.push((id.to_owned(), t("ui.dev.auracast_adapter_missing")));
@@ -1136,7 +1151,7 @@ fn adapter_choices(
 /// The adapter choice is offered while several adapters are on WinUSB, or
 /// while one is chosen (to go back to the current one)
 pub fn show_adapter(list: &[AdapterInfo], chosen: &str) -> bool {
-    list.iter().filter(|a| a.driver.usable()).count() > 1 || !js_trim(chosen).is_empty()
+    list.iter().filter(|a| a.usable()).count() > 1 || !js_trim(chosen).is_empty()
 }
 
 // ---- The matrix mixer ------------------------------------------------------
@@ -1953,6 +1968,26 @@ mod tests {
         assert_eq!(of("input", "Microphone"), Some(Source::Input("{mic}".into())));
         assert_eq!(of("input", "Headset"), None);
         assert_eq!(source_of_info(None, &outputs, &inputs), None);
+    }
+
+    #[test]
+    fn a_chosen_device_is_followed_to_its_new_id() {
+        let (outputs, inputs) = ([dev("{new}", "Speakers"), dev("{b}", "TV")], [dev("{mic}", "Microphone")]);
+        let output = |id: &str| Source::Output(id.into());
+        let of =
+            |chosen: &Source, before: &Source, now: &Source| followed_source(chosen, before, now, &outputs, &inputs);
+        assert_eq!(of(&output("{old}"), &output("{old}"), &output("{new}")), Some(output("{new}")));
+        // Another source was chosen since the last broadcast
+        assert_eq!(of(&output("{b}"), &output("{old}"), &output("{new}")), None);
+        assert_eq!(of(&Source::Tone, &output("{old}"), &output("{new}")), None);
+        // The last broadcast has another source now, and the device is there
+        assert_eq!(of(&output("{b}"), &output("{b}"), &output("{new}")), None);
+        assert_eq!(of(&output("{old}"), &output("{old}"), &Source::Input("{mic}".into())), None);
+        assert_eq!(of(&output("{old}"), &output("{old}"), &Source::Loopback), None);
+        // Unplugged: nothing to follow
+        assert_eq!(of(&output("{old}"), &output("{old}"), &output("{old}")), None);
+        let mic = |id: &str| Source::Input(id.into());
+        assert_eq!(of(&mic("{old}"), &mic("{old}"), &mic("{mic}")), Some(mic("{mic}")));
     }
 
     #[test]

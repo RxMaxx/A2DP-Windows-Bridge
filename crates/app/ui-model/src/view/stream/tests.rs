@@ -370,6 +370,7 @@ fn snapshot() -> Snapshot {
         v1_running: false,
         verbose: None,
         crashes: Vec::new(),
+        works_report: None,
         audio_endpoints: 0,
         vendors: Vec::new(),
         hid_devices: Vec::new(),
@@ -379,6 +380,7 @@ fn snapshot() -> Snapshot {
         hid_rolled_back: None,
         hid_health: None,
         sink: None,
+        le_sink: None,
         outputs: Vec::new(),
         outputs_channel: String::new(),
         pc_link: None,
@@ -386,6 +388,9 @@ fn snapshot() -> Snapshot {
         rate_test: None,
         service_mode: false,
         hotkeys_failed: Vec::new(),
+        desktop_keys: None,
+        tray_menu: None,
+        tray: false,
         codec_catalogue: Vec::new(),
     }
 }
@@ -512,6 +517,24 @@ fn adapter_info(id: &str, driver: &str, health: serde_json::Value) -> ipc::Adapt
 }
 
 #[test]
+fn an_adapter_that_does_not_answer_is_restarted_once() {
+    let mut snap = snapshot();
+    let silent = |fix: Option<&str>| {
+        serde_json::json!({
+            "issue": "not_responding", "message": { "key": "error.btstack_no_answer", "args": [] }, "fix": fix
+        })
+    };
+    let restart = FixAction::RepairAdapter { instance_id: "A".into(), action: RepairAction::Restart };
+    snap.adapter.adapters = vec![adapter_info("A", "winusb", silent(Some("restart")))];
+    assert_eq!(fix_for(&snap, None, "error.btstack_no_answer"), restart);
+    // Another error's fix stays
+    assert_eq!(fix_for(&snap, None, "error.firmware_load_failed"), FixAction::RestartAdapter);
+    // The reset did not help: Bluetooth again, after the user's replug
+    snap.adapter.adapters = vec![adapter_info("A", "winusb", silent(None))];
+    assert_eq!(fix_for(&snap, None, "error.btstack_no_answer"), FixAction::RestartAdapter);
+}
+
+#[test]
 fn an_adapters_state_leads_to_its_repair() {
     let mut snap = snapshot();
     let health = |key: &str, fix: &str| serde_json::json!({ "issue": "start_failed", "message": { "key": key, "args": ["43"] }, "fix": fix });
@@ -618,6 +641,7 @@ fn earbuds_show_each_bud_and_their_noise_control() {
         eq: None,
         ear: Vec::new(),
         low_latency: None,
+        le_quality: None,
     });
     let parts = bud_parts(&s);
     assert_eq!(parts.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(), ["Left", "Right"]);

@@ -286,9 +286,10 @@ pub fn send(method: Method, cx: &App) {
 // ---- Settings ------------------------------------------------------------------
 
 /// The Volume Mixer (screen, flyout list, output mute): Developer > Features >
-/// Volume Mixer on, in developer mode (issue #86)
-pub fn mixer_shown(s: Option<&Settings>) -> bool {
-    s.is_some_and(|s| s.developer_mode && s.volume_mixer)
+/// Volume Mixer on, in developer mode (issue #86). Only where `offers` has
+/// it: a settings file copied from Windows can have it on.
+pub fn mixer_shown(s: Option<&Settings>, offers: &crate::offers::Offers) -> bool {
+    offers.windows_tools && s.is_some_and(|s| s.developer_mode && s.volume_mixer)
 }
 
 /// The Output and Input Source lists offer every device (each output, the

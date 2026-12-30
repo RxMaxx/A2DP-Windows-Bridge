@@ -35,6 +35,8 @@ unsafe extern "C" {
     pub fn bluecaster_hfp_ag_release(acl_handle: u16) -> u8;
     pub fn bluecaster_hfp_ag_audio_connect(acl_handle: u16) -> u8;
     pub fn bluecaster_hfp_ag_audio_release(acl_handle: u16) -> u8;
+    pub fn bluecaster_hfp_ag_call_start();
+    pub fn bluecaster_hfp_ag_call_end();
     pub fn bluecaster_hfp_ag_remote_codecs(acl_handle: u16, out: *mut u8, max: u8) -> u8;
     pub fn bluecaster_hfp_ag_send_state(acl_handle: u16, out: *mut u8, max: u8) -> u8;
     pub fn bluecaster_hfp_ag_set_codecs(acl_handle: u16, codecs: *const u8, codecs_nr: u8) -> u8;
@@ -73,6 +75,7 @@ unsafe extern "C" {
     pub fn bluecaster_sink_endpoint_listed(slot: c_int, listed: c_int);
     pub fn bluecaster_sdp_a2dp_sink_record(on: c_int);
     pub fn bluecaster_gap_discoverable(on: c_int);
+    pub fn bluecaster_gap_connectable(on: c_int);
     pub fn bluecaster_gap_class_of_device(class_of_device: u32);
     pub fn bluecaster_avdtp_disconnect(avdtp_cid: u16) -> u8;
     pub fn bluecaster_avrcp_target_volume_changed(avrcp_cid: u16, volume: u8) -> u8;
@@ -136,6 +139,7 @@ unsafe extern "C" {
     pub fn bluecaster_usable_acl_packet_types() -> u16;
     pub fn bluecaster_cmd_change_connection_packet_type(con_handle: u16, packet_types: u16) -> u8;
     pub fn bluecaster_cmd_write_link_policy(con_handle: u16, allow_sniff: c_int) -> u8;
+    pub fn bluecaster_cmd_qos_setup(con_handle: u16, token_rate: u32, latency: u32) -> u8;
     pub fn bluecaster_acl_packets_in_controller(con_handle: u16) -> c_int;
     pub fn bluecaster_acl_role(con_handle: u16) -> c_int;
     pub fn bluecaster_request_central(con_handle: u16) -> u8;
@@ -229,6 +233,9 @@ unsafe extern "C" {
     /// csrc/realtek.c: the patch length BTstack's download builds (tests)
     #[cfg(test)]
     pub fn bluecaster_realtek_patch_length(pid: u16, firmware: *const c_char, config: *const c_char, rom: u8) -> u32;
+    /// csrc/realtek.c: the memory blocks the Realtek driver holds (tests)
+    #[cfg(test)]
+    pub fn bluecaster_realtek_blocks() -> u32;
     /// csrc/realtek.c: the files the Realtek init names (tests)
     #[cfg(test)]
     pub fn bluecaster_realtek_init_files(
@@ -361,6 +368,19 @@ unsafe extern "C" {
         code: *const u8,
     ) -> u8;
     pub fn bluecaster_big_terminate(big_handle: u8) -> u8;
+
+    // ---- shim.c: LE Audio unicast sink ----
+    pub fn bluecaster_sink_advertise_start(
+        adv: *const u8,
+        adv_len: u16,
+        scan: *const u8,
+        scan_len: u16,
+        interval_min: u16,
+        interval_max: u16,
+    ) -> u8;
+    pub fn bluecaster_sink_advertise_stop() -> u8;
+    pub fn bluecaster_cis_accept(cis_handle: u16) -> u8;
+    pub fn bluecaster_cis_reject(cis_handle: u16) -> u8;
 
     // ---- BTstack: GAP (LE) ----
     pub fn gap_set_scan_params(scan_type: u8, scan_interval: u16, scan_window: u16, filter_policy: u8) -> u8;

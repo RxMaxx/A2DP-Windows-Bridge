@@ -439,7 +439,7 @@ impl RenderOnce for TimeChart {
             .text_size(theme::FS_SMALL)
             .text_color(p.text_2)
             .font_weight(FontWeight::SEMIBOLD)
-            .flex_none()
+            .min_w_0()
             .child(self.title.clone());
         let head = div().flex().flex_wrap().items_baseline().gap_x(theme::S2).child(title).when(!multi, |d| {
             d.child(
@@ -466,12 +466,18 @@ impl RenderOnce for TimeChart {
                 .children(self.series.iter().enumerate().map(|(i, s)| {
                     div()
                         .flex()
+                        .max_w_full()
                         .items_center()
                         .gap(theme::S2)
-                        .child(div().w(px(12.)).h(px(3.)).rounded_full().bg(if i == 0 { p.chart_1 } else { p.chart_2 }))
-                        .child(s.label.clone().unwrap_or_default())
+                        .child(div().w(px(12.)).h(px(3.)).flex_none().rounded_full().bg(if i == 0 {
+                            p.chart_1
+                        } else {
+                            p.chart_2
+                        }))
+                        .child(div().min_w_0().child(s.label.clone().unwrap_or_default()))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(theme::FS_BODY)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text)

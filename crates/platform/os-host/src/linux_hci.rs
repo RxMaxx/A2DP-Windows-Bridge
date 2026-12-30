@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use os_api::adapters::SystemController;
+use os_api::radios::WindowsRadio;
 
 use crate::linux_usb::{folders, ids, instance_id, text};
 
@@ -44,13 +45,28 @@ fn controller(root: &Path, switches: &Path, id: String) -> SystemController {
     }
 }
 
-/// Whether the controller's own switch is off, by software or by a key
+/// A wireless switch for Bluetooth: a controller's own, which has its name,
+/// or one of the computer's, which cuts the power of a built-in adapter
+struct Switch {
+    name: String,
+    /// Off, by software or by a key
+    off: bool,
+}
+
+fn bluetooth_switches(switches: &Path) -> Vec<Switch> {
+    let folders = folders(switches).into_iter().map(|n| switches.join(n));
+    folders
+        .filter(|s| text(s, "type").as_deref() == Some("bluetooth"))
+        .map(|s| Switch {
+            name: text(&s, "name").unwrap_or_default(),
+            off: ["soft", "hard"].iter().any(|by| text(&s, by).as_deref() == Some("1")),
+        })
+        .collect()
+}
+
+/// Whether the controller's own switch is off
 fn blocked(switches: &Path, id: &str) -> bool {
-    folders(switches).iter().map(|n| switches.join(n)).any(|s| {
-        text(&s, "type").as_deref() == Some("bluetooth")
-            && text(&s, "name").as_deref() == Some(id)
-            && ["soft", "hard"].iter().any(|by| text(&s, by).as_deref() == Some("1"))
-    })
+    bluetooth_switches(switches).iter().any(|s| s.name == id && s.off)
 }
 
 /// Whether a program made the controller, through the kernel's virtual HCI
@@ -67,6 +83,35 @@ pub(crate) fn controllers(root: &Path, switches: &Path) -> Vec<SystemController>
     found.retain(|(_, id)| !is_virtual(root, id));
     found.sort();
     found.into_iter().map(|(_, id)| controller(root, switches, id)).collect()
+}
+
+/// [`controllers`] as the core knows a radio of the system. sysfs tells
+/// where one is, but not its address, its name or its maker.
+pub(crate) fn radios(root: &Path, switches: &Path) -> Vec<WindowsRadio> {
+    let radio = |c: SystemController| WindowsRadio {
+        instance_ids: vec![c.instance_id()],
+        name: String::new(),
+        address: None,
+        hci_version: None,
+        lmp_version: None,
+        manufacturer: None,
+    };
+    controllers(root, switches).into_iter().map(radio).collect()
+}
+
+/// Whether one of the [`controllers`] is switched on. Without a controller,
+/// whether the computer's own switches leave Bluetooth on: one that is off can
+/// take the adapter away. None: there is no switch to tell.
+pub(crate) fn switched_on(root: &Path, switches: &Path) -> Option<bool> {
+    let controllers = controllers(root, switches);
+    let mut found = bluetooth_switches(switches);
+    if controllers.is_empty() {
+        // Not that of a virtual controller
+        found.retain(|s| !is_controller(&s.name));
+    } else {
+        found.retain(|s| controllers.iter().any(|c| c.id == s.name));
+    }
+    (!found.is_empty()).then(|| found.iter().any(|s| !s.off))
 }
 
 #[cfg(test)]
@@ -106,6 +151,10 @@ mod tests {
         fn found(&self) -> Vec<SystemController> {
             controllers(&self.0.join("class"), &self.0.join("rfkill"))
         }
+
+        fn on(&self) -> Option<bool> {
+            switched_on(&self.0.join("class"), &self.0.join("rfkill"))
+        }
     }
 
     #[test]
@@ -142,7 +191,40 @@ mod tests {
     }
 
     #[test]
+    fn radios_are_on_when_a_switch_of_theirs_is() {
+        let sys = Sys(std::env::temp_dir().join(format!("bluecaster-radios-{}", std::process::id())));
+        let _ = fs::remove_dir_all(&sys.0);
+        let radios = || radios(&sys.0.join("class"), &sys.0.join("rfkill"));
+        assert_eq!((radios(), sys.on()), (Vec::new(), None));
+        sys.switch("rfkill0", "wlan", "phy0", "0", "0");
+        assert_eq!(sys.on(), None, "Wi-Fi's");
+        // The computer's switch is off, and its adapter gone with it
+        sys.switch("rfkill1", "bluetooth", "tpacpi_bluetooth_sw", "1", "0");
+        assert_eq!(sys.on(), Some(false));
+        sys.switch("rfkill1", "bluetooth", "tpacpi_bluetooth_sw", "0", "0");
+        assert_eq!(sys.on(), Some(true));
+
+        sys.files("devices/usb1/1-4", &[("idVendor", "0bda"), ("idProduct", "8771")]);
+        sys.files("devices/usb1/1-4/1-4:1.0", &[]);
+        sys.files("devices/serial0/serial0-0", &[]);
+        sys.controller("hci0", "usb1/1-4/1-4:1.0");
+        sys.controller("hci1", "serial0/serial0-0");
+        assert_eq!(sys.on(), None, "neither has a switch");
+        sys.switch("rfkill2", "bluetooth", "hci0", "1", "0");
+        sys.switch("rfkill3", "bluetooth", "hci1", "0", "1");
+        assert_eq!(sys.on(), Some(false));
+        sys.switch("rfkill3", "bluetooth", "hci1", "0", "0");
+        assert_eq!(sys.on(), Some(true));
+        let found = radios();
+        assert_eq!(found.len(), 2);
+        // As the adapter list names them
+        assert!(found[0].on_device(r"USB\VID_0BDA&PID_8771\1-4") && found[1].on_device(r"HCI\serial0-0"));
+    }
+
+    #[test]
     fn whatever_this_machine_has_is_listed() {
-        controllers(Path::new(CONTROLLERS), Path::new(SWITCHES));
+        let (controllers_here, switches) = (Path::new(CONTROLLERS), Path::new(SWITCHES));
+        assert_eq!(controllers(controllers_here, switches).len(), radios(controllers_here, switches).len());
+        switched_on(controllers_here, switches);
     }
 }

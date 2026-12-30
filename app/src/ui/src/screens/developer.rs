@@ -51,9 +51,11 @@ use crate::host;
 use crate::offers::Offers;
 use crate::screens::auracast::Auracast;
 use crate::screens::chip_tools::ChipTools;
+use crate::screens::codec_test::CodecTest;
 use crate::screens::gaia::Gaia;
 use crate::screens::hid_enable_dialog::open_peripherals_dialog;
 use crate::screens::hid_host::{HidSection, hid_off_dialog_then};
+use crate::screens::le_sink::LeSink;
 use crate::screens::measure::Measure;
 use crate::screens::more_headphones::MoreHeadphones;
 use crate::screens::own_driver_dialog::open_own_driver_dialog;
@@ -358,8 +360,10 @@ pub struct Developer {
     chip: Option<Entity<ChipTools>>,
     measure: Option<Entity<Measure>>,
     sink: Option<Entity<Sink>>,
+    le_sink: Option<Entity<LeSink>>,
     more_headphones: Option<Entity<MoreHeadphones>>,
     pc_link: Option<Entity<PcLink>>,
+    codec_test: Option<Entity<CodecTest>>,
     gaia: Option<Entity<Gaia>>,
     rate_test: Option<Entity<RateTest>>,
     keys_chosen: Option<String>,
@@ -440,8 +444,10 @@ impl Developer {
             chip: None,
             measure: None,
             sink: None,
+            le_sink: None,
             more_headphones: None,
             pc_link: None,
+            codec_test: None,
             gaia: None,
             rate_test: None,
             keys_chosen: None,
@@ -475,8 +481,10 @@ impl Developer {
                 "chip" => tool(Some(Tool::Chip)),
                 "measure" => tool(Some(Tool::Measure)),
                 "sink" => tool(Some(Tool::Sink)),
+                "le-sink" => tool(Some(Tool::LeSink)),
                 "more-headphones" => tool(Some(Tool::MoreHeadphones)),
                 "pc-link" => tool(Some(Tool::PcLink)),
+                "codec-test" => tool(Some(Tool::CodecTest)),
                 "rate-test" => tool(Some(Tool::RateTest)),
                 _ => (Tab::Features, None),
             };
@@ -582,11 +590,21 @@ impl Developer {
         if wants(Tool::Sink) != self.sink.is_some() {
             self.sink = wants(Tool::Sink).then(|| cx.new(|cx| Sink::new(window, cx)));
         }
+        if wants(Tool::LeSink) != self.le_sink.is_some() {
+            self.le_sink = wants(Tool::LeSink).then(|| cx.new(|cx| LeSink::new(window, cx)));
+        }
         if wants(Tool::MoreHeadphones) != self.more_headphones.is_some() {
             self.more_headphones = wants(Tool::MoreHeadphones).then(|| cx.new(|cx| MoreHeadphones::new(window, cx)));
         }
         if wants(Tool::PcLink) != self.pc_link.is_some() {
             self.pc_link = wants(Tool::PcLink).then(|| cx.new(|cx| PcLink::new(window, cx)));
+        }
+        // Keep the codec tester alive once created, so its tab state (chosen
+        // device, collapsed branches, selection, scroll) survives switching to
+        // another tool and back. `pick_default_device` keeps the selection
+        // while the device is still present, so staying alive costs nothing.
+        if wants(Tool::CodecTest) && self.codec_test.is_none() {
+            self.codec_test = Some(cx.new(|cx| CodecTest::new(window, cx)));
         }
         if wants(Tool::Gaia) != self.gaia.is_some() {
             self.gaia = wants(Tool::Gaia).then(|| cx.new(|cx| Gaia::new(window, cx)));
@@ -737,8 +755,10 @@ impl Developer {
             Tool::Chip => t("ui.dev.chip"),
             Tool::Measure => t("ui.dev.measure"),
             Tool::Sink => t("ui.dev.sink"),
+            Tool::LeSink => t("ui.dev.le_sink"),
             Tool::MoreHeadphones => t("ui.dev.multi"),
             Tool::PcLink => t("ui.dev.pc_link"),
+            Tool::CodecTest => t("ui.dev.codec_test"),
             Tool::Gaia => t("gaia.title"),
             Tool::RateTest => t("ui.dev.rate_test"),
         };
@@ -771,10 +791,14 @@ impl Developer {
             Tool::Chip => self.chip.clone().map_or_else(|| div().into_any_element(), |c| c.into_any_element()),
             Tool::Measure => self.measure.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
             Tool::Sink => self.sink.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
+            Tool::LeSink => self.le_sink.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
             Tool::MoreHeadphones => {
                 self.more_headphones.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element())
             }
             Tool::PcLink => self.pc_link.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
+            Tool::CodecTest => {
+                self.codec_test.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element())
+            }
             Tool::Gaia => self.gaia.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
             Tool::RateTest => self.rate_test.clone().map_or_else(|| div().into_any_element(), |m| m.into_any_element()),
         };
@@ -1417,6 +1441,19 @@ fn override_sections(snap: &Snapshot) -> Vec<Section> {
             ],
         ),
     ];
+    if !cfg!(windows) {
+        // On Windows BTstack runs, which always does this
+        let leave = switch(
+            "dev-leave-bad-channels",
+            "ui.dev.leave_bad_channels",
+            Some("ui.dev.leave_bad_channels_hint"),
+            |s| s.dev_overrides.leave_bad_channels,
+            |s, v| s.dev_overrides.leave_bad_channels = v,
+        );
+        if let Some(media) = out.last_mut() {
+            media.rows.push(leave);
+        }
+    }
     // Each saved device's max media packet size; LE Audio sends no A2DP packets
     let packets: Vec<Row> = audio_entries(snap)
         .into_iter()

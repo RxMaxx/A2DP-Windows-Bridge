@@ -373,12 +373,14 @@ fn a_system_without_windows_parts_offers_none(cx: &mut TestAppContext) {
             .collect()
         })
     };
-    let (all, portable) = (ids(Offers::WINDOWS, cx), ids(Offers::PORTABLE, cx));
+    let (all, portable) = (ids(Offers::WINDOWS, cx), ids(Offers { own_microphone: true, ..Offers::PORTABLE }, cx));
     let mut gone: Vec<_> = all.into_iter().filter(|id| !portable.contains(id)).collect();
     gone.sort_unstable();
     assert_eq!(
         gone,
         [
+            "dev-auto-mic-tick-poll",
+            "dev-feature-own-cable",
             "dev-feature-peripherals",
             "dev-feature-realtek-package-patch",
             "dev-feature-tray-battery",

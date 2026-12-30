@@ -53,9 +53,15 @@ pub fn access(m: &Method) -> Access {
         | Method::StreamSetEqPreset { .. }
         | Method::StreamSetEqGains { .. }
         | Method::StreamSetMultipoint { .. }
+        | Method::StreamSetLeQuality { .. }
         | Method::StreamSetChannelShift { .. }
+        | Method::StreamSetChannelBalance { .. }
         | Method::StreamSetMono { .. }
-        | Method::StreamResync => Open,
+        | Method::StreamResync
+        // Nothing the methods above and profile.set_mic_muted do not do
+        | Method::HotkeyPress { .. }
+        // Only where the core shows no tray itself (macOS, no service mode)
+        | Method::TrayChoose { .. } => Open,
         Method::DeviceScan { .. }
         | Method::DeviceScanStop
         // A plain LE scan, as device.scan (developer mode only, and
@@ -168,6 +174,7 @@ pub fn access(m: &Method) -> Access {
         | Method::AdapterRunScript { .. } => Admin,
         Method::AudioDevices
         | Method::AudioInputDevices
+        | Method::AudioOwnMicrophone
         | Method::AudioApps
         | Method::AudioMixer
         | Method::AudioMixerSet { .. } => Open,
@@ -186,6 +193,7 @@ pub fn access(m: &Method) -> Access {
         | Method::DiagRecentLogs { .. }
         | Method::DiagSetVerbose { .. }
         | Method::DiagCrashesSeen
+        | Method::ReportWorksAnswered
         | Method::DiagMark { .. } => Open,
         Method::ReceiverDiscover => Open,
         // Connects the service to any host the client names
@@ -195,6 +203,11 @@ pub fn access(m: &Method) -> Access {
         Method::SinkStart { .. } => Admin,
         // The way out, and what it shows
         Method::SinkStop | Method::SinkStatus => Open,
+        // Makes the PC discoverable as an LE Audio sink and lets any source
+        // connect and play to it
+        Method::LeSinkStart { .. } => Admin,
+        // The way out, and what it shows
+        Method::LeSinkStop | Method::LeSinkStatus => Open,
         // Changes only the encoder of the stream that plays, for a while
         Method::RateTestPlan | Method::RateTestStart { .. } | Method::RateTestStop => Open,
         // PC audio link: asking the local networks who receives, closing
@@ -245,13 +258,26 @@ pub fn access(m: &Method) -> Access {
         // Only removes a device being added (the way out, as hid.disable);
         // nothing confirms a device but its input reaching Windows
         Method::HidCheckCancel { .. } | Method::HidCheckDismiss => Open,
-        Method::AppCheckUpdate | Method::AppHiddenToTray => Open,
+        Method::AppCheckUpdate | Method::AppHiddenToTray | Method::AppUpdateLater { .. } => Open,
         // Windows starts and stops a service; the UI's Exit closes the UI
         Method::AppQuit | Method::AppQuitForUpdate => NotInService,
         // The user's Exit: the UI and the tray close, the service runs on
         Method::AppClose => Open,
         // The call inside must be one that needs an administrator
         Method::AppRunAsAdmin { .. } => Open,
+        // Developer-mode tool, as the Measure tool: reads capabilities and
+        // drives the ordinary stream path; no device secrets
+        Method::CodecTestStore
+        | Method::CodecTestScan { .. }
+        | Method::CodecTestForce { .. }
+        | Method::CodecTestForceCustom { .. }
+        | Method::CodecPresetCatalogue
+        | Method::CodecTestMark { .. }
+        | Method::CodecTestReset { .. }
+        | Method::CodecTestHeard { .. }
+        | Method::CodecTestSignal { .. }
+        | Method::CodecTestMicLevel
+        | Method::CodecTestMicOutput { .. } => Open,
     }
 }
 
