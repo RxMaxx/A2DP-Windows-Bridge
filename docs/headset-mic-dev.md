@@ -498,7 +498,7 @@ pub fn mic_conflict(target: &MicTarget, source: &SourceRequest) -> Option<&'stat
 pub enum MicOutput { Device(Renderer), Wav(WavSink) }
 impl MicOutput {
     /// Renderer at `rate`, prefill 40 ms (30 ms with the shorter buffer), or the WavSink
-    pub fn open(target: &MicTarget, rate: u32) -> Result<MicOutput, String>;
+    pub(crate) fn open(target: &MicTarget, rate: u32, buffer: CallBuffer) -> Result<MicOutput, String>;
     pub fn producer(&mut self) -> Option<PcmProducer>;
     pub fn ended(&self) -> Option<String>;
 }
@@ -901,13 +901,33 @@ both speeds.
 - **The prefills** are 40 ms for the microphone and 30 ms for the uplink. "Use a
   shorter buffer for calls" under Developer > Stream > Codec settings >
   Microphone (`DevOverrides::short_call_buffer`) shortens them to 30 ms and 25
-  ms, starting with the next voice link. Results of five-minute simulations
-  (`packets_that_come_late_leave_no_gap`):
-  - With packets up to 15 ms late: no gaps with the default buffers. With the shorter
-    buffer, the uplink can have up to two gaps in the first second, and the
-    microphone has none.
-  - With 0.5 % of the microphone's packets 30 ms late: 0 to 1 gaps a minute with
-    the default buffer, 12 to 37 with the shorter one.
+  ms.
+  - The option is read when a voice link comes up, or when an LE Audio stream with
+    a microphone starts. A voice link keeps its buffer (`VoiceLink::buffer`) when
+    the source or the output device changes during the call.
+  - The prefill is always 40 ms (`OWN_CABLE_MS`) for audio that BlueCaster writes
+    straight into its own cable.
+- **What the shorter buffer costs** has only been simulated, not measured on
+  hardware:
+  - Packets up to 15 ms late, clocks up to 2000 ppm apart
+    (`packets_that_come_late_leave_no_gap`): no gaps with the default buffers.
+    With the shorter buffer, the uplink can have up to two gaps in the first two
+    seconds, and the microphone has none.
+  - 0.5 % of the microphone's packets 30 ms late, the others up to 5 ms: the result
+    depends on how much faster the output device's clock is than the headphones'.
+    The table shows gaps per minute, averaged over 20 five-minute runs
+    (`gaps_a_minute_with_packets_far_too_late`):
+
+    | Output device's clock | Default, 40 ms | Shorter, 30 ms |
+    | --- | --- | --- |
+    | 4000 ppm slower | 0.0 | 0.7 |
+    | 2000 ppm slower | 0.0 | 17.2 |
+    | 300 ppm slower | 0.1 | 29.8 |
+    | the same | 0.3 | 30.9 |
+    | 300 ppm faster | 0.6 | 31.5 |
+    | 2000 ppm faster | 5.4 | 35.9 |
+    | 4000 ppm faster | 16.6 | 36.9 |
+
 - **`UplinkConsumer`** sends zeros until the prefill is queued (at the start and
   after an underrun). `queued()`, `stats() -> UplinkStats`, `rate()`.
 - **`voice_link::h2`**: `H2Framer`, `H2Sync` (a port of BTstack's
