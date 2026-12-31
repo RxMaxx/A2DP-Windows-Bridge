@@ -60,8 +60,10 @@ struct Sessions {
 
 impl Global for Sessions {}
 
-fn stream_of(core: &Entity<Core>, cx: &App) -> StreamStatus {
-    core.read(cx).snap().map(|s| s.stream.clone()).unwrap_or_default()
+/// The core's stream; None until its state is here (it starts, or the
+/// connection to it is new)
+fn stream_of(core: &Entity<Core>, cx: &App) -> Option<StreamStatus> {
+    core.read(cx).snap().map(|s| s.stream.clone())
 }
 
 fn session(core: &Entity<Core>, cx: &mut App) -> Entity<AuracastSession> {
@@ -70,7 +72,8 @@ fn session(core: &Entity<Core>, cx: &mut App) -> Entity<AuracastSession> {
     }
     let session = cx.new(|cx| {
         let follow = cx.observe(core, |this: &mut AuracastSession, core, cx| {
-            let st = stream_of(&core, cx);
+            // Not idle: a broadcast of ours may still run
+            let Some(st) = stream_of(&core, cx) else { return };
             let before = this.s.clone();
             this.s.follow(&st);
             if this.s != before {
@@ -184,6 +187,9 @@ impl Auracast {
         let audio_key = ui::audio_devices_key(core.read(cx).snap());
         let subs = vec![
             cx.observe(&core, |this: &mut Self, core, cx| {
+                if core.read(cx).snap().is_none() {
+                    return;
+                }
                 let key = ui::audio_devices_key(core.read(cx).snap());
                 if key != this.audio_key {
                     this.audio_key = key;
@@ -333,7 +339,7 @@ impl Auracast {
     }
 
     fn stream(&self, cx: &App) -> StreamStatus {
-        stream_of(&self.core, cx)
+        stream_of(&self.core, cx).unwrap_or_default()
     }
 
     /// classic.status read: the choice of the tab the first time
@@ -491,6 +497,9 @@ impl Auracast {
     /// The mixer shows with a matrix, its fronts' EQ and width without; it
     /// reads its state again when the rear or the broadcast's state changes
     fn sync_mixer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.core.read(cx).snap().is_none() {
+            return;
+        }
         let st = self.stream(cx);
         let s = self.session.read(cx);
         let live = s.s.live(&st);
@@ -555,8 +564,9 @@ impl Auracast {
                     s.s.mine = false;
                 }
                 s.s.asking = false;
-                let st = stream_of(&core, cx);
-                s.s.follow(&st);
+                if let Some(st) = stream_of(&core, cx) {
+                    s.s.follow(&st);
+                }
                 cx.notify();
             });
         })

@@ -14,8 +14,8 @@ use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use win_sys::notify::{Balloon, BalloonIcon, ClickAction, TrayNotifier};
 
-use crate::agent_shell::build_menu;
-use crate::running::RESTART_WAIT;
+use crate::agent_shell::{ShownMenu, build_menu};
+use crate::running::{RESTART_WAIT, Starting};
 use crate::state::{BalloonRequest, CoreState, TrayView};
 use crate::tray_menu::{self as tray, TrayCore};
 
@@ -137,8 +137,9 @@ pub(crate) async fn hold_old_core_mutex() {
 
 /// While v1 still runs (it did not exit when asked): the UI asks the user to
 /// exit it. Once it has exited, v1's mutex is taken and held from then on.
-pub(crate) async fn watch_v1(state: Arc<CoreState>) {
+pub(crate) async fn watch_v1(state: Starting) {
     use win_sys::single_instance::{SingleInstance, V1_MUTEX_NAME};
+    let Some(state) = state.ready().await else { return };
     let mut tick = tokio::time::interval(V1_CHECK);
     loop {
         tick.tick().await;
@@ -261,6 +262,30 @@ pub fn run(args: &[String]) -> i32 {
     if holds_old_core_mutex && !watches_v1 {
         bluecaster_core::paths::old_apps_stopped();
     }
+    // Before the adapters are read: a client finds the core at once
+    let (start, starting) = Starting::new();
+    {
+        let quit = proxy.clone();
+        crate::running::spawn_ipc(starting, move |state| async move {
+            if watches_v1 {
+                tokio::spawn(watch_v1(state.clone()));
+            }
+            if !holds_old_core_mutex {
+                tokio::spawn(hold_old_core_mutex());
+            }
+            let (name, old_name) = match win_sys::pipe::current_user_sid() {
+                Ok(sid) => (ipc::pipe_name(&sid), ipc::old_pipe_name(&sid)),
+                Err(e) => {
+                    tracing::error!("cannot read the user SID: {e}");
+                    return;
+                }
+            };
+            if let Err(e) = crate::server::serve(state, name, old_name).await {
+                tracing::error!("IPC server: {e}");
+                let _ = quit.send_event(UserEvent::Quit);
+            }
+        });
+    }
     let config_dir = bluecaster_core::paths::config_dir();
     if let Some(note) = bluecaster_core::paths::take_folder_note() {
         tracing::info!("{note}");
@@ -297,28 +322,7 @@ pub fn run(args: &[String]) -> i32 {
     crate::running::watch(&state, rx);
     // The session that ran when the PC shut down (issue #829)
     state.resume_last_session();
-    {
-        let quit = proxy.clone();
-        crate::running::spawn_ipc(state.clone(), move |state| async move {
-            if watches_v1 {
-                tokio::spawn(watch_v1(state.clone()));
-            }
-            if !holds_old_core_mutex {
-                tokio::spawn(hold_old_core_mutex());
-            }
-            let (name, old_name) = match win_sys::pipe::current_user_sid() {
-                Ok(sid) => (ipc::pipe_name(&sid), ipc::old_pipe_name(&sid)),
-                Err(e) => {
-                    tracing::error!("cannot read the user SID: {e}");
-                    return;
-                }
-            };
-            if let Err(e) = crate::server::serve(state, name, old_name).await {
-                tracing::error!("IPC server: {e}");
-                let _ = quit.send_event(UserEvent::Quit);
-            }
-        });
-    }
+    start.done(&state);
     {
         let p = proxy.clone();
         MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
@@ -340,6 +344,7 @@ pub fn run(args: &[String]) -> i32 {
     // Balloons from the tray icon; on this thread (not Send)
     let mut notifier: Option<TrayNotifier> = None;
     let mut view: Option<TrayView> = None;
+    let mut menu = ShownMenu::default();
     let mut image = crate::tray_image::TrayImage::new();
     let mut ended = false;
     // What the user did with the tray, as the agent's tray reports it
@@ -354,11 +359,13 @@ pub fn run(args: &[String]) -> i32 {
         match event {
             TaoEvent::NewEvents(StartCause::Init) => {
                 let v = view.clone().unwrap_or_else(tray::first_view);
+                let model = tray::tray_model(&v);
+                menu.changed(&model);
                 let size = image.size();
                 let icon = crate::tray_image::app_icon(size);
                 tracing::info!("tray icon: {size} px");
                 let mut b = TrayIconBuilder::new()
-                    .with_menu(Box::new(build_menu(&tray::tray_model(&v))))
+                    .with_menu(Box::new(build_menu(&model)))
                     .with_menu_on_left_click(false)
                     .with_tooltip(&v.tooltip);
                 if let Some(i) = icon {
@@ -385,7 +392,10 @@ pub fn run(args: &[String]) -> i32 {
             }
             TaoEvent::UserEvent(UserEvent::Tray(v)) => {
                 if let Some(t) = &tray {
-                    t.set_menu(Some(Box::new(build_menu(&tray::tray_model(&v)))));
+                    let model = tray::tray_model(&v);
+                    if menu.changed(&model) {
+                        t.set_menu(Some(Box::new(build_menu(&model))));
+                    }
                     let _ = t.set_tooltip(Some(&v.tooltip));
                     image.show(t, v.battery);
                 }
@@ -400,7 +410,10 @@ pub fn run(args: &[String]) -> i32 {
                 Some(n) => show_balloon(n, b),
                 None => tracing::info!("no tray icon for the balloon \"{}\"", b.title),
             },
-            TaoEvent::UserEvent(UserEvent::Menu(id)) => act(ToCore::Menu { id }, &view),
+            TaoEvent::UserEvent(UserEvent::Menu(id)) => {
+                menu.chosen();
+                act(ToCore::Menu { id }, &view);
+            }
             TaoEvent::UserEvent(UserEvent::Quit) => {
                 notifier = None;
                 tray = None;

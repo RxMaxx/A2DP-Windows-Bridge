@@ -210,6 +210,11 @@ impl Varispeed {
         v
     }
 
+    /// The delay in input samples, as [`Resampler::latency`]
+    pub fn latency(&self) -> usize {
+        self.half
+    }
+
     /// Forgets the audio so far: what follows does not continue it
     pub fn reset(&mut self) {
         self.buf.clear();

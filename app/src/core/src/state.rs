@@ -217,6 +217,9 @@ pub struct CoreState {
     priority: Mutex<PriorityBoost>,
     snapshot: Mutex<(u64, Snapshot)>,
     events: broadcast::Sender<(u64, Arc<Event>)>,
+    /// Bye went out: who subscribes later does not get it any more
+    /// ([`CoreState::said_bye`])
+    bye: AtomicBool,
     pub service: Arc<Service>,
     /// Clients subscribed to link samples
     pub link_subscribers: AtomicUsize,
@@ -1134,7 +1137,8 @@ pub(crate) fn admin_settings_change(base: &CoreSettings, s: &Settings) -> bool {
 /// named here counts, so a new one needs an administrator until it is
 /// added.
 fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
-    m.dev_overrides = base.dev_overrides;
+    // Not the packet dump: it writes the audio into the log
+    m.dev_overrides = codec::dev::DevOverrides { packet_dump: m.dev_overrides.packet_dump, ..base.dev_overrides };
     let (d, b) = (&mut m.dev_debug, &base.dev_debug);
     d.le_latency_c_to_p_ms = b.le_latency_c_to_p_ms;
     d.le_latency_p_to_c_ms = b.le_latency_p_to_c_ms;
@@ -3745,6 +3749,7 @@ impl CoreState {
             v1_running: false,
             verbose: crate::logging::verbose(),
             crashes: crate::crashes::unseen(&dir, &settings),
+            data_set_aside: bluecaster_core::service_data::set_aside(&dir),
             works_report: None,
             audio_endpoints: 0,
             hid_devices: to_ipc_hid_devices(service.hid_devices()),
@@ -3767,6 +3772,7 @@ impl CoreState {
             priority: Mutex::new(priority),
             snapshot: Mutex::new((0, snapshot)),
             events,
+            bye: AtomicBool::new(false),
             service,
             link_subscribers: AtomicUsize::new(0),
             receiver_subscribers: AtomicUsize::new(0),
@@ -3978,6 +3984,13 @@ impl CoreState {
         self.events.subscribe()
     }
 
+    /// The core ends, and its Bye went out or does so now. Asked after
+    /// [`CoreState::subscribe`], false means that the Bye is still to come
+    /// there: the flag is set before the event is sent.
+    pub fn said_bye(&self) -> bool {
+        self.bye.load(Ordering::SeqCst)
+    }
+
     /// Applies an event to the snapshot and sends it to the clients
     pub fn publish(&self, event: Event) {
         let mut input = None;
@@ -4009,6 +4022,7 @@ impl CoreState {
                 Event::V1Running(b) => s.v1_running = *b,
                 Event::Verbose(v) => s.verbose = *v,
                 Event::Crashes(c) => s.crashes = c.clone(),
+                Event::DataSetAside(d) => s.data_set_aside = d.clone(),
                 Event::WorksReport(w) => s.works_report = w.clone(),
                 Event::AudioEndpoints(n) => s.audio_endpoints = *n,
                 Event::HidDevices(d) => s.hid_devices = d.clone(),
@@ -4042,6 +4056,9 @@ impl CoreState {
                 | Event::Notification(_)
                 | Event::UiClose
                 | Event::Bye => {
+                    if matches!(event, Event::Bye) {
+                        self.bye.store(true, Ordering::SeqCst);
+                    }
                     let _ = self.events.send((g.0, Arc::new(event)));
                     return;
                 }
@@ -9436,6 +9453,13 @@ impl CoreState {
                 self.crashes_seen();
                 Ok(Value::Null)
             }
+            Method::AppSetAsideSeen => {
+                if let Err(e) = bluecaster_core::service_data::set_aside_seen(&self.config_dir()) {
+                    tracing::warn!("service data: the notice comes back at the next start ({})", e.kind());
+                }
+                self.publish(Event::DataSetAside(Vec::new()));
+                Ok(Value::Null)
+            }
             Method::ReportWorksAnswered => {
                 self.works_answered();
                 Ok(Value::Null)
@@ -12907,42 +12931,54 @@ mod tests {
             CoreState::new(Arc::new(Service::new(options, tx)), Box::new(|_| {}), Box::new(|| {}), Box::new(|_| {}));
         let live = media_queue::LiveCodec { bitrate_kbps: 249, bitpool: 35, frame_bytes: 83 };
         let mut events = state.subscribe();
+        // What was published since the last look. On a Mac the tray's menu
+        // follows a state that changes it, as an event of its own.
+        let mut published = || -> Vec<(u64, Arc<Event>)> {
+            std::iter::from_fn(|| events.try_recv().ok())
+                .filter(|(_, e)| !(cfg!(target_os = "macos") && matches!(**e, Event::TrayMenu(_))))
+                .collect()
+        };
         let set = |st: StreamState| {
             state.publish(Event::Stream(StreamStatus { state: st, info: Some(sbc_abr_info()), ..Default::default() }))
         };
         set(StreamState::Reconnecting);
-        let _ = events.try_recv();
+        let _ = published();
         state.apply_live_codec(Some(live));
-        assert!(events.try_recv().is_err());
+        assert!(published().is_empty());
         set(StreamState::Streaming);
-        let _ = events.try_recv();
+        let _ = published();
         state.apply_live_codec(None);
-        assert!(events.try_recv().is_err());
+        assert!(published().is_empty());
         let rev = state.snapshot().0;
         state.apply_live_codec(Some(live));
-        let (r, e) = events.try_recv().unwrap();
-        assert_eq!(r, rev + 1);
-        let Event::Stream(st) = &*e else { panic!("{e:?}") };
+        let sent = published();
+        let [(r, e)] = &sent[..] else { panic!("{sent:?}") };
+        assert_eq!(*r, rev + 1);
+        let Event::Stream(st) = &**e else { panic!("{e:?}") };
         assert_eq!(st.info.as_ref().map(|i| i.bitrate_kbps), Some(249));
-        assert_eq!(state.snapshot().1.stream.info.unwrap().details.unwrap().sbc.unwrap().bitpool, 35);
+        let now = state.snapshot().1;
+        assert_eq!(now.stream.info.unwrap().details.unwrap().sbc.unwrap().bitpool, 35);
+        // The clients' tray menu, which only a Mac has, tells the new rate too
+        assert_eq!(now.tray_menu.map(|m| m.tooltip.contains("249 kbps")), cfg!(target_os = "macos").then_some(true));
         // The same again: no event
         state.apply_live_codec(Some(live));
-        assert!(events.try_recv().is_err());
+        assert!(published().is_empty());
         // The bit rate lowered for a slow link: beside the one asked for
         state.apply_slow_link(Some(330));
-        let (_, e) = events.try_recv().unwrap();
-        let Event::Stream(st) = &*e else { panic!("{e:?}") };
+        let sent = published();
+        let [(_, e)] = &sent[..] else { panic!("{sent:?}") };
+        let Event::Stream(st) = &**e else { panic!("{e:?}") };
         assert_eq!(st.slow_link, Some(330));
         state.apply_slow_link(Some(330));
-        assert!(events.try_recv().is_err());
+        assert!(published().is_empty());
         state.apply_slow_link(None);
         assert_eq!(state.snapshot().1.stream.slow_link, None);
-        let _ = events.try_recv();
+        let _ = published();
         // Not while the link is down
         set(StreamState::Reconnecting);
-        let _ = events.try_recv();
+        let _ = published();
         state.apply_slow_link(Some(330));
-        assert!(events.try_recv().is_err());
+        assert!(published().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -420,6 +420,7 @@ On a Mac, the following is different from Windows:
 - **Shortcut keys:** Use Control, Option and Command instead of Ctrl, Alt and Win.
 - **Notifications:** macOS asks for your permission the first time BlueCaster needs to show a notification. If you do not allow notifications, the notification options do not appear in **Settings**. You can change your choice in **System Settings > Notifications**.
 - **Output Source:** Choose **System default**, a sound device, a virtual device or an app. An app appears in the list once it has played sound. For Safari, choose **com.apple.WebKit.GPU** while a web page is playing sound. Sending the sound of an app, or of an output device that also has a microphone (such as a USB headset), has not been tested on a Mac yet.
+- **Microphone:** To use the headphones' microphone in your apps, you need a virtual audio device. See [Using the headphones' microphone](setup#macos-microphone).
 - **Volume:** **Windows Volume Sync** is called **System Volume Sync**.
 - **Updates:** BlueCaster tells you about new versions but cannot install them. Download the new version from the release page, or [build it](building#macos) if there is none for macOS. Then replace the app.
 - **Settings folder:** BlueCaster keeps its settings in `~/Library/Application Support/BlueCaster`.

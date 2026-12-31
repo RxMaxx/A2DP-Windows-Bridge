@@ -457,7 +457,7 @@ impl Controller {
         self.sync.links.insert(peer, link);
         self.note(What::SyncUp { peer, handle, extended: esco, air_mode });
         self.sync_complete(error::SUCCESS, handle, peer, (esco, air_mode), parameters);
-        self.start_timer(SLOT * u32::from(parameters.interval), Timer::SyncInterval(handle));
+        self.start_timer(self.sync_slots(parameters.interval), Timer::SyncInterval(handle));
     }
 
     fn sync_changed(&mut self, peer: BdAddr, parameters: SyncParameters) {
@@ -522,6 +522,11 @@ impl Controller {
         }
     }
 
+    /// How long so many slots take by the clock of the voice connections
+    fn sync_slots(&self, slots: u16) -> Time {
+        (SLOT * u32::from(slots)).div_f64(1.0 + f64::from(self.config.sco_clock_ppm) * 1e-6)
+    }
+
     /// The slots of a connection: what fits goes out
     pub(super) fn sync_interval(&mut self, handle: u16) {
         let Some(peer) = self.sync_peer_of(handle) else { return };
@@ -538,7 +543,8 @@ impl Controller {
             // The slots pass without data
             link.credit = 0;
         }
-        let interval = SLOT * u32::from(link.parameters.interval);
+        let slots = link.parameters.interval;
+        let interval = self.sync_slots(slots);
         let count = sent.len();
         for data in sent {
             self.send(peer, Message::Sco(data));

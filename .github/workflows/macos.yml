@@ -36,7 +36,7 @@ jobs:
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     # The Intel runner needs more than 40 minutes when its cache is cold
-    timeout-minutes: 70
+    timeout-minutes: 100
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       NOT_ON_MACOS: >-
@@ -58,7 +58,7 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Unit tests
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: cargo nextest run --workspace $NOT_ON_MACOS --locked --profile ci
       # The steps below run after a failed test too: each shows something
       # the unit tests do not
@@ -110,7 +110,7 @@ jobs:
           - arch: x64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 100
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
@@ -128,7 +128,7 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Unit tests
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: cargo nextest run -p ui-host -p ui-model -p bluecaster-ui --locked --profile ci
       - name: bluecaster
         if: ${{ !cancelled() }}

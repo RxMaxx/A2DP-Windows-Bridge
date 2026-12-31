@@ -3559,6 +3559,10 @@ pub struct Snapshot {
     /// yet (diag.crashes_seen), newest first
     #[serde(default)]
     pub crashes: Vec<CrashReport>,
+    /// The service's data that others could change was moved to these
+    /// folders and is not used any more (until app.set_aside_seen)
+    #[serde(default)]
+    pub data_set_aside: Vec<String>,
     /// The headphones that play have worked without trouble for a while and
     /// were not reported yet: Home asks for a device report
     /// (report.works_answered, Settings.ask_device_report)
@@ -4491,6 +4495,9 @@ pub enum Event {
     Verbose(Option<VerboseState>),
     /// Crash reports appeared or were dismissed (state, crashes)
     Crashes(Vec<CrashReport>),
+    /// The notice of the service's data set aside was dismissed (state,
+    /// data_set_aside)
+    DataSetAside(Vec<String>),
     /// Home's question for a device report came or went (state,
     /// works_report)
     WorksReport(Option<WorksReport>),
@@ -5469,6 +5476,10 @@ pub enum Method {
     /// shown again, newer ones are -> null
     #[serde(rename = "diag.crashes_seen")]
     DiagCrashesSeen,
+    /// The notice of the service's data set aside (state, data_set_aside)
+    /// was dismissed -> null
+    #[serde(rename = "app.set_aside_seen")]
+    AppSetAsideSeen,
     /// The question for a device report (state, works_report) was answered
     /// or dismissed: not asked again for these headphones and codecs -> null
     #[serde(rename = "report.works_answered")]
@@ -7788,6 +7799,7 @@ mod tests {
             v1_running: false,
             verbose: None,
             crashes: Vec::new(),
+            data_set_aside: Vec::new(),
             works_report: None,
             audio_endpoints: 0,
             vendors: Vec::new(),

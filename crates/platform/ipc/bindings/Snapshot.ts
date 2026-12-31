@@ -66,6 +66,11 @@ verbose?: VerboseState | null,
  */
 crashes: Array<CrashReport>, 
 /**
+ * The service's data that others could change was moved to these
+ * folders and is not used any more (until app.set_aside_seen)
+ */
+data_set_aside: Array<string>, 
+/**
  * The headphones that play have worked without trouble for a while and
  * were not reported yet: Home asks for a device report
  * (report.works_answered, Settings.ask_device_report)

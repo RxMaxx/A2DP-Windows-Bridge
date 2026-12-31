@@ -525,6 +525,21 @@ macOS fragt Sie gegebenenfalls nach folgenden Berechtigungen:
 - **Wenn Sie in den Kopfhörern nichts hören**, prüfen Sie unter **Systemeinstellungen > Datenschutz & Sicherheit**, ob BlueCaster Systemaudio aufnehmen darf.
 - **Nach einem Update** fragt macOS erneut nach dem Zugriff auf den Schlüsselbund. Klicken Sie auf **Immer erlauben**. Auch nach Systemaudio und Mikrofon kann macOS erneut fragen.
 
+### Das Mikrofon der Kopfhörer verwenden {#macos-microphone}
+
+BlueCaster kann unter macOS kein eigenes Mikrofon hinzufügen. Damit Ihre Apps das Mikrofon der Kopfhörer verwenden können, brauchen Sie ein virtuelles Audiogerät, das sowohl einen Ausgang als auch einen Eingang hat, zum Beispiel VB-CABLE.
+
+1. Installieren Sie das virtuelle Audiogerät.
+2. Öffnen Sie in BlueCaster **Audiogeräte**, und wählen Sie Ihre Kopfhörer aus.
+3. Wählen Sie unter **Eingangsquelle** zuerst **Auto** und dann in der Liste das virtuelle Audiogerät.
+4. Wählen Sie in Ihrer App dasselbe virtuelle Audiogerät als Mikrofon aus.
+
+- Das Mikrofon der Kopfhörer schaltet sich ein, sobald eine App aufnimmt, und danach wieder aus.
+- Solange Ihre Kopfhörer verbunden sind, ist das virtuelle Audiogerät der Standardeingang Ihres Mac. Wenn die Verbindung getrennt wird, stellt BlueCaster den vorherigen Standardeingang wieder her.
+- Wählen Sie dasselbe virtuelle Audiogerät weder als Tonausgabe Ihres Mac noch als **Ausgabequelle** in BlueCaster aus. Sonst nehmen Apps möglicherweise auch den wiedergegebenen Ton auf.
+- Um den Ton Ihres Mac über die Kopfhörer zu hören, brauchen Sie kein virtuelles Audiogerät.
+- Das Mikrofon der Kopfhörer wurde noch nicht auf einem Mac getestet.
+
 ### Wenn der Adapter bereits verwendet wird {#macos-adapter}
 
 macOS kann einen USB-Bluetooth-Adapter beim Einstecken für das eigene Bluetooth übernehmen. BlueCaster meldet dann, dass der Adapter bereits verwendet wird. Schalten Sie Bluetooth unter **Systemeinstellungen > Bluetooth** aus, und versuchen Sie es erneut.

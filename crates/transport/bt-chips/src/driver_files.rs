@@ -9,12 +9,73 @@
 //! itself was removed (issue #86). Callers check the content themselves.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use crate::inf::{self, Inf};
 
 /// Log target: this module's path in bt-host, where it was before (the
 /// core's diagnostics and verbose logging match on bt_host targets)
 const LOG_TARGET: &str = "bt_host::driver_files";
+
+/// Reads a driver's file; None: it is not to be used
+type Read = fn(&Path) -> Option<Vec<u8>>;
+
+static READ: OnceLock<Read> = OnceLock::new();
+
+/// From now on `read` decides which files of the vendors' drivers are used,
+/// by their content. For the service: it loads them as SYSTEM, and where
+/// they are says little. Any user can make the vendors' folders in
+/// %ProgramData% where the driver is not installed, and most packages of the
+/// driver store belong to the Users group, who can therefore add files.
+pub fn use_only(read: Read) {
+    let _ = READ.set(read);
+}
+
+/// The content of a driver's file, if it is to be used ([`use_only`])
+pub(crate) fn read(path: &Path) -> Option<Vec<u8>> {
+    read_with(path, READ.get().copied())
+}
+
+fn read_with(path: &Path, read: Option<Read>) -> Option<Vec<u8>> {
+    let Some(read) = read else { return std::fs::read(path).ok() };
+    let data = read(path);
+    if data.is_none() && path.is_file() {
+        // Said once per file: the screens ask often
+        static SKIPPED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+        let mut skipped = SKIPPED.lock().unwrap_or_else(|e| e.into_inner());
+        if !skipped.iter().any(|p| p == path) {
+            skipped.push(path.to_path_buf());
+            tracing::warn!(
+                target: LOG_TARGET,
+                "driver files: one not used, as no signed driver package lists its content ({} so far)",
+                skipped.len()
+            );
+        }
+    }
+    data
+}
+
+/// The file at `path` for a reader that takes a path only (BTstack's Realtek
+/// download): itself, or with [`use_only`] a copy of the content that was
+/// checked, in the firmware folder `dir`, where only administrators write. A
+/// file in `dir` is the user's own choice, and stays. None: not to be used.
+pub fn path_to_read(path: &Path, dir: &Path) -> Option<PathBuf> {
+    path_with(path, dir, READ.get().copied())
+}
+
+fn path_with(path: &Path, dir: &Path, read: Option<Read>) -> Option<PathBuf> {
+    if read.is_none() || path.starts_with(dir) {
+        return Some(path.to_path_buf());
+    }
+    let data = read_with(path, read)?;
+    let copy = dir.join("driver-copy").join(path.file_name()?);
+    let written = std::fs::create_dir_all(copy.parent()?).and_then(|()| std::fs::write(&copy, data));
+    if let Err(e) = written {
+        tracing::warn!(target: LOG_TARGET, "driver files: one not used, as it cannot be copied ({})", e.kind());
+        return None;
+    }
+    Some(copy)
+}
 
 /// The file names to look for
 pub(crate) enum Names<'a> {
@@ -313,6 +374,34 @@ mod tests {
         assert_eq!(exact.len(), 4, "{exact:?}");
         assert!(exact.iter().all(|p| !p.starts_with(&other)));
         assert_eq!(matching.len(), 5, "{matching:?}");
+    }
+
+    /// What the service's check refuses is not used, wherever it is
+    #[test]
+    fn a_file_is_used_by_its_content() {
+        let base = std::env::temp_dir().join(format!("bc-driver-trust-{}", std::process::id()));
+        let (store, dir) = (base.join("FileRepository"), base.join("firmware"));
+        for d in [&store, &dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let (good, bad, own) = (store.join("good.dat"), store.join("bad.dat"), dir.join("own.dat"));
+        std::fs::write(&good, b"signed").unwrap();
+        std::fs::write(&bad, b"planted").unwrap();
+        std::fs::write(&own, b"the user's").unwrap();
+        let only: Read = |p| std::fs::read(p).ok().filter(|d| d == b"signed");
+        assert_eq!(read_with(&bad, None).as_deref(), Some(&b"planted"[..]));
+        assert_eq!(read_with(&good, Some(only)).as_deref(), Some(&b"signed"[..]));
+        assert_eq!(read_with(&bad, Some(only)), None);
+
+        // A reader of paths gets the checked content, not the file
+        assert_eq!(path_with(&bad, &dir, None).as_ref(), Some(&bad));
+        assert_eq!(path_with(&bad, &dir, Some(only)), None);
+        assert_eq!(path_with(&own, &dir, Some(only)).as_ref(), Some(&own));
+        let copy = path_with(&good, &dir, Some(only)).unwrap();
+        assert!(copy.starts_with(&dir));
+        std::fs::write(&good, b"changed after the check").unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), b"signed");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

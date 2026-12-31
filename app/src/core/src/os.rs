@@ -6,6 +6,30 @@ use std::sync::Arc;
 /// the core), before anything uses the core or the crates below it
 pub(crate) fn install() {
     bluecaster_core::os_hooks::install(Arc::new(host()));
+    // The service and the processes it starts for a second adapter
+    #[cfg(windows)]
+    if win_sys::pipe::current_user_sid().is_ok_and(|s| s == win_sys::acl::SYSTEM_SID) {
+        use_signed_firmware();
+    }
+}
+
+/// The service takes a driver's firmware by its content only: what a signed
+/// driver package installed, or a file BlueCaster itself downloads
+#[cfg(windows)]
+pub(crate) fn use_signed_firmware() {
+    bt_chips::driver_files::use_only(signed_firmware);
+}
+
+#[cfg(windows)]
+fn signed_firmware(path: &std::path::Path) -> Option<Vec<u8>> {
+    match win_sys::catalog::read_signed(path) {
+        Ok(Some(data)) => Some(data),
+        Ok(None) => std::fs::read(path).ok().filter(|d| bluecaster_core::firmware::is_download(d)),
+        Err(e) => {
+            tracing::warn!("driver files: the signature of one cannot be checked ({})", e.kind());
+            None
+        }
+    }
 }
 
 /// The system this program runs on
@@ -52,5 +76,42 @@ mod tests {
             // The two reads the clocks were tied by are a moment apart
             assert!(before <= now + 50 && now <= after + 50, "{before} {now} {after}");
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod firmware_tests {
+    use super::*;
+
+    /// The Bluetooth firmware that Windows' own drivers and this PC's
+    /// packages hold is accepted, the same with a byte more is not
+    #[test]
+    fn firmware_of_an_installed_driver_is_accepted_and_a_changed_one_is_not() {
+        let store = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\DriverStore\FileRepository");
+        let copy = std::env::temp_dir().join(format!("bc-signed-firmware-{}.bin", std::process::id()));
+        let mut found = 0;
+        for package in std::fs::read_dir(store).unwrap().flatten() {
+            let name = package.file_name().to_string_lossy().to_lowercase();
+            // Vendors' Bluetooth drivers, and one that every Windows has
+            if !["ibtusb", "mtkbt", "rtkfilter", "rtkbt", "qcbt", "bth.inf"].iter().any(|p| name.starts_with(p)) {
+                continue;
+            }
+            for file in std::fs::read_dir(package.path()).into_iter().flatten().flatten().map(|e| e.path()) {
+                let kind = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if !["sys", "dat", "bin", "hcd"].contains(&kind.as_str()) {
+                    continue;
+                }
+                assert!(signed_firmware(&file).is_some(), "{}", file.display());
+                let mut data = std::fs::read(&file).unwrap();
+                data.push(1);
+                std::fs::write(&copy, &data).unwrap();
+                assert!(signed_firmware(&copy).is_none(), "{}", file.display());
+                found += 1;
+            }
+        }
+        println!("{found} files");
+        assert!(found > 0);
+        let _ = std::fs::remove_file(&copy);
     }
 }

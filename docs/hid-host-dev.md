@@ -556,10 +556,53 @@ core keeps all its data in that folder instead of the user's folder.
 - The service will pass `%ProgramData%\BlueCaster`.
 - Only SYSTEM, the Administrators and the service's own account can open the
   folder (`win-sys/src/acl.rs`).
+- Any user can create a folder in `%ProgramData%`, even before the service is
+  added. The core therefore checks the folder at every start. If another
+  account owns the folder or can change it, the core moves it to
+  `BlueCaster.untrusted-1` (or another free number) and starts with a new,
+  empty folder.
+- The core checks every file and folder inside the same way and moves only
+  the ones that another account could change. The log says how many it moved.
+- After every move, Windows' Application log and a notice in the window both
+  show where the data is now. The notice stays until the user closes it
+  (`data_set_aside.json`).
+- Do not open the data folder in Explorer. When an administrator chooses
+  **Continue** there, Windows permanently gives that administrator's own account
+  full access. Programs that run without administrator rights then have this
+  access too. The core therefore moves the whole folder at its next start. Use an
+  elevated prompt instead.
+- If the folder is a link or cannot be secured, the service does not start.
+  Windows' Application log then says what an administrator can do.
+- Users can add files to most driver packages in the driver store. They can also
+  create folders such as `%ProgramData%\Realtek\Patch` on a PC without that
+  driver. In service mode, the core therefore uses a driver's firmware file only
+  if the signed catalog of an installed driver package lists the file's content,
+  or if BlueCaster downloads the same file itself. The log says how many files
+  the core did not use.
 - In service mode, the core encrypts the pairing keys for its own account
   (`dpapi::Scope::Service`).
 - The window keeps its log in the user's folder.
 - `crates/app/core/src/service_data.rs` lists where each file lives.
+
+#### Restoring moved data
+
+Other accounts could change this data. Only use it if you know why they had
+access, for example because you opened the folder in Explorer. Run these commands
+from an elevated Command Prompt. Replace `<account>` with your own account name
+and `BlueCaster.untrusted-1` with the folder shown in the notice. After the first
+command, wait until `sc query BlueCaster` shows `STOPPED`.
+
+```bat
+sc stop BlueCaster
+cd /d "%ProgramData%"
+ren BlueCaster BlueCaster.new
+ren BlueCaster.untrusted-1 BlueCaster
+icacls BlueCaster /remove:g "<account>" /T
+sc start BlueCaster
+```
+
+If the service moves the folder again, another account still has access or owns
+part of it.
 
 #### Moving the user's data
 
@@ -573,6 +616,32 @@ through the agent (group `migration`):
 - The user's files stay where they are.
 - The move skips the keyboard and mouse list and turns the feature off.
 - Driver records, Windows' replaced keys and firmware stay behind too.
+- Any program that the user runs can change the user's files, but the service
+  runs as SYSTEM for every user of the PC. The move therefore resets these settings,
+  and an administrator can turn them on again in the service:
+  - developer mode, because the service then lets every user use the
+    developer tools
+  - the BlueCaster driver, sharing the adapter with Windows, and the network
+    receiver
+  - the PC audio link with its paired PCs, whose keys are not moved
+  - the log settings, the Debug options and the packet dump
+  - makers' own commands, sent to headphones that did not ask for them
+  - developer features that receive audio, accept other devices, send raw
+    commands or change pairing keys, the adapter or a cable
+  - settings that this version does not know
+- The choice of tools in developer mode stays, so **Peripherals** comes back
+  once developer mode is on.
+- The adapter's chip, firmware and channel (AFH) choices go back to automatic.
+  The firmware files stay with the user, so an adapter with a chosen file would
+  start without firmware. To use the file again, an administrator copies
+  it from an elevated Command Prompt with
+  `copy <file> "%ProgramData%\BlueCaster\firmware"`, then chooses the chip again.
+- A profile whose microphone output is a `.wav` file loses that output. The
+  service does not write files that a user names.
+- The tables in `service_data.rs` (`SETTINGS`, `PROFILE` and the tables they
+  name) have a row for every value of the settings and the profiles. A new
+  value without a row does not compile. Keys that this version does not know
+  are left out.
 - Run `cargo test -p bluecaster-core-exe --test service_data` to test the move
   with a real agent.
 
@@ -593,7 +662,7 @@ Adding a request without a class breaks the build.
 | Class | Requests |
 | --- | --- |
 | Open | Streaming, scanning, profiles, ordinary settings, developer mode's codec and stream overrides (codec settings, LE Audio presets and stream parameters, crossfeed, TWS, Measure, Services), the Volume Mixer, turning this feature off, the code for turning it on (`hid.code`), Exit (`app.close`) |
-| Needs an administrator | Turning this feature on, adding or removing a keyboard or mouse, developer mode itself and its settings that reach past the stream (logging, vendor protocols, MediaTek commands, LE keys for Windows, Peripherals, pairing keys, chip tools, AFH, Windows sharing), raw adapter commands, driver changes, VB-CABLE setup, reading pairing keys, captures and bundles, turning on the A2DP sink tool, pairing another PC for the PC audio link, adding more headphones to a stream, connecting to a network receiver |
+| Needs an administrator | Turning this feature on, adding or removing a keyboard or mouse, developer mode itself and its settings that reach past the stream (logging, vendor protocols, MediaTek commands, LE keys for Windows, the packet dump, Peripherals, pairing keys, chip tools, AFH, Windows sharing), raw adapter commands, driver changes, VB-CABLE setup, reading pairing keys, captures and bundles, a more detailed log, turning on the A2DP sink tool, pairing another PC for the PC audio link or searching for one by its address, adding more headphones to a stream, connecting to a network receiver |
 | Refused | Quitting the core, backing up, restoring or resetting the settings, and any file path from the client |
 
 When a request needs an administrator:
@@ -873,21 +942,39 @@ keyboards and mice add the service.
 
 #### The set-up tool
 
-`bluecaster-core.exe --service-setup <install|update|remove> [--remove-data]`
+`bluecaster-core.exe --service-setup <install|update|remove> [--restore-adapters] [--remove-data]`
 (`core/src/service_setup.rs`) runs elevated from the per-user folder. The
 window starts the tool (`crates/app/ui-host/src/service.rs`), so Windows shows its
 own prompt.
 
 - **Install and update**: the tool copies the files from its own folder into
   the service folder, then registers or updates the service and starts it.
+  - Install first creates the data folder or secures the existing one, so that no
+    other account can create the folder in the meantime.
   - Each copy is read back and compared before it replaces the old file.
   - A failed step undoes what the run did.
 - **Remove**: the tool stops the service, deletes it and deletes the service folder.
-- `--remove-data` also deletes `%ProgramData%\BlueCaster`.
+- `--remove-data` also deletes `%ProgramData%\BlueCaster` and the
+  `BlueCaster.untrusted-<n>` folders beside it. The tool secures
+  the folder first, as the core does at every start. If that fails, the tool
+  deletes no data and exits with code 22, or 26 with `--restore-adapters`.
+- `--restore-adapters` returns to Windows the adapters that were assigned while
+  the service ran.
+  - The tool stops the service, then runs the service folder's
+    `bluecaster-driver.exe restore` with the records in
+    `%ProgramData%\BlueCaster\adapters\driver`. It removes the service
+    afterwards.
+  - If an adapter cannot be restored, the tool still removes the service and
+    exits with code 26. The driver records stay, even with `--remove-data`, so
+    that the adapters can be restored later.
+  - The uninstaller passes this option when the user checks **Restore the
+    original Bluetooth driver**. **Remove** in the app does not.
 - Adding the service again after a remove that kept `%ProgramData%\BlueCaster`
   copies the user's files again when the first agent connects, because the
   user worked in their own folder in the meantime (`service_data::move_again`).
   Files the user has no copy of stay, including the keyboard and mouse list.
+  The service also keeps its own pairing keys for the devices on that list,
+  including a device that is listed with a private address.
 - The tool refuses to install or update from the service folder itself.
 - Stage 4's `--install-service` and `--uninstall-service` now run install and
   remove the same way.
@@ -900,10 +987,11 @@ own prompt.
 | 5 | not elevated |
 | 20 | a file to copy is missing |
 | 21 | a program is not signed by the tool's publisher |
-| 22 | the service folder or something in it is a link |
+| 22 | the service folder or something in it is a link, or the data folder is a link or cannot be secured |
 | 23 | a copy failed |
 | 24 | the service could not be registered, stopped, started or deleted |
 | 25 | run from the service folder |
+| 26 | the service was removed, but not every adapter was restored (`--restore-adapters`) |
 | 1060 | nothing to update |
 
 #### Signatures
@@ -995,13 +1083,13 @@ The service pipe, its access rules and the new errors are documented in
 3. Sign the releases. This needs a certificate that Windows trusts. Until
    then, releases carry no Authenticode signature, and the set-up tool
    copies their files without checking them.
-4. Driver records.
-   - In service mode the core keeps the adapters' driver records in the
-     service's folder, and the uninstaller cannot read that folder.
-   - The uninstaller then shows **Restore the original Bluetooth driver**
-     only in its no-record form, which is off by default.
-   - `--remove-data` deletes the records.
-   - Decide whether `--service-setup remove` restores those adapters first.
+4. Decide what happens to the adapters by default when the service is removed.
+   - The uninstaller cannot read the service's driver records. With the
+     service installed, **Restore the original Bluetooth driver** is therefore
+     off by default, unless the user's own folder has records too.
+   - **Remove** in the app leaves the adapters on the WinUSB or BlueCaster
+     driver. The user's own core does not know their original drivers, because the records stay in
+     the service's folder.
 5. Decide what Windows users on the same PC share. Today, the core moves
    only the first user's data, and every user sees the same devices.
 6. Decide whether to split the service into a low-privilege process for the
@@ -1074,7 +1162,7 @@ step 1, and run the newer one's setup in step 9. The version comes from
    windows**, then confirm.
    - Look at:
      - exactly one UAC prompt, for `bluecaster-core.exe` from the per-user folder
-     - afterwards the row shows **Added**
+     - once developer mode is on again (step 3), the row shows **Added**
      - `sc qc BlueCaster` shows `AUTO_START`, `LocalSystem` and the program in
        the service folder
      - the folder holds `bluecaster-core.exe` and `bluecaster-driver.exe` and
@@ -1084,8 +1172,10 @@ step 1, and run the newer one's setup in step 9. The version comes from
        same as on the per-user files (signed builds only)
      - the window reconnects, and the agent's tray icon appears
      - headphones still play
+     - developer mode is off, and **Tools** is gone from the window
    - Undo: step 11.
-3. **Turn on keyboards and mice and add one.** Turn on keyboards and mice on
+3. **Turn on keyboards and mice and add one.** Turn developer mode on again
+   (one UAC prompt). Turn on keyboards and mice on
    **Tools > Peripherals** (one UAC prompt, no further confirmation). Add a
    Bluetooth keyboard and a mouse. Type in Notepad.
    - Look at: the text appears in Notepad, and the mouse moves the pointer.
@@ -1165,9 +1255,9 @@ step 1, and run the newer one's setup in step 9. The version comes from
       - the window closes
       - the service and its folder are gone
       - `%ProgramData%\BlueCaster` is gone too if **Delete user data** was checked
-      - **Restore the original Bluetooth driver** works as it does without
-        the service, except for adapters assigned while the service ran (see
-        "Still to do", item 4)
+      - with **Restore the original Bluetooth driver** checked, an adapter
+        assigned while the service ran is back on its original driver, without
+        a second UAC prompt
     - Undo: install again.
 
 {: .warning }

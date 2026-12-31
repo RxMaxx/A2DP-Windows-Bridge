@@ -385,6 +385,29 @@ fn an_update_to_get_by_hand(cx: &mut TestAppContext) {
     report(all);
 }
 
+/// Data of the service set aside: told on every page until it is dismissed
+#[gpui_kit::test]
+fn data_set_aside(cx: &mut TestAppContext) {
+    let mut all = BTreeSet::new();
+    let folders =
+        json!([r"C:\ProgramData\BlueCaster.untrusted-1", r"C:\ProgramData\BlueCaster.untrusted-18446744073709551615"]);
+    for (language, times) in ui_model::i18n::LANGUAGES.iter().map(|l| (l.0, 1)).chain([("de", 2)]) {
+        ui_model::i18n::for_tests::show(language, times);
+        for width in WIDTHS {
+            let mut s = state();
+            s["data_set_aside"] = folders.clone();
+            let (mut h, w) = open_with(cx, s, RouteName::Settings, width);
+            check(&mut h, cx, w, &format!("{language} x{times} {width}"), &mut all);
+            h.on(cx, w, |window, cx| window.click("set-aside-dismiss", cx));
+            assert_eq!(h.calls("app.set_aside_seen").len(), 1);
+            h.event(cx, json!({"kind": "data_set_aside", "value": []}));
+            assert!(h.on(cx, w, |window, _| window.try_find("set-aside-dismiss").is_none()));
+            close(&mut h, cx, w);
+        }
+    }
+    report(all);
+}
+
 /// Buttons not pressed: the first writes a file to the user's folder
 const NOT_PRESSED: [&str; 1] = ["measure-save"];
 

@@ -421,6 +421,7 @@ Mac'te Windows'a göre şunlar farklıdır:
 - **Kısayol tuşları:** Ctrl, Alt ve Win yerine Control, Option ve Command kullanılır.
 - **Bildirimler:** BlueCaster ilk kez bildirim göstereceğinde macOS izninizi ister. Bildirimlere izin vermezseniz **Ayarlar** bölümünde bildirim seçenekleri görünmez. Seçiminizi **Sistem Ayarları > Bildirimler** bölümünde değiştirebilirsiniz.
 - **Çıkış kaynağı:** **Sistem varsayılanı**'nı, bir ses cihazını, bir sanal cihazı veya bir uygulamayı seçin. Bir uygulama, ses çaldıktan sonra listede görünür. Safari için, bir web sayfası ses çalarken **com.apple.WebKit.GPU** öğesini seçin. Bir uygulamanın veya mikrofonu da olan bir çıkış cihazının (ör. USB kulaklık seti) sesini gönderme henüz bir Mac'te test edilmedi.
+- **Mikrofon:** Kulaklığın mikrofonunu uygulamalarınızda kullanmak için bir sanal ses cihazı gerekir. Bkz. [Kulaklığın mikrofonunu kullanma](setup#macos-microphone).
 - **Ses düzeyi:** **Windows ses düzeyi eşitleme** seçeneğinin adı **Sistem ses düzeyi eşitleme** olarak görünür.
 - **Güncelleştirmeler:** BlueCaster yeni sürümleri bildirir ancak yükleyemez. Yeni sürümü sürüm sayfasından indirin. macOS için bir sürüm yoksa [uygulamayı kendiniz derleyin](building#macos). Ardından eski uygulamayı yenisiyle değiştirin.
 - **Ayarlar klasörü:** BlueCaster ayarlarını `~/Library/Application Support/BlueCaster` klasöründe saklar.

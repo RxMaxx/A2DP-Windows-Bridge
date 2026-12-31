@@ -164,6 +164,11 @@ The window and the command line start the same sessions.
   - its hearing aid in `hearing_aid_beside`
   - the delay in `hearing_aid_delay_ms`
   - the volume in `hearing_aid_volume`
+- `pairing\hearing_aid_references.txt` stores the volume the A2DP device had
+  when you chose the hearing aid's volume. The hearing aid therefore still
+  follows the A2DP device after a restart. `pairing\hearing_aid_volumes.txt`
+  stores the volume each hearing aid played at last. When you remove a device,
+  its lines are removed from both files.
 
 ### Connection steps
 
@@ -297,7 +302,7 @@ keep up, BlueCaster drops the oldest SDU, so the sound never falls behind.
 target/release/bluecaster-emu-test "asha/*"
 ```
 
-This runs 18 cases against emulated hearing aids
+This runs 19 cases against emulated hearing aids
 (`tools/bluecaster-emu-hearing-aid`). The [test runner note](emu-test-dev.md)
 explains how to build the programs. The cases are:
 
@@ -314,6 +319,7 @@ explains how to build the programs. The cases are:
 - a single hearing aid
 - a hearing aid alongside an A2DP sink
 - the same while the volume slider moves
+- the same, connected a second time after a restart
 - a hearing aid that drops its first link (0x3E)
 - the same with a new private address after the drop
 - a hearing aid that takes a new private address after the scan that found
@@ -338,9 +344,6 @@ while it was alone.
 
 - **Testing with real hearing aids.** Expect differences in pairing, private
   addresses and connection parameters.
-- **Bimodal volume after a restart.** BlueCaster doesn't save the volume the
-  A2DP device had when you chose the hearing aid's setting. After a restart,
-  the hearing aid starts at its setting again.
 - **Bimodal sides and delay.** The A2DP device still gets both sides. Still to
   do: send the A2DP device only its own side, and measure the delay between
   the two paths.

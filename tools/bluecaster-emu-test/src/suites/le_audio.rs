@@ -3,7 +3,9 @@
 use super::{Needs, Suite, needs_windows};
 use crate::case::{Case, Steps};
 use crate::clients::Kind;
-use crate::le_audio::{Cache, Calls, Layout, LeAudioCase, MONO, Media, Microphone, Pace, STEREO, Set, Special, Volume};
+use crate::le_audio::{
+    Cache, Calls, Layout, LeAudioCase, MONO, Media, Microphone, Pace, STEREO, Set, SetChange, Special, Volume,
+};
 use crate::tone::MAX_START_GAP_S;
 
 /// The best preset for music, over one stream or two
@@ -84,6 +86,9 @@ const SET: LeAudioCase = LeAudioCase {
     special: &[Special::Set(Set::Found)],
     ..EARBUDS
 };
+
+/// ... and the first one leaves later, and comes back
+const SET_CHANGE: LeAudioCase = LeAudioCase { streams: 2, lossy: true, seconds: Some(18), plays_on: 5.0, ..SET };
 
 /// The volume of Windows is 64 of 127 at first, and 90 after 3 s
 const VOLUME: LeAudioCase = LeAudioCase { args: &["--le-sim-volume", "64,3:90"], seconds: Some(8), ..CASE };
@@ -480,6 +485,81 @@ pub const CASES: &[(&str, LeAudioCase)] = &[
         LeAudioCase {
             sink: &["--csip-set", "plaintext", "--csip-no-lock"],
             special: &[Special::Set(Set::NoLock)],
+            ..SET
+        },
+    ),
+    // The set changes while they play, 3 s after they were connected. The one
+    // that stays told of it, the other one is read again when it is back
+    (
+        "csip-sirk-change",
+        LeAudioCase {
+            sink: &["--csip-set", "encrypted", "--csip-change", "3:key", "--drop-link-after", "9"],
+            special: &[Special::Set(Set::Changed(SetChange::Key))],
+            ..SET_CHANGE
+        },
+    ),
+    // ... and the second one's new key can only be read the second time
+    (
+        "csip-sirk-late",
+        LeAudioCase {
+            sink: &[
+                "--csip-set",
+                "encrypted",
+                "--csip-change",
+                "3:key@0",
+                "--csip-change",
+                "3:late-key@1",
+                "--drop-link-after",
+                "9",
+            ],
+            special: &[Special::Set(Set::Changed(SetChange::Key))],
+            ..SET_CHANGE
+        },
+    ),
+    (
+        "csip-rank-change",
+        LeAudioCase {
+            sink: &[
+                "--csip-set",
+                "plaintext",
+                "--csip-change",
+                "3:rank:2@0",
+                "--csip-change",
+                "3:rank:1@1",
+                "--drop-link-after",
+                "9",
+            ],
+            special: &[Special::Set(Set::Changed(SetChange::Rank))],
+            ..SET_CHANGE
+        },
+    ),
+    // What the second one tells makes no sense: they stay a pair
+    (
+        "csip-wrong-change",
+        LeAudioCase {
+            sink: &[
+                "--csip-set",
+                "plaintext",
+                "--csip-change",
+                "3:broken-key@1",
+                "--csip-change",
+                "3.5:wrong-key@1",
+                "--csip-change",
+                "4:size:0@1",
+                "--drop-link-after",
+                "9",
+            ],
+            special: &[Special::Set(Set::Changed(SetChange::Wrong))],
+            ..SET_CHANGE
+        },
+    ),
+    // No link loss: BlueCaster would look for the third one
+    (
+        "csip-size-change",
+        LeAudioCase {
+            sink: &["--csip-set", "plaintext", "--csip-change", "3:size:3"],
+            seconds: Some(8),
+            special: &[Special::Set(Set::Changed(SetChange::Size))],
             ..SET
         },
     ),

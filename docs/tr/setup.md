@@ -525,6 +525,21 @@ macOS sizden şu izinleri isteyebilir:
 - **Kulaklıktan ses gelmiyorsa** **Sistem Ayarları > Gizlilik ve Güvenlik** bölümünde BlueCaster'ın sistem sesini kaydetmesine izin verilip verilmediğini denetleyin.
 - **Güncelleştirmeden sonra** macOS, anahtar zincirine erişim için yeniden izin ister. **Her Zaman İzin Ver**'i tıklayın. macOS, sistem sesi ve mikrofon için de yeniden izin isteyebilir.
 
+### Kulaklığın mikrofonunu kullanma {#macos-microphone}
+
+BlueCaster, macOS'a kendi mikrofonunu ekleyemez. Kulaklığın mikrofonunu uygulamalarınızda kullanmak için VB-CABLE gibi hem çıkışı hem girişi olan bir sanal ses cihazı gerekir.
+
+1. Sanal ses cihazını yükleyin.
+2. BlueCaster'da **Ses cihazları**'nı açıp kulaklığınızı seçin.
+3. **Giriş kaynağı** altında **Otomatik**'i, ardından listeden sanal ses cihazını seçin.
+4. Uygulamanızda mikrofon olarak aynı sanal ses cihazını seçin.
+
+- Bir uygulama kayda başladığında kulaklığın mikrofonu açılır, kayıt bitince kapanır.
+- Kulaklığınız bağlıyken sanal ses cihazı Mac'inizin varsayılan girişi olur. Kulaklığın bağlantısı kesildiğinde BlueCaster önceki varsayılan girişi geri yükler.
+- Aynı sanal ses cihazını Mac'inizin ses çıkışı veya BlueCaster'daki **Çıkış kaynağı** olarak seçmeyin. Aksi takdirde uygulamalar, çalan sesi de kaydedebilir.
+- Mac'inizin sesini kulaklıktan dinlemek için sanal ses cihazı gerekmez.
+- Kulaklığın mikrofonu henüz bir Mac'te test edilmedi.
+
 ### Bağdaştırıcı kullanımdaysa {#macos-adapter}
 
 Bir USB Bluetooth bağdaştırıcısı taktığınızda macOS bu bağdaştırıcıyı kendi Bluetooth'u için kullanmaya başlayabilir. Bu durumda BlueCaster, bağdaştırıcının kullanımda olduğunu bildirir. **Sistem Ayarları > Bluetooth** bölümünden Bluetooth'u kapatıp yeniden deneyin.

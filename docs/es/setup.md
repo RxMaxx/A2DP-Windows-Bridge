@@ -525,6 +525,21 @@ Es posible que macOS le pida los siguientes permisos:
 - **Si no oye nada en los auriculares**, compruebe en **Ajustes del Sistema > Privacidad y seguridad** que BlueCaster tiene permiso para grabar el audio del sistema.
 - **Después de una actualización**, macOS vuelve a pedir acceso al llavero. Haga clic en **Permitir siempre**. Es posible que macOS también vuelva a pedir permiso para el audio del sistema y el micrófono.
 
+### Usar el micrófono de los auriculares {#macos-microphone}
+
+BlueCaster no puede añadir su propio micrófono a macOS. Para usar el micrófono de los auriculares en sus aplicaciones, necesita un dispositivo de audio virtual que tenga tanto salida como entrada, como VB-CABLE.
+
+1. Instale el dispositivo de audio virtual.
+2. En BlueCaster, abra **Dispositivos de audio** y seleccione sus auriculares.
+3. En **Origen de entrada**, elija **Auto** y, después, el dispositivo de audio virtual en la lista.
+4. En su aplicación, elija ese mismo dispositivo de audio virtual como micrófono.
+
+- El micrófono de los auriculares se activa cuando una aplicación empieza a grabar y se desactiva al terminar.
+- Mientras los auriculares están conectados, el dispositivo de audio virtual es la entrada predeterminada del Mac. Cuando se desconectan, BlueCaster restaura la entrada predeterminada anterior.
+- No elija ese mismo dispositivo de audio virtual como salida de sonido del Mac ni como **Origen de salida** en BlueCaster. De lo contrario, las aplicaciones podrían grabar también el sonido que se está reproduciendo.
+- Para escuchar el sonido del Mac en los auriculares no necesita un dispositivo de audio virtual.
+- El uso del micrófono de los auriculares aún no se ha probado en un Mac.
+
 ### Si el adaptador está en uso {#macos-adapter}
 
 Al conectar un adaptador Bluetooth USB, macOS puede quedárselo para su propio Bluetooth. En ese caso, BlueCaster indica que el adaptador está en uso. Desactive el Bluetooth en **Ajustes del Sistema > Bluetooth** y vuelva a intentarlo.

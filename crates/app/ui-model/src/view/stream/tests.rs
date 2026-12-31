@@ -370,6 +370,7 @@ fn snapshot() -> Snapshot {
         v1_running: false,
         verbose: None,
         crashes: Vec::new(),
+        data_set_aside: Vec::new(),
         works_report: None,
         audio_endpoints: 0,
         vendors: Vec::new(),

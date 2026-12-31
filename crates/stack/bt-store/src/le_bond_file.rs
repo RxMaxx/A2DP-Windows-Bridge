@@ -106,6 +106,34 @@ pub fn parse(data: &[u8]) -> Vec<StoredLeBond> {
     entries.into_iter().filter(|(t, _)| is_bond_tag(*t)).filter_map(|(_, v)| entry(&v)).collect()
 }
 
+/// The bytes of the bonds file `new` with every bond of the identities
+/// `keep` as in `old` (none there: none), whatever `new` says about them. For
+/// a file from a source that is not trusted with those devices.
+pub fn keeping_bonds_of(new: &[u8], old: &[u8], keep: &[[u8; 6]]) -> Vec<u8> {
+    // By the address alone, also an entry that [`entry`] would not read
+    let theirs = |(tag, value): &(u32, Vec<u8>)| {
+        is_bond_tag(*tag) && value.get(8..14).is_some_and(|a| keep.iter().any(|k| k == a))
+    };
+    let mut out: Vec<(u32, Vec<u8>)> = entries(new).into_iter().filter(|e| !theirs(e)).collect();
+    for (tag, value) in entries(old).into_iter().filter(theirs) {
+        // The kept bond stays in its place; one of `new` there moves to a
+        // free one
+        if let Some(at) = out.iter().position(|(t, _)| *t == tag) {
+            let free = (0..=u32::from(u8::MAX))
+                .map(|i| u32::from_be_bytes(*b"BTD\0") | i)
+                .find(|t| is_bond_tag(*t) && out.iter().all(|(o, _)| o != t));
+            match free {
+                Some(free) => out[at].0 = free,
+                None => {
+                    out.remove(at);
+                }
+            }
+        }
+        out.push((tag, value));
+    }
+    format(&out)
+}
+
 /// The bonds file of the adapter with the public address `local` (display
 /// order), beside the shared file `shared`: `le_audio_bonds.tlv` ->
 /// `le_audio_bonds_A1B2C3D4E5F6.tlv`. A device keeps its own keys for each
@@ -392,6 +420,32 @@ mod tests {
         assert_eq!((bonds[0].ediv, bonds[0].rand, bonds[0].key_size), (0x1234, [1, 2, 3, 4, 5, 6, 7, 8], 16));
         assert!(bonds[0].authenticated && bonds[0].secure_connection);
         assert_eq!(bonds[1].addr, b);
+    }
+
+    #[test]
+    fn bonds_of_kept_devices_come_from_the_old_file_only() {
+        let (keyboard, buds, other) = ([0xC0, 1, 2, 3, 4, 5], [0xD0, 1, 2, 3, 4, 5], [0xE0, 1, 2, 3, 4, 5]);
+        let gatt = (u32::from_be_bytes(*b"GATT"), vec![1, 2, 3]);
+        let old = tlv(&[(BTD0, bond_value(keyboard, 0x22, false)), (BTD1, bond_value(other, 0x23, false))]);
+        // Another key for the keyboard, once more with an address type that
+        // is not read, and a bond in the keyboard's place
+        let mut odd = bond_value(keyboard, 0x99, false);
+        odd[4] = 7;
+        let new = tlv(&[
+            (BTD0, bond_value(buds, 0x33, false)),
+            (BTD1, bond_value(keyboard, 0x99, false)),
+            (BTD1 + 1, odd),
+            gatt.clone(),
+        ]);
+        let out = keeping_bonds_of(&new, &old, &[keyboard]);
+        let mut bonds: Vec<_> = parse(&out).iter().map(|b| (b.addr, b.ltk[0])).collect();
+        bonds.sort_unstable();
+        assert_eq!(bonds, [(keyboard, 0x22), (buds, 0x33)]);
+        assert_eq!(entries(&out).len(), 3);
+        assert!(entries(&out).contains(&gatt));
+        // Not known to the old file: no bond at all
+        assert!(!parse(&keeping_bonds_of(&new, b"", &[keyboard])).iter().any(|b| b.addr == keyboard));
+        assert_eq!(keeping_bonds_of(&new, &old, &[]), format(&entries(&new)));
     }
 
     #[test]

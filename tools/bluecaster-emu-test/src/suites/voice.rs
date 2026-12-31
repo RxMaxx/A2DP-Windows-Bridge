@@ -6,7 +6,7 @@ use bluecaster_emu_headset::description::VoiceCodec::{self, Cvsd, Lc3Swb, Msbc};
 use super::{Needs, Suite, needs_windows};
 use crate::case::{Case, Steps};
 use crate::pipewire;
-use crate::voice::{Agent, Mode, VoiceCase};
+use crate::voice::{ADAPTER, Agent, FAST_ADAPTER, Mode, SLOW_ADAPTER, VoiceCase};
 
 /// Headset mode on and off, in seconds of the stream
 const ONCE: Mode = Mode::Toggled(&[3, 6]);
@@ -26,6 +26,8 @@ const fn on(codec: VoiceCodec) -> VoiceCase {
         pc_link: false,
         link_policy_late: None,
         own_microphone: false,
+        clock_ppm: None,
+        adapter: ADAPTER,
     }
 }
 
@@ -42,6 +44,11 @@ pub const CASES: &[(&str, VoiceCase)] = &[
     ("msbc-reopen", VoiceCase { mode: TWICE, link_policy_late: Some(0.05), ..on(Msbc) }),
     ("cvsd-auto", VoiceCase { mode: Mode::Auto, ..on(Cvsd) }),
     ("msbc-own-microphone", VoiceCase { mode: Mode::Auto, own_microphone: true, ..on(Msbc) }),
+    ("msbc-clock-fast", VoiceCase { clock_ppm: Some(2000), ..on(Msbc) }),
+    ("msbc-clock-slow", VoiceCase { clock_ppm: Some(-2000), ..on(Msbc) }),
+    ("cvsd-clock-slow", VoiceCase { clock_ppm: Some(-2000), ..on(Cvsd) }),
+    ("cvsd-link-fast", VoiceCase { adapter: FAST_ADAPTER, ..on(Cvsd) }),
+    ("cvsd-link-slow", VoiceCase { adapter: SLOW_ADAPTER, ..on(Cvsd) }),
     ("lc3swb-msbc", chosen(Lc3Swb, Msbc)),
     ("lc3swb-cvsd", chosen(Lc3Swb, Cvsd)),
     ("msbc-gain", VoiceCase { gain_db: 6, ..on(Msbc) }),

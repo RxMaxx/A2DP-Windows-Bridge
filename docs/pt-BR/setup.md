@@ -525,6 +525,21 @@ O macOS pode pedir as seguintes permissões:
 - **Se você não ouvir nada nos fones de ouvido**, verifique em **Ajustes do Sistema > Privacidade e Segurança** se o BlueCaster tem permissão para gravar o áudio do sistema.
 - **Depois de uma atualização**, o macOS pede novamente acesso às chaves. Clique em **Permitir Sempre**. O macOS também pode pedir de novo a permissão para o áudio do sistema e o microfone.
 
+### Usar o microfone dos fones de ouvido {#macos-microphone}
+
+O BlueCaster não consegue adicionar um microfone próprio ao macOS. Para usar o microfone dos fones de ouvido nos seus aplicativos, você precisa de um dispositivo de áudio virtual que tenha saída e entrada, como o VB-CABLE.
+
+1. Instale o dispositivo de áudio virtual.
+2. No BlueCaster, abra **Dispositivos de áudio** e selecione seus fones de ouvido.
+3. Em **Fonte de entrada**, escolha **Automático** e depois o dispositivo de áudio virtual na lista.
+4. No seu aplicativo, escolha o mesmo dispositivo de áudio virtual como microfone.
+
+- O microfone dos fones é ativado quando um aplicativo começa a gravar e desativado quando a gravação termina.
+- Enquanto os fones de ouvido estão conectados, o dispositivo de áudio virtual é a entrada padrão do Mac. Quando eles são desconectados, o BlueCaster restaura a entrada padrão anterior.
+- Não escolha o mesmo dispositivo de áudio virtual como saída de som do Mac nem como **Fonte de saída** no BlueCaster. Caso contrário, os aplicativos podem gravar também o som que está sendo reproduzido.
+- Para ouvir o som do Mac nos fones de ouvido, você não precisa de um dispositivo de áudio virtual.
+- O uso do microfone dos fones de ouvido ainda não foi testado em um Mac.
+
 ### Se o adaptador estiver em uso {#macos-adapter}
 
 Quando você conecta um adaptador Bluetooth USB, o macOS pode passar a usá-lo para o próprio Bluetooth. Nesse caso, o BlueCaster informa que o adaptador está em uso. Desative o Bluetooth em **Ajustes do Sistema > Bluetooth** e tente novamente.

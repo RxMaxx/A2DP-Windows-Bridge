@@ -937,7 +937,7 @@ pub fn from_windows_driver(name: &str) -> Option<Vec<u8>> {
     driver_containers(&windows)
         .iter()
         .find_map(|path| {
-            let data = std::fs::read(path).ok()?;
+            let data = crate::driver_files::read(path)?;
             let file = driver_container_file(&data, name)?;
             tracing::info!(target: LOG_TARGET,
                 "mediatek: {name} from MediaTek's driver ({}), {} bytes",

@@ -74,6 +74,13 @@ use media_queue::LinkStats;
 
 pub use afh::{ChannelChoice, ChannelChooser};
 pub use bonds::BondFiles;
+
+/// Whether the private address `addr` is of the device with the identity
+/// resolving key `irk`
+pub fn resolves(irk: &[u8; 16], addr: [u8; 6]) -> bool {
+    bt_stack::resolves(irk, bt_stack::BdAddr(addr))
+}
+
 pub use bt_stack::ToolSetup;
 pub use config::{HostConfig, LeAudio, LeSetup};
 pub use firmware::{ChipFirmware, Firmware, firmware_failure};

@@ -45,6 +45,7 @@ mod shot;
 #[cfg(all(test, not(windows)))]
 #[path = "os/portable/socket_test.rs"]
 mod socket_test;
+mod speech;
 #[cfg(target_os = "macos")]
 #[path = "os/macos/status_item.rs"]
 mod status_item;
@@ -56,6 +57,9 @@ mod testing;
 mod theme;
 mod ui;
 mod ui_state;
+#[cfg(not(windows))]
+#[path = "os/portable/voice.rs"]
+mod voice;
 mod windows;
 
 use std::sync::Arc;

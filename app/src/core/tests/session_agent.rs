@@ -507,6 +507,111 @@ fn log_text(config: &std::path::Path) -> String {
     text
 }
 
+/// A headless core of its own that takes [`SLOW_START`] to read the adapters
+struct SlowCore {
+    core: Tied,
+    started: Instant,
+    instance: String,
+    config: std::path::PathBuf,
+}
+
+/// Longer than `--quit` waits for an answer (5 s)
+const SLOW_START: Duration = Duration::from_secs(7);
+
+impl SlowCore {
+    fn start(name: &str) -> SlowCore {
+        let instance = format!("{name}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
+        let config = std::env::temp_dir().join(format!("bluecaster-{instance}"));
+        let _ = std::fs::remove_dir_all(&config);
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("settings.json"), r#"{"check_updates_on_startup": false}"#).unwrap();
+        let started = Instant::now();
+        let core = start(
+            Command::new(EXE)
+                .args(["--headless", "--test-shell"])
+                .env("BLUECASTER_INSTANCE", &instance)
+                .env("BLUECASTER_CONFIG_DIR", &config)
+                .env("BLUECASTER_TEST_START_DELAY_MS", SLOW_START.as_millis().to_string()),
+        );
+        SlowCore { core, started, instance, config }
+    }
+
+    /// Runs `--quit` for this core -> its exit code
+    fn quit(&self) -> Option<i32> {
+        let mut quit = Command::new(EXE);
+        quit.arg("--quit").env("BLUECASTER_INSTANCE", &self.instance).env("BLUECASTER_CONFIG_DIR", &self.config);
+        start(&mut quit).wait().unwrap().code()
+    }
+
+    /// Waits for the core to exit -> its exit code
+    fn exited(mut self) -> Option<i32> {
+        let deadline = Instant::now() + CORE_WAIT;
+        let code = loop {
+            if let Some(s) = self.core.try_wait().unwrap() {
+                break s.code();
+            }
+            assert!(Instant::now() < deadline, "the core did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let _ = std::fs::remove_dir_all(&self.config);
+        code
+    }
+}
+
+/// A core that is slow to start welcomes a client at once, and sends the
+/// snapshot once it has started
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "--test-shell exists in debug builds only")]
+fn a_headless_core_welcomes_a_client_before_it_has_started() {
+    let core = SlowCore::start("slowstart");
+    let sid = win_sys::pipe::current_user_sid().unwrap();
+    let pipe = format!(r"\\.\pipe\bluecaster-{sid}-{}", core.instance);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let deadline = Instant::now() + CORE_WAIT;
+        let mut client = loop {
+            match tokio::net::windows::named_pipe::ClientOptions::new().open(&pipe) {
+                Ok(c) => break c,
+                Err(e) => assert!(Instant::now() < deadline, "the core's pipe: {e}"),
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let hello = ipc::ClientMessage::Hello { protocol: ipc::PROTOCOL_VERSION, client: "slow-test".into() };
+        ipc::write_frame(&mut client, &hello).await.unwrap();
+        let mut frames = ipc::FrameReader::new(client);
+        let welcome: serde_json::Value = frames.read().await.unwrap().unwrap();
+        assert_eq!(welcome["type"], "welcome");
+        // The core still waits: nothing else comes
+        let early = tokio::time::timeout(Duration::from_secs(1), frames.read::<serde_json::Value>()).await;
+        assert!(early.is_err(), "the core sent something before it had started");
+        let snapshot: serde_json::Value = frames.read().await.unwrap().unwrap();
+        assert_eq!(snapshot["type"], "snapshot");
+        assert!(core.started.elapsed() >= SLOW_START);
+    });
+    assert_eq!(core.quit(), Some(0));
+    assert_eq!(core.exited(), Some(0));
+}
+
+/// `--quit` right after the core's process started, before it has its pipe
+/// or while it reads the adapters: it gives up waiting for an answer before
+/// the core has started, and the core exits all the same
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "--test-shell exists in debug builds only")]
+fn a_headless_core_that_is_told_to_quit_while_it_starts_exits() {
+    let core = SlowCore::start("quitstart");
+    // 2: no core runs yet
+    let deadline = Instant::now() + CORE_WAIT;
+    let quit = loop {
+        match core.quit() {
+            Some(2) => assert!(Instant::now() < deadline, "the core does not run"),
+            code => break code,
+        }
+    };
+    assert_eq!(quit, Some(0));
+    assert!(core.started.elapsed() >= SLOW_START);
+    assert_eq!(core.exited(), Some(0));
+}
+
 /// `bluecaster-core.exe --headless` as a UI sees it: a test instance of its
 /// own (BLUECASTER_INSTANCE, a temp settings folder), its child agent with
 /// the test shell; the UI's pipe gives the snapshot, the agent shows the

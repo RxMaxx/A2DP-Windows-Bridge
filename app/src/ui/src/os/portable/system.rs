@@ -35,12 +35,6 @@ fn names_display(var: impl Fn(&str) -> Option<OsString>) -> bool {
     ["WAYLAND_DISPLAY", "DISPLAY"].into_iter().any(|name| var(name).is_some_and(|v| !v.is_empty()))
 }
 
-/// Text spoken: mono 16-bit PCM and its sample rate
-pub struct Speech {
-    pub samples: Vec<i16>,
-    pub rate: u32,
-}
-
 const NO_DIALOG: &str = "the dialog did not open";
 
 /// Asks in the system's Save dialog where a file goes, `name` suggested
@@ -127,10 +121,7 @@ pub fn wheel_scroll_lines() -> u32 {
 /// The accent colours of macOS; None on the other systems
 pub use ui_host::shell::accent_colors;
 
-/// No voice here yet
-pub fn speak(_text: &str, _lang: &str) -> Result<Speech, String> {
-    Err("no speech on this system yet".into())
-}
+pub use crate::voice::{available as has_voice, speak};
 
 /// Whether BlueCaster can capture one application here
 pub fn captures_apps() -> bool {

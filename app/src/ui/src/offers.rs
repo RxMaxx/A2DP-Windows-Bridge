@@ -58,7 +58,8 @@ pub struct Offers {
     /// Windows' volume mixer and process priorities, and what only a newer
     /// Windows has (a hint that names the version)
     pub windows_tools: bool,
-    /// A voice of the system's that says a speaker's channel
+    /// A voice of the system's that says a speaker's channel. On Linux one may
+    /// be installed: `host::init` looks
     pub voice: bool,
 }
 

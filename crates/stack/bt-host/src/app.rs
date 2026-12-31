@@ -864,6 +864,12 @@ impl HostApp {
                 remove_alias(&self.setup.firmware_dir, &fw);
                 remove_alias(&self.setup.firmware_dir, &cfg);
             }
+            // BTstack reads the file itself, by its path
+            self.setup.realtek_firmware_file = self
+                .setup
+                .realtek_firmware_file
+                .take()
+                .and_then(|p| bt_chips::driver_files::path_to_read(&p, &self.setup.firmware_dir));
             let driver_fw = self.setup.realtek_firmware_file.as_ref().map(|p| p.to_string_lossy().into_owned());
             // Realtek's Windows driver's firmware, or the custom files
             for (kind, p) in

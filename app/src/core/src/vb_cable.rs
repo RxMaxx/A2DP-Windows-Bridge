@@ -78,29 +78,49 @@ fn unpack(data: &[u8]) -> Result<PathBuf, ErrorInfo> {
         tracing::warn!("VB-CABLE: the pack could not be read");
         failed()
     })?;
-    let dir = std::env::temp_dir().join(format!("bluecaster-vbcable-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| {
-        tracing::warn!("VB-CABLE: folder not made: {e}");
+    let dir = new_folder(&std::env::temp_dir(), bluecaster_core::paths::service_mode()).map_err(|e| {
+        tracing::warn!("VB-CABLE: folder not made ({})", e.kind());
         failed()
     })?;
-    for (name, contents) in &files {
+    let setup = write_pack(&dir, &files);
+    if setup.is_none() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    setup.ok_or_else(failed)
+}
+
+/// A new folder in `temp` under a name nobody can know beforehand. The
+/// signed-in user's agent starts the setup from there, as an administrator:
+/// from the service, no user can change what is in the folder.
+fn new_folder(temp: &Path, service: bool) -> std::io::Result<PathBuf> {
+    let dir = temp.join(format!("bluecaster-vbcable-{}", win_sys::pipe_peer::random_hex(16)?));
+    if service {
+        win_sys::acl::create_read_only_dir(&dir)?;
+    } else {
+        std::fs::create_dir(&dir)?;
+    }
+    Ok(dir)
+}
+
+/// The pack's files written into `dir`: the setup's path
+fn write_pack(dir: &Path, files: &[(String, Vec<u8>)]) -> Option<PathBuf> {
+    for (name, contents) in files {
         // The pack is flat: a name with a path in it is not VB-Audio's
         if name.is_empty() || name.contains(['/', '\\', ':']) || name.starts_with('.') {
             tracing::warn!("VB-CABLE: unexpected entry in the pack");
-            return Err(failed());
+            return None;
         }
-        std::fs::write(dir.join(name), contents).map_err(|e| {
-            tracing::warn!("VB-CABLE: file not written: {e}");
-            failed()
-        })?;
+        if let Err(e) = std::fs::write(dir.join(name), contents) {
+            tracing::warn!("VB-CABLE: file not written ({})", e.kind());
+            return None;
+        }
     }
     let setup = dir.join(SETUP);
     if !setup.is_file() {
         tracing::warn!("VB-CABLE: no {SETUP} in the pack");
-        return Err(failed());
+        return None;
     }
-    Ok(setup)
+    Some(setup)
 }
 
 fn vb_cable_listed() -> bool {
@@ -278,6 +298,24 @@ fn wait_until_gone(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each time another new folder, and what the pack may hold in it
+    #[test]
+    fn the_pack_is_written_into_a_new_folder() {
+        let temp = std::env::temp_dir().join(format!("bc-vbcable-{}", std::process::id()));
+        std::fs::create_dir_all(&temp).unwrap();
+        let pack = |name: &str| vec![(name.to_string(), b"x".to_vec())];
+        let mut made = Vec::new();
+        for service in [false, true, true] {
+            let dir = new_folder(&temp, service).unwrap();
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+            assert_eq!(write_pack(&dir, &pack(SETUP)), Some(dir.join(SETUP)));
+            assert!(write_pack(&dir, &pack("..\\up.exe")).is_none());
+            assert!(!made.contains(&dir));
+            made.push(dir);
+        }
+        let _ = std::fs::remove_dir_all(&temp);
+    }
 
     /// Network: VB-Audio still serves the pinned pack, and it unpacks with
     /// its setup (the setup is not run)

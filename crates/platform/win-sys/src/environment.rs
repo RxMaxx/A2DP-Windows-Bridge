@@ -22,8 +22,8 @@ use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HLOCAL, LocalFree, WIN32_ERROR,
 };
 use windows::Win32::System::EventLog::{
-    EVT_HANDLE, EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender,
-    EvtRenderEventXml,
+    DeregisterEventSource, EVENTLOG_ERROR_TYPE, EVT_HANDLE, EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath,
+    EvtQueryReverseDirection, EvtRender, EvtRenderEventXml, RegisterEventSourceW, ReportEventW,
 };
 use windows::Win32::System::Power::{
     CallNtPowerInformation, GetPwrCapabilities, GetSystemPowerStatus, LastSleepTime, LastWakeTime,
@@ -41,6 +41,19 @@ use windows::core::{GUID, HSTRING, PCWSTR, w};
 pub use driver_info::usb::{UsbNode, is_root_hub};
 pub use os_api::power::{PlanUsb, PowerSource, SleepSetup, WakeKind};
 pub use os_api::system::{Hive, ProductKind, ProductState, RegValue, SecurityProduct, WindowsVersion};
+
+/// Writes `text` to Windows' Application log as an error of `source`: for
+/// what stops the service before it has a log of its own
+pub fn write_error_event(source: &str, text: &str) {
+    let (source, text) = (HSTRING::from(source), HSTRING::from(text));
+    // SAFETY: a NUL-terminated name; the handle is closed below.
+    let Ok(log) = (unsafe { RegisterEventSourceW(PCWSTR::null(), &source) }) else { return };
+    // SAFETY: log is the handle from above, text a NUL-terminated string
+    // that lives for the call.
+    let _ = unsafe { ReportEventW(log, EVENTLOG_ERROR_TYPE, 0, 1, None, 0, Some(&[PCWSTR(text.as_ptr())]), None) };
+    // SAFETY: opened above, closed once.
+    let _ = unsafe { DeregisterEventSource(log) };
+}
 
 // ---------------------------------------------------------------------------
 // Registry
