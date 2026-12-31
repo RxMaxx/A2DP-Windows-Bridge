@@ -8855,16 +8855,9 @@ impl CoreState {
             }
             Method::AuracastSetFollowVolume { follow } => {
                 self.developer_only()?;
-                let was = bluecaster_core::broadcast_volume::follows();
-                bluecaster_core::broadcast_volume::set_follow(follow);
-                // Turned on by hand: the master volume wins — Windows takes the
-                // master level the next time a broadcast and its device follow
-                // each other (a running broadcast on its next tick, otherwise
-                // the next broadcast as it starts). Nothing is broadcasting
-                // leaves the Windows volume alone.
-                if follow && !was {
-                    bluecaster_core::broadcast_volume::lead_windows_on_follow();
-                }
+                // Turned on during a broadcast: the master volume wins, and
+                // Windows takes its level on the next tick
+                bluecaster_core::broadcast_volume::set_follow_by_hand(follow);
                 self.remember_broadcast_volume();
                 Ok(Value::Bool(follow && self.service.broadcast_follows()))
             }

@@ -1580,11 +1580,10 @@ broadcasts).
   (`core::broadcast_volume::Follow`, ticked by the broadcast loop).
   - At the broadcast's start Windows leads: the broadcast takes the device's
     current Windows volume, so it does not jump the device to the slider.
-  - The exception is turning **Follow Windows** on by hand
-    (`lead_windows_on_follow`): the master volume wins once, so Windows takes
-    the level shown here the next time the level and a device follow each other
-    (a running broadcast on its next tick, otherwise the next broadcast as it
-    starts). With nothing broadcasting the Windows volume is left alone.
+  - The exception is turning **Follow Windows** on during a broadcast
+    (`set_follow_by_hand`): the master volume wins once, so Windows takes the
+    level of the broadcast. Turned on with nothing broadcasting, it leaves the
+    Windows volume alone, and the next broadcast starts at the Windows volume.
   - The volume keys then move the broadcast, and the slider moves Windows'.
   - A muted device silences the broadcast. With mute_output on, Windows' mute
     key does.
