@@ -593,6 +593,12 @@ pub struct DevDebug {
     /// control the PC's player while a broadcast runs; the others' media
     /// commands are ignored then
     pub auracast_control_receivers: Vec<String>,
+    /// Auracast (5.1 on two adapters): the channels ("SUB", "C", ...) with no
+    /// assistant whose speaker is tuned by hand and must be confirmed with
+    /// auracast.confirm_receiver before the front (second) broadcast starts,
+    /// so a "dumb" speaker catches the rear's BIS and not the front's
+    #[serde(default)]
+    pub auracast_wait_channels: Vec<String>,
     /// Auracast: each earbud of a set (one receiver each) has its own
     /// volume; off: the set's earbuds move together
     pub auracast_set_volume_apart: bool,

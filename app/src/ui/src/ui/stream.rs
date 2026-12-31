@@ -435,7 +435,14 @@ impl VolumeControl {
     }
 
     fn volume(&self, cx: &App) -> Option<u8> {
-        if self.off { self.preset } else { app::core(cx).read(cx).snap().and_then(|s| s.stream.volume) }
+        if self.off {
+            self.preset
+        } else {
+            // While a broadcast waits to start (a 5.1 on two adapters holding
+            // the front for its rear), the stream carries no level yet: the
+            // master preset keeps the slider live so the level is settable
+            app::core(cx).read(cx).snap().and_then(|s| s.stream.volume).or(self.preset)
+        }
     }
 
     fn shown(&self, cx: &App) -> u32 {

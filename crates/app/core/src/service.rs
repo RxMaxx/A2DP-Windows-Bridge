@@ -4065,6 +4065,20 @@ impl Service {
                 .is_some_and(|r| crate::broadcast_volume::endpoint_for(&r.source).is_some())
     }
 
+    /// A broadcast is the current stream, running or still coming up (a 5.1
+    /// on two adapters holding the front until its rear is confirmed): its
+    /// level is the master volume even before it streams, so the slider is
+    /// settable during the wait
+    pub fn broadcast_is_current(&self) -> bool {
+        self.is_running()
+            && self
+                .last_request
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|r| r.le.as_ref().is_some_and(|l| l.broadcast.is_some()))
+    }
+
     /// The source of the stream streaming (None: none streams)
     pub fn streaming_source(&self) -> Option<SourceRequest> {
         if !self.is_running() || self.state() != StreamState::Streaming {

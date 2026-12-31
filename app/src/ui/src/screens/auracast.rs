@@ -112,6 +112,9 @@ pub struct Auracast {
     /// broadcast's receivers do (auracast.receivers, read every second)
     candidates: Vec<AuracastReceiverCandidate>,
     live_receivers: Vec<AuracastReceiverStatus>,
+    /// Rear channels (5.1 on two adapters) still to be confirmed by hand
+    /// before the front starts (auracast.receivers' waiting)
+    waiting: Vec<String>,
     /// The receivers chosen, or those of the broadcast running: state,
     /// outputs, own volume, Reconnect
     rx_list: Entity<ReceiverList>,
@@ -120,6 +123,9 @@ pub struct Auracast {
     classic: Option<ClassicStatus>,
     classic_on: bool,
     classic_asking: bool,
+    /// Restart sets both broadcasts of a 5.1-on-two-adapters up again (the
+    /// rear too), not only the front
+    restart_both: bool,
     /// The recording device the delays are measured with (empty: the first)
     classic_mic: String,
     front_shift: Entity<ChannelShift>,
@@ -244,9 +250,13 @@ impl Auracast {
                 if let Ok(r) = task.await {
                     let gone = this
                         .update(cx, |this, cx| {
-                            if this.candidates != r.candidates || this.live_receivers != r.live {
+                            if this.candidates != r.candidates
+                                || this.live_receivers != r.live
+                                || this.waiting != r.waiting
+                            {
                                 this.candidates = r.candidates;
                                 this.live_receivers = r.live;
+                                this.waiting = r.waiting;
                                 cx.notify();
                             }
                         })
@@ -272,10 +282,12 @@ impl Auracast {
             seen_source: None,
             candidates: Vec::new(),
             live_receivers: Vec::new(),
+            waiting: Vec::new(),
             rx_list: cx.new(|_| ReceiverList::new("auracast-rx", false)),
             classic: None,
             classic_on: false,
             classic_asking: false,
+            restart_both: false,
             classic_mic: String::new(),
             front_shift: cx.new(|cx| ChannelShift::for_target(channel_shift::Target::Classic { rear: false }, cx)),
             rear_shift: cx.new(|cx| ChannelShift::for_target(channel_shift::Target::Classic { rear: true }, cx)),
@@ -576,6 +588,27 @@ impl Auracast {
         .detach();
     }
 
+    /// Quick restart: the running broadcast is set up again in place, with no
+    /// change (auracast.restart, like set_quality) — a 5.1-on-two-adapters
+    /// re-syncs its front and rear BIGs without dropping the receivers' links,
+    /// to clear the drift a long wait left between the two broadcasts.
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        let st = self.stream(cx);
+        if self.classic_on || !self.session.read(cx).s.live(&st) {
+            return;
+        }
+        let method = if self.restart_both && self.session.read(cx).choices.two_halves() {
+            Method::AuracastRestartBoth
+        } else {
+            Method::AuracastRestart
+        };
+        let task = app::run(app::request::<bool>(method, cx), cx);
+        cx.spawn(async move |_, _cx: &mut AsyncApp| {
+            let _ = task.await;
+        })
+        .detach();
+    }
+
     /// The quality or the latency (`patch`): the running broadcast takes it
     /// in place (auracast.set_quality); not taken (a start or stop under
     /// way), the choice goes back
@@ -797,11 +830,15 @@ impl Render for Auracast {
         let allowed = snap.settings.dev_debug.auracast_control_receivers.clone();
         let apart = snap.settings.dev_debug.auracast_set_volume_apart;
         let sync = snap.settings.dev_debug.auracast_sync_master_volume;
+        let wait = snap.settings.dev_debug.auracast_wait_channels.clone();
+        let waiting = self.waiting.clone();
         self.rx_list.update(cx, |l, cx| {
             l.set_apart(apart, cx);
             l.set_sync(sync, cx);
             l.set(rows, live, cx);
             l.set_allowed(&allowed, cx);
+            l.set_wait(&wait, cx);
+            l.set_waiting(&waiting, cx);
         });
 
         let start = ui::button(
@@ -813,6 +850,46 @@ impl Render for Auracast {
         .loading(if classic_on { self.classic_asking } else { s.asking })
         .disabled(if classic_on { !live && !self.classic_ready() } else { c.start_disabled(live) })
         .on_click(cx.listener(|this, _, _, cx| this.start_stop(cx)));
+
+        // Quick restart beside Stop: set the running broadcast up again in
+        // place. The "restart both" check sets the rear up again too (5.1 on
+        // two adapters), re-aligning both; off, only the front is.
+        // The front is still held for a hand-tuned rear (the gate): restart
+        // does nothing for a front that has not started, and "restart both"
+        // would interrupt the subwoofer while it is being tuned — so it waits
+        let waiting_front = !self.waiting.is_empty();
+        let restart = (live && !classic_on).then(|| {
+            let this = cx.entity().downgrade();
+            let both = self.restart_both;
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::S2)
+                .child(
+                    ui::button("auracast-restart", t("ui.dev.auracast_restart"), ButtonKind::Default)
+                        .icon(icon(IconName::ArrowReset))
+                        .loading(s.asking)
+                        .disabled(waiting_front)
+                        .tooltip(t("ui.dev.auracast_restart_hint"))
+                        .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
+                )
+                .children(c.two_halves().then(|| {
+                    ui::check(
+                        "auracast-restart-both",
+                        t("ui.dev.auracast_restart_both"),
+                        both,
+                        s.asking || waiting_front,
+                        move |v: &bool, _, cx| {
+                            let v = *v;
+                            let _ = this.update(cx, |this, cx| {
+                                this.restart_both = v;
+                                cx.notify();
+                            });
+                        },
+                    )
+                }))
+        });
+        let action = div().flex().items_center().gap(theme::S2).children(restart).child(start);
 
         // The adapter the broadcast goes on: offered while several adapters
         // are on WinUSB, or while one is chosen (to go back to the current one)
@@ -914,7 +991,7 @@ impl Render for Auracast {
         let this = cx.entity().downgrade();
         let this_follow = this.clone();
         let title = if classic_on { t("ui.dev.classic_on") } else { t("ui.dev.auracast") };
-        let form = ui::section(title, Some(start.into_any_element()), cx)
+        let form = ui::section(title, Some(action.into_any_element()), cx)
             // Where it goes: the adapter, the name and the password
             .child(ui::setting_cells(cx).when(!classic_on, |d| d.children(adapter)).children(assist_adapter).when(
                 !classic_on,
@@ -1841,6 +1918,7 @@ impl Auracast {
                 volume: st.as_ref().and_then(|s| s.volume).or_else(|| kept(&address)),
                 status: st,
                 pick: Some(Picker { key: key.to_owned(), value: address.clone(), choices, locked, on_pick }),
+                waitable: c.slot_can_wait(&slot),
             });
             if address.is_empty() {
                 continue;

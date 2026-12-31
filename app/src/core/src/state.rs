@@ -1067,6 +1067,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
             auracast_check_receivers: s.dev_debug.auracast_check_receivers,
             auracast_control_receivers: s.dev_debug.auracast_control_receivers.clone(),
+            auracast_wait_channels: s.dev_debug.auracast_wait_channels.clone(),
             auracast_set_volume_apart: s.dev_debug.auracast_set_volume_apart,
             auracast_sync_master_volume: s.dev_debug.auracast_sync_master_volume,
             le_buffer_margin: s.dev_debug.le_buffer_margin,
@@ -1183,6 +1184,7 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.auracast_keep_big_with_links = b.auracast_keep_big_with_links;
     d.auracast_check_receivers = b.auracast_check_receivers;
     d.auracast_control_receivers = b.auracast_control_receivers.clone();
+    d.auracast_wait_channels = b.auracast_wait_channels.clone();
     d.auracast_set_volume_apart = b.auracast_set_volume_apart;
     d.auracast_sync_master_volume = b.auracast_sync_master_volume;
     d.le_buffer_margin = b.le_buffer_margin;
@@ -1398,6 +1400,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
         auracast_check_receivers: s.dev_debug.auracast_check_receivers,
         auracast_control_receivers: s.dev_debug.auracast_control_receivers.clone(),
+        auracast_wait_channels: s.dev_debug.auracast_wait_channels.clone(),
         auracast_set_volume_apart: s.dev_debug.auracast_set_volume_apart,
         auracast_sync_master_volume: s.dev_debug.auracast_sync_master_volume,
         le_buffer_margin: s.dev_debug.le_buffer_margin.map(|m| m.min(7)),
@@ -2560,6 +2563,28 @@ fn assistant_jobs(
     Ok(jobs)
 }
 
+/// The rear channels (5.1 on two adapters) the front broadcast waits to be
+/// confirmed before it starts: those marked to wait (`wait`,
+/// settings.auracast_wait_channels) that have no assistant receiver chosen
+/// for them (`b.receivers`) and belong to the rear half (group 0 of the
+/// layout's BIS). Empty: nothing holds the front.
+fn gate_wait_channels(b: &BroadcastStream, req: &StreamRequest, wait: &[String]) -> Vec<String> {
+    if wait.is_empty() {
+        return Vec::new();
+    }
+    let layout = req.le.as_ref().and_then(|l| l.broadcast.as_ref()).map(|b| b.layout).unwrap_or_default();
+    let map = layout.bis_map();
+    let assigned: Vec<&String> = b.receivers.iter().flat_map(|r| &r.channels).collect();
+    wait.iter()
+        .filter(|c| !assigned.iter().any(|a| a.eq_ignore_ascii_case(c)))
+        .filter(|c| {
+            bluecaster_core::auracast_assist::channel_source(c)
+                .is_some_and(|src| map.iter().any(|(g, _, s)| *g == 0 && *s == src))
+        })
+        .cloned()
+        .collect()
+}
+
 /// A line of an Auracast assistant for the log: each receiver's address
 /// (`receivers`, in their order) as its number ("#1"), and no other address
 /// (the broadcast's own in a Broadcast Receive State)
@@ -2631,6 +2656,9 @@ fn auracast_receivers(
                 muted: r.muted,
             })
             .collect(),
+        // The rear channels (5.1 on two adapters) still to be confirmed by
+        // hand before the front starts
+        waiting: bluecaster_core::surround_rear::gate_pending(),
     }
 }
 
@@ -6457,7 +6485,18 @@ impl CoreState {
         // for before the stream starts (it waits for the rear)
         let rear = self.rear_apart(&req);
         let start = bluecaster_core::surround_rear::expect_rear(rear.is_some());
+        // 5.1 on two adapters: the front (second) broadcast waits until each
+        // hand-tuned rear channel (no assistant) is confirmed, so a "dumb"
+        // speaker catches the rear's BIS and not the front's
+        let wait = if rear.is_some() {
+            gate_wait_channels(b, &req, &settings.dev_debug.auracast_wait_channels)
+        } else {
+            Vec::new()
+        };
+        // Arm this broadcast's wait right after the start is asked for (the rear is still "Starting" here, so own_part holds the front
+        // regardless until the rear is up — no early front during the gap)
         self.begin_stream(req, None);
+        bluecaster_core::surround_rear::arm_gate(wait);
         self.start_assistants(jobs, rear.map(|(spec, wire)| (spec, wire, start)));
         Ok(())
     }
@@ -6572,6 +6611,10 @@ impl CoreState {
         pipeline::measure::set_transform(None);
         *self.starting_profile.lock().unwrap_or_else(|e| e.into_inner()) = profile.clone();
         let broadcast = req.le.as_ref().and_then(|l| l.broadcast.as_ref()).map(|b| b.name.clone());
+        // Switching to headphones: the gate of a broadcast still waiting goes
+        // once its session has stopped (before that its front would start). A
+        // new broadcast sets its own right after this.
+        let waited = broadcast.is_none().then(bluecaster_core::surround_rear::current_start);
         *self.starting_broadcast.lock().unwrap_or_else(|e| e.into_inner()) = broadcast.clone();
         // The stream before may be a broadcast with receivers: its
         // assistants take the source off them and let go of their links (a
@@ -6615,7 +6658,10 @@ impl CoreState {
             if restart {
                 std::thread::sleep(RESTART_COALESCE);
             }
-            service.start_streaming_for(req, ticket)
+            service.start_streaming_for(req, ticket);
+            if let Some(start) = waited {
+                bluecaster_core::surround_rear::drop_gate_of(start);
+            }
         });
     }
 
@@ -6847,10 +6893,22 @@ impl CoreState {
     /// Asks the device that plays for this volume (0..127)
     /// ([`Service::request_volume`]). Nothing without a stream.
     fn request_volume(&self, volume: u8) {
-        // A broadcast's level: its receivers have no volume of ours
-        if bluecaster_core::broadcast_volume::live() {
+        // A broadcast's level: its receivers have no volume of ours. Set it
+        // while the broadcast only comes up too (the front held for its rear),
+        // so the master slider stays settable during the wait.
+        if bluecaster_core::broadcast_volume::live() || self.service.broadcast_is_current() {
             bluecaster_core::broadcast_volume::set_level(volume);
             self.remember_broadcast_volume();
+            // Before it streams (the front held for its rear) there is no
+            // volume loop to report it: show the new level at once so the
+            // slider follows the drag during the wait.
+            if !bluecaster_core::broadcast_volume::live() {
+                let mut stream = self.with_snapshot(|s| s.stream.clone());
+                if stream.volume != Some(volume) {
+                    stream.volume = Some(volume);
+                    self.publish(Event::Stream(stream));
+                }
+            }
             return;
         }
         self.service.request_volume(volume);
@@ -6966,6 +7024,7 @@ impl CoreState {
         *self.manual_disconnect.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let service = self.service.clone();
         let ticket = service.ticket();
+        let start = bluecaster_core::surround_rear::current_start();
         // The receivers are told first, while the broadcast is still up
         let assistants = self.assistants.lock().unwrap_or_else(|e| e.into_inner()).take();
         std::thread::spawn(move || {
@@ -6976,6 +7035,13 @@ impl CoreState {
                 a.stop_within(limit);
             }
             service.disconnect_for(ticket);
+            // Only now, with the session stopped: no front to hold any more,
+            // so drop any rear channels left to confirm. Clearing the gate
+            // before this would let `own_part` see an empty gate while the
+            // rear is still up and air the front during the teardown —
+            // exactly what the gate is there to prevent. Not the gate of a
+            // broadcast started meanwhile.
+            bluecaster_core::surround_rear::drop_gate_of(start);
         });
     }
 
@@ -8698,21 +8764,26 @@ impl CoreState {
                 }
                 let (_, s) = self.snapshot();
                 let streaming = s.stream.broadcast.is_some() && s.stream.state == StreamState::Streaming;
-                // Here, else (5.1 on two adapters) the other process's output
-                let on = streaming
-                    && (pipeline::le::announce(source, samples.clone(), rate)
-                        || bluecaster_core::auracast_assist::announce_apart(&channel, rate, samples));
+                // On this adapter's broadcast while it streams. On the other
+                // process's (5.1 on two adapters) whenever the rear is up —
+                // the rear plays while the gate still holds the front, so a
+                // hand-tuned rear speaker can be identified during the wait.
+                let here = streaming && pipeline::le::announce(source, samples.clone(), rate);
+                let on = here || bluecaster_core::auracast_assist::announce_apart(&channel, rate, samples);
                 tracing::info!(
                     "IPC: auracast.announce {channel}: {}",
-                    if on {
-                        "plays"
-                    } else if streaming {
-                        "no such output in the broadcast"
-                    } else {
-                        "no broadcast streams"
-                    }
+                    if on { "plays" } else { "no such output in a running broadcast" }
                 );
                 Ok(Value::Bool(on))
+            }
+            Method::AuracastConfirmReceiver { channel } => {
+                self.developer_only()?;
+                let was = bluecaster_core::surround_rear::confirm_gate(&channel);
+                tracing::info!(
+                    "IPC: auracast.confirm_receiver {channel}: {}",
+                    if was { "confirmed" } else { "not a channel being waited for" }
+                );
+                Ok(Value::Bool(was))
             }
             Method::AuracastSetReceiverVolume { address, volume } => {
                 self.developer_only()?;
@@ -8746,6 +8817,15 @@ impl CoreState {
                 );
                 Ok(Value::Bool(asked))
             }
+            Method::AuracastRepairReceiver { address } => {
+                self.developer_only()?;
+                let asked = bluecaster_core::auracast_assist::repair(&address);
+                tracing::info!(
+                    "IPC: auracast.repair_receiver: {}",
+                    if asked { "asked" } else { "not a receiver of the broadcast" }
+                );
+                Ok(Value::Bool(asked))
+            }
             Method::AuracastSetQuality { quality, rear_quality, latency } => {
                 self.developer_only()?;
                 let (preset, rear_preset, level) =
@@ -8775,13 +8855,40 @@ impl CoreState {
             }
             Method::AuracastSetFollowVolume { follow } => {
                 self.developer_only()?;
-                bluecaster_core::broadcast_volume::set_follow(follow);
+                // Turned on during a broadcast: the master volume wins, and
+                // Windows takes its level on the next tick
+                bluecaster_core::broadcast_volume::set_follow_by_hand(follow);
                 self.remember_broadcast_volume();
                 Ok(Value::Bool(follow && self.service.broadcast_follows()))
             }
             Method::AuracastFollowVolume => {
                 self.developer_only()?;
                 Ok(Value::Bool(bluecaster_core::broadcast_volume::follows()))
+            }
+            Method::AuracastRestart => {
+                self.developer_only()?;
+                // Set the running broadcast up again in place, no change (like
+                // auracast.set_quality), without dropping the receivers' links.
+                // On a 5.1-on-two-adapters this sets up only the front BIG; the
+                // rear keeps playing as the reference.
+                let taken = self.service.change_broadcast(|_le| {});
+                tracing::info!("IPC: auracast.restart: {}", if taken { "taken" } else { "no broadcast streams" });
+                Ok(Value::Bool(taken))
+            }
+            Method::AuracastRestartBoth => {
+                self.developer_only()?;
+                // Restart both: set the front up again first; only if that took
+                // and the front is not still held for a hand-tuned rear (the
+                // gate), ask the rear to set its BIG up again too, so the two
+                // re-align together. Asking the rear first would restart it on
+                // its own — interrupting a subwoofer that is still being tuned
+                // while the front waits, or when there is no broadcast at all.
+                let taken = self.service.change_broadcast(|_le| {});
+                if taken && bluecaster_core::surround_rear::gate_pending().is_empty() {
+                    bluecaster_core::surround_rear::ask_rear_restart();
+                }
+                tracing::info!("IPC: auracast.restart_both: {}", if taken { "taken" } else { "no broadcast streams" });
+                Ok(Value::Bool(taken))
             }
             Method::AuracastVolume => {
                 self.developer_only()?;

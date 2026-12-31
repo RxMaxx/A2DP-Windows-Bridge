@@ -20,7 +20,10 @@ use bt_api::{Adapter, Host};
 use le_audio::broadcast::{self, BroadcastConfig, BroadcastLayout};
 use serde::{Deserialize, Serialize};
 
-pub use auracast::rear::{REAR_WAIT, RearState, expect_rear, one_stream, own_part, own_part_of_change, rear_state};
+pub use auracast::rear::{
+    REAR_WAIT, RearState, arm_gate, ask_rear_restart, confirm_gate, current_start, drop_gate_of, expect_rear,
+    gate_pending, one_stream, own_part, own_part_of_change, rear_restart_gen, rear_state, sync_gate,
+};
 pub(crate) use auracast::rear::{WireConfig, rear_ended, set_rear, wanted_rear};
 
 use crate::le_stream::{LeAudioPath, LeAudioTo, le_silence_set};
@@ -161,6 +164,23 @@ impl RearRun {
         let config = wanted.config()?;
         tracing::info!("Auracast: the rear {} -> {}", self.rear.config.preset(), config.preset.name);
         self.rear.config = wanted.clone();
+        self.reset_up(host, config)
+    }
+
+    /// Set the rear's BIG up again in place with its current configuration
+    /// (the "restart both"): re-aligns it with the front, keeping its
+    /// receivers' links. Err: the rear ended (why).
+    pub(crate) fn restart(&mut self, host: &dyn Host) -> Result<(), String> {
+        if self.ended {
+            return Ok(());
+        }
+        let config = self.rear.config.config()?;
+        tracing::info!("Auracast: the rear restarts ({})", config.preset.name);
+        self.reset_up(host, config)
+    }
+
+    /// The BIG set up again for `config`, the capture started again
+    fn reset_up(&mut self, host: &dyn Host, config: BroadcastConfig) -> Result<(), String> {
         self.audio.stop_now();
         match host.le_reconfigure_broadcast(config, &le_silence_set) {
             Ok(s) => self.started = s,
