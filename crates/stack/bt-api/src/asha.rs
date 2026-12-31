@@ -29,6 +29,10 @@ pub const UUID_LE_PSM_OUT: [u8; 16] = uuid128(0x2d410339_82b6_42aa_b34e_e2e01df8
 /// The connection interval ASHA streams G.722 at 16 kHz with: 20 ms, in
 /// 1.25 ms units
 pub const INTERVAL_20_MS: u16 = 16;
+/// The connection event length asked for, as both the minimum and the maximum
+/// (0.625 ms units; the specification wants it non-zero): 7.5 ms. A Developer
+/// > Debug knob may raise it, but the default stays conservative
+pub const CE_LENGTH: u16 = 12;
 /// The rest of the connection update as Android sends it: the connection
 /// events a hearing aid may skip while nothing is sent, and a supervision
 /// timeout of 1 s (10 ms units)

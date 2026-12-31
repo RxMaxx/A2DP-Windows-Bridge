@@ -119,6 +119,16 @@ le_send_lead: number,
  */
 le_realign_off: boolean, 
 /**
+ * ASHA: connection-event length (0.625 ms units) asked of the controller
+ * per hearing-aid link; null: the default (12). Applied on reconnect
+ */
+asha_ce_length?: number | null, 
+/**
+ * ASHA: peripheral latency (events a hearing aid may skip); null: the
+ * default (10). 0 keeps it listening every interval. Applied on reconnect
+ */
+asha_latency?: number | null, 
+/**
  * The LE Audio microphone's preset, taken as it is; empty: as planned
  */
 le_mic_preset: string, 

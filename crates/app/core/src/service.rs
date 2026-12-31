@@ -3219,6 +3219,9 @@ fn apply_dev_overrides(settings: &Settings) {
     bt_api::tuning::set_buffer_trim(debug.le_buffer_trim);
     bt_api::tuning::set_send_lead(debug.le_send_lead);
     bt_api::tuning::set_realign_off(debug.le_realign_off);
+    // ASHA, read when a hearing aid's connection is set up (reconnect to apply)
+    bt_api::tuning::set_asha_ce(debug.asha_ce_length);
+    bt_api::tuning::set_asha_latency(debug.asha_latency);
     // Auracast, read when a BIG is created (also when set up again)
     bt_api::on_air::set_big_interleaved(debug.auracast_big_interleaved);
     bt_api::on_air::set_keep_big_with_links(debug.auracast_keep_big_with_links);

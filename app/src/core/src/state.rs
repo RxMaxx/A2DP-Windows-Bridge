@@ -1094,6 +1094,8 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             le_buffer_trim: s.dev_debug.le_buffer_trim,
             le_send_lead: s.dev_debug.le_send_lead,
             le_realign_off: s.dev_debug.le_realign_off,
+            asha_ce_length: s.dev_debug.asha_ce_length,
+            asha_latency: s.dev_debug.asha_latency,
             le_mic_preset: s.dev_debug.le_mic_preset.clone(),
             le_media_preset: s.dev_debug.le_media_preset.clone(),
             le_game_context: s.dev_debug.le_game_context,
@@ -1212,6 +1214,8 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.le_buffer_trim = b.le_buffer_trim;
     d.le_send_lead = b.le_send_lead;
     d.le_realign_off = b.le_realign_off;
+    d.asha_ce_length = b.asha_ce_length;
+    d.asha_latency = b.asha_latency;
     d.le_mic_preset.clone_from(&b.le_mic_preset);
     d.le_media_preset.clone_from(&b.le_media_preset);
     d.le_game_context = b.le_game_context;
@@ -1431,6 +1435,8 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         le_buffer_trim: s.dev_debug.le_buffer_trim,
         le_send_lead: s.dev_debug.le_send_lead.min(bt_api::tuning::SEND_LEAD_MAX),
         le_realign_off: s.dev_debug.le_realign_off,
+        asha_ce_length: s.dev_debug.asha_ce_length.filter(|&c| c != 0).map(|c| c.min(bt_api::tuning::ASHA_CE_MAX)),
+        asha_latency: s.dev_debug.asha_latency.map(|l| l.min(bt_api::tuning::ASHA_LATENCY_MAX)),
         le_mic_preset: s.dev_debug.le_mic_preset.trim().to_string(),
         le_media_preset: s.dev_debug.le_media_preset.trim().to_string(),
         le_game_context: s.dev_debug.le_game_context,

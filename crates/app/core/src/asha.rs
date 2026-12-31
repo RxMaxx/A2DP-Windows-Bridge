@@ -89,6 +89,30 @@ const CAP_BINAURAL: u8 = 0x02;
 /// ReadOnlyProperties: supported codecs, G.722 at 16 kHz
 const CODECS_G722: u16 = 1 << 1;
 
+/// The connection event length and the latency a link was asked for: those
+/// set in Developer > Debug as it was set up, None the default. Kept with the
+/// link, as another value applies only from the next connection.
+#[derive(Debug, Clone, Copy, Default)]
+struct AskedLink {
+    ce: Option<u16>,
+    latency: Option<u16>,
+}
+
+impl AskedLink {
+    fn now() -> AskedLink {
+        AskedLink { ce: bt_api::tuning::asha_ce(), latency: bt_api::tuning::asha_latency() }
+    }
+}
+
+/// "CE 24, latency 10(def)"
+impl std::fmt::Display for AskedLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = |set: Option<u16>, default: u16| set.map_or_else(|| format!("{default}(def)"), |v| v.to_string());
+        let (ce, latency) = (shown(self.ce, bt_api::asha::CE_LENGTH), shown(self.latency, bt_api::asha::LATENCY));
+        write!(f, "CE {ce}, latency {latency}")
+    }
+}
+
 /// A connected hearing aid and what it says about itself
 pub struct HearingAid {
     pub device: LeDeviceId,
@@ -107,6 +131,7 @@ pub struct HearingAid {
     control: u16,
     volume: Option<u16>,
     status: Option<mpsc::Receiver<Vec<u8>>>,
+    asked: AskedLink,
 }
 
 impl HearingAid {
@@ -576,6 +601,7 @@ fn set_up_connected(
 ) -> Result<HearingAid, String> {
     // In the background while its service is read: the connection update
     // as Android sends it, the 2M PHY and long link layer PDUs
+    let asked = AskedLink::now();
     host.asha_prepare_link(device);
     let services = host.le_services(device);
     let Some(service) = services.iter().find(|s| s.uuid16 == bt_api::asha::UUID_SERVICE_ASHA) else {
@@ -647,6 +673,7 @@ fn set_up_connected(
         control,
         volume: handle(bt_api::asha::UUID_VOLUME),
         status,
+        asked,
     })
 }
 
@@ -913,11 +940,13 @@ impl AshaStream {
         self.aids.iter().all(|(_, sink)| sink.closed())
     }
 
-    /// "left 250 sent, 0 dropped; right ..."
+    /// "left 250 sent, 0 dropped [CE 12(def), latency 10(def)]; right ..."
     pub fn stats_line(&self) -> String {
         self.aids
             .iter()
-            .map(|(aid, sink)| format!("{} {} sent, {} dropped", aid.side(), sink.sent(), sink.dropped()))
+            .map(|(aid, sink)| {
+                format!("{} {} sent, {} dropped [{}]", aid.side(), sink.sent(), sink.dropped(), aid.asked)
+            })
             .collect::<Vec<_>>()
             .join("; ")
     }
@@ -1583,7 +1612,14 @@ mod tests {
             control: 1,
             volume: None,
             status: None,
+            asked: AskedLink::default(),
         }
+    }
+
+    #[test]
+    fn a_link_shows_what_it_was_asked_for() {
+        assert_eq!(AskedLink::default().to_string(), "CE 12(def), latency 10(def)");
+        assert_eq!(AskedLink { ce: Some(12), latency: Some(0) }.to_string(), "CE 12, latency 0");
     }
 
     #[test]

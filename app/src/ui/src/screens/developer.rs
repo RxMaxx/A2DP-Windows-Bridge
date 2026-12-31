@@ -106,13 +106,15 @@ enum Num {
     LeRtnPToC,
     LeBufferMargin,
     LeSendLead,
+    AshaCe,
+    AshaLatency,
     ControllerMedia,
     KeepDays,
     DayCap,
 }
 
 impl Num {
-    const ALL: [Num; 15] = [
+    const ALL: [Num; 17] = [
         Num::QueueWait,
         Num::IdleSuspend,
         Num::MtkPad,
@@ -125,6 +127,8 @@ impl Num {
         Num::LeRtnPToC,
         Num::LeBufferMargin,
         Num::LeSendLead,
+        Num::AshaCe,
+        Num::AshaLatency,
         Num::ControllerMedia,
         Num::KeepDays,
         Num::DayCap,
@@ -146,6 +150,8 @@ impl Num {
             Num::LeRtnPToC => d.le_rtn_p_to_c.map_or_else(String::new, |n| n.to_string()),
             Num::LeBufferMargin => d.le_buffer_margin.map_or_else(String::new, |n| n.to_string()),
             Num::LeSendLead => zero_empty(d.le_send_lead.into()),
+            Num::AshaCe => d.asha_ce_length.map_or_else(String::new, |n| n.to_string()),
+            Num::AshaLatency => d.asha_latency.map_or_else(String::new, |n| n.to_string()),
             Num::ControllerMedia => zero_empty(o.controller_media_max.into()),
             Num::KeepDays => l.keep_days.to_string(),
             Num::DayCap => l.day_cap_mb.to_string(),
@@ -172,6 +178,11 @@ impl Num {
             Num::LeBufferMargin => d.le_buffer_margin = le(7).map(|n| n as u8),
             // Empty or 0: the core's own lead (2 frames), no limit
             Num::LeSendLead => d.le_send_lead = le(4).unwrap_or(0) as u8,
+            // Empty or 0: the module's default (the specification wants a
+            // non-zero connection-event length). Latency is capped at 23, the
+            // most a 1 s supervision timeout allows at the 20 ms interval.
+            Num::AshaCe => d.asha_ce_length = le(31).filter(|&n| n != 0).map(|n| n as u16),
+            Num::AshaLatency => d.asha_latency = le(23).map(|n| n as u16),
             Num::ControllerMedia => o.controller_media_max = le(32).unwrap_or(0) as u8,
             Num::KeepDays => l.keep_days = commit_keep_days(text, l.keep_days),
             Num::DayCap => l.day_cap_mb = commit_day_cap(text, l.day_cap_mb),
@@ -187,6 +198,8 @@ impl Num {
             Num::LeLatencyCToP | Num::LeLatencyPToC | Num::LeRtnCToP | Num::LeRtnPToC => Some(t("codec.auto")),
             Num::LeBufferMargin => Some("3".into()),
             Num::LeSendLead => Some("2".into()),
+            Num::AshaCe => Some("12".into()),
+            Num::AshaLatency => Some("10".into()),
             Num::MtkCommand | Num::MtkRegister | Num::ControllerMedia | Num::KeepDays | Num::DayCap => None,
         }
     }
@@ -1595,6 +1608,8 @@ fn le_section() -> Section {
             ),
             num(Num::LeBufferMargin, "ui.dev.le_buffer_margin", Some("ui.dev.le_buffer_margin_hint")),
             num(Num::LeSendLead, "ui.dev.le_send_lead", None),
+            num(Num::AshaCe, "ui.dev.asha_ce", Some("ui.dev.asha_ce_hint")),
+            num(Num::AshaLatency, "ui.dev.asha_latency", Some("ui.dev.asha_latency_hint")),
             switch(
                 "dev-le-buffer-trim",
                 "ui.dev.le_buffer_trim",

@@ -632,6 +632,16 @@ pub struct DevDebug {
     /// LE Audio: a CIS that plays a frame behind the others is left as it
     /// is (bt-host's iso_send realigns it otherwise)
     pub le_realign_off: bool,
+    /// ASHA: connection-event length (0.625 ms units) asked of the controller
+    /// for each hearing-aid link, 1 to 31; None: the default (12). Applied on
+    /// the hearing aid's next connection
+    #[serde(default)]
+    pub asha_ce_length: Option<u16>,
+    /// ASHA: peripheral latency (connection events a hearing aid may skip);
+    /// 0 to 23; None: the default (10). 0 keeps the aid listening every
+    /// interval. Applied on the hearing aid's next connection
+    #[serde(default)]
+    pub asha_latency: Option<u16>,
     /// The LE Audio microphone's preset ("32_2_1"), taken as it is; empty:
     /// as planned
     pub le_mic_preset: String,
@@ -702,6 +712,8 @@ impl Default for DevDebug {
             le_buffer_trim: false,
             le_send_lead: 0,
             le_realign_off: false,
+            asha_ce_length: None,
+            asha_latency: None,
             le_mic_preset: String::new(),
             le_media_preset: String::new(),
             le_game_context: false,

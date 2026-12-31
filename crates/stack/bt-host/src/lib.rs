@@ -646,6 +646,37 @@ impl BtHost {
                         stack.set_packet_logger(Some(Box::new(move |t, incoming, p| {
                             closes.track_l2cap_closes(t, incoming, p);
                             closes.track_l2cap_configs(t, incoming, p);
+                            // What the controller actually set for a link (vs
+                            // what was asked): the CE-length hint is not
+                            // reported back, so this shows whether an interval
+                            // or latency change took
+                            if incoming && t == btstack_sys::consts::HCI_EVENT_PACKET {
+                                if let Some(u) = btstack_sys::events::le_connection_update_complete(p) {
+                                    if u.status == 0 {
+                                        tracing::info!(
+                                            "LE connection update complete: handle 0x{:04x}, granted interval {:.2} ms, latency {}, supervision {} ms",
+                                            u.handle,
+                                            f64::from(u.interval) * 1.25,
+                                            u.latency,
+                                            u32::from(u.timeout) * 10,
+                                        );
+                                    } else {
+                                        tracing::warn!(
+                                            "LE connection update rejected: handle 0x{:04x}, status 0x{:02x} (the link keeps its old parameters)",
+                                            u.handle,
+                                            u.status,
+                                        );
+                                    }
+                                }
+                                // A Command Status that rejects the update
+                                // (opcode 0x2013) yields no completion event,
+                                // so the rejection would otherwise be silent
+                                if let Some((status, 0x2013)) = btstack_sys::events::command_status(p)
+                                    && status != 0
+                                {
+                                    tracing::warn!("LE connection update command rejected: status 0x{status:02x}");
+                                }
+                            }
                             logger.log_packet(t, incoming, p)
                         })));
                         let (sink, consumer, media_streaming) = media::queue(stats.clone(), media_wake(remote));

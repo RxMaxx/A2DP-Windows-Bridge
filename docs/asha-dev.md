@@ -205,7 +205,14 @@ sequenceDiagram
    - the 2M PHY
    - 167-byte link layer packets
 
-   The changes take effect in the background.
+   The changes take effect in the background. For experiments, **ASHA
+   connection event length** (1 to 31, in 0.625 ms units) and **ASHA peripheral
+   latency** (0 to 23) in the developer settings change this request from the
+   next connection. Every connection still starts with
+   the parameters in step 1.
+   The log shows what was requested, what the controller granted, and the
+   values each hearing aid played with. The controller does not report the
+   event length it uses.
 3. Read ReadOnlyProperties (side, pair, HiSyncId, render delay, codecs) and
    LE_PSM_OUT, and open the audio channel on that PSM.
 4. Wait for the 20 ms interval, then tell each hearing aid about the new

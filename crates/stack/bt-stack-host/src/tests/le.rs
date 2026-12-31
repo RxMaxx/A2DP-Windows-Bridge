@@ -163,7 +163,19 @@ fn a_hearing_aid_is_connected_once_and_told_why_not() {
     assert_eq!(gone, Err((LE_NO_LINK.to_string(), 0)));
     fake.world().earbud.away = false;
     let id = host.le_connect_hearing_aid(ADDR, "", WAIT, WAIT, link).unwrap();
-    assert!(host.asha_prepare_link(id) && host.asha_link_interval(id).is_some());
+    // After the handle: interval (min, max), latency, timeout, event length (min, max)
+    let asked = |latency, ce| vec![16, 0, 16, 0, latency, 0, 100, 0, ce, 0, ce, 0];
+    let prepared = |what: &str, wanted: Vec<u8>| {
+        assert!(host.asha_prepare_link(id) && host.asha_link_interval(id).is_some());
+        until(what, || fake.world().earbud.updates.last().is_some_and(|u| u[2..] == wanted));
+    };
+    prepared("the default link", asked(10, 12));
+    bt_api::tuning::set_asha_ce(Some(24));
+    bt_api::tuning::set_asha_latency(Some(0));
+    prepared("the link set in Developer > Debug", asked(0, 24));
+    bt_api::tuning::set_asha_ce(None);
+    bt_api::tuning::set_asha_latency(None);
+    prepared("the default link again", asked(10, 12));
 
     assert!(!host.le_request_volume(3) && host.le_remote_volume().is_none());
     host.asha_volume_targets(vec![(id, VALUE)], 0);

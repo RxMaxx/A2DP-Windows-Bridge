@@ -2389,6 +2389,9 @@ uint8_t bluecaster_l2cap_register_service(uint16_t psm, uint16_t mtu) {
 uint8_t bluecaster_le_update_connection(uint16_t con_handle, uint16_t interval, uint16_t latency, uint16_t timeout,
                                         uint16_t ce_length) {
     if (!hci_can_send_command_packet_now()) return BTSTACK_ACL_BUFFERS_FULL;
+    /* ce_length is both the minimum and the maximum connection event length:
+       the specification wants both non-zero. A larger value lets a serviced
+       link drain its queued SDUs in one event; the caller keeps it non-zero. */
     return hci_send_cmd(&hci_le_connection_update, con_handle, interval, interval, latency, timeout, ce_length,
                         ce_length);
 }
