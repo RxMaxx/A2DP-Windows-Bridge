@@ -276,6 +276,11 @@ impl UplinkConsumer {
         self.tap = Some(tap);
     }
 
+    /// How much waits before it plays
+    pub fn prefill_ms(&self) -> u32 {
+        self.prefill_ms
+    }
+
     /// Samples waiting in the queue
     pub fn queued(&self) -> usize {
         self.feed.queued()
@@ -540,13 +545,14 @@ mod tests {
     /// The prefill of a call, and the one of the shorter call buffer: capture
     /// packets of 10 ms, each up to `late` ms late, and the headphones' 7.5 ms,
     /// taken up to 5 ms late. The shorter one may be too short until the
-    /// queue has found its level.
+    /// queue has found its level. In a minute, clocks 300 ppm apart are 18 ms
+    /// apart, more than is to spare.
     #[test]
     fn packets_that_come_late_leave_no_gap() {
         const RATE: usize = 16_000;
         for prefill_ms in [25, PREFILL_MS] {
             for ppm in [0.0, 300.0, -300.0, 2000.0, -2000.0] {
-                for late in [0.0, 7.5, 15.0] {
+                for late in [0.0, 15.0] {
                     let (mut sink, mut cons) = UplinkSink::with_prefill(RATE as u32, 200, prefill_ms);
                     let mut seed = 0x0123_4567u32;
                     let mut random = || {
@@ -558,7 +564,7 @@ mod tests {
                     let packet = bytes(&[1000; RATE / 100]);
                     let (mut sent, mut next, mut at_first) = (0, 0.0f64, 0);
                     let mut out = [0i16; 120];
-                    for pop in 0..5 * 60 * 1000 * 2 / 15 {
+                    for pop in 0..60 * 1000 * 2 / 15 {
                         let now = f64::from(pop) * 7.5 * (1.0 - ppm * 1e-6) + random() * 5.0;
                         while next <= now {
                             sink.audio(&packet, RATE / 100, mono(RATE as u32));

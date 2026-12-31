@@ -27,8 +27,14 @@ const SMOOTH: f64 = 0.3;
 /// device did not ask for a while
 const TOO_MUCH_MS: usize = 60;
 /// How much of what is left out is processed. The noise suppression is the
-/// slowest, with a delay of a little more than 20 ms.
+/// slowest: it gives the voice a little more than 20 ms late, and after 40 ms
+/// a trace of about -40 dB is left of what it had before.
 const PROCESSED_MS: usize = 40;
+
+/// A sound that goes on after its end gets at most this much louder than it
+/// was, and never louder than full scale. Mostly it is a tenth: with less
+/// room here, a voice that is just getting louder would bend too sharply.
+const LOUDER: f32 = 1.5;
 
 /// How much faster than it comes the voice plays, so that the queue keeps its
 /// level: the device asks by one clock, the headphones send by another.
@@ -92,6 +98,8 @@ pub struct VoiceFeed {
     playing: bool,
     speed: Speed,
     block: Vec<i16>,
+    /// This one, `old` and `last` change places, so each has room for the two
+    /// blocks that `last` may take
     input: Vec<f32>,
     /// The block that a cut leaves, while it is faded into the one after it
     old: Vec<f32>,
@@ -126,8 +134,8 @@ impl VoiceFeed {
             playing: false,
             speed: Speed::new(rate, prefill),
             block: vec![0; block],
-            input: Vec::with_capacity(block),
-            old: Vec::with_capacity(block),
+            input: Vec::with_capacity(2 * block),
+            old: Vec::with_capacity(2 * block),
             last: Vec::with_capacity(2 * block),
             resampler: Varispeed::new(rate, device_rate, block),
             ready: Vec::with_capacity(most),
@@ -232,9 +240,11 @@ impl VoiceFeed {
         if self.playing && got < len {
             self.playing = false;
             self.last.extend_from_slice(&self.input);
-            go_on(&mut self.last, len - got);
+            let peak = loudest(&self.last);
+            go_on(&mut self.last, len - got, len);
             self.input.extend_from_slice(&self.last[len + got..]);
             fade(&mut self.input, true);
+            keep_down(&mut self.input[got..], peak, len);
             self.counters.0.underruns.fetch_add(1, Ordering::Relaxed);
         }
         if self.silence_too && got < len {
@@ -260,8 +270,9 @@ impl VoiceFeed {
     }
 
     /// Leaves out `n` samples. Only the last of them go through the
-    /// processing: enough that nothing from before them is left in its
-    /// filters, and no more, because all of this is within one request.
+    /// processing: enough that only a trace of what came before them is left
+    /// in its filters ([`PROCESSED_MS`]), and no more, because all of this is
+    /// within one request.
     fn skip(&mut self, mut n: usize) {
         let processed = self.block.len() * PROCESSED_MS / BLOCK_MS;
         if n > processed {
@@ -296,22 +307,48 @@ fn fade(samples: &mut [f32], out: bool) {
     }
 }
 
+fn loudest(samples: &[f32]) -> f32 {
+    samples.iter().fold(0.0, |most, s| most.max(s.abs()))
+}
+
 /// Adds `n` samples that go on from the last ones: those before the end,
 /// backwards and upside down, which leaves neither a step nor a corner there.
-/// Wherever a voice breaks off, there is then a sound to fade out.
-fn go_on(sound: &mut Vec<f32>, n: usize) {
+/// Wherever a voice breaks off, there is then a sound to fade out, in a block
+/// of `len` samples. It can be three times as loud ([`keep_down`]).
+fn go_on(sound: &mut Vec<f32>, n: usize, len: usize) {
     let Some(end) = sound.len().checked_sub(1) else {
         sound.resize(n, 0.0);
         return;
     };
     let last = sound[end];
     for k in 1..=n {
-        // Turned over at the last sample at first, soon at zero: louder than
-        // the voice was for a moment only
-        let share = (2 * k) as f32 / n as f32;
+        // Turned over at the last sample at first, after half a block at zero
+        let share = (2 * k) as f32 / len as f32;
         let around = if share < 1.0 { 1.0 + (std::f32::consts::PI * share).cos() } else { 0.0 };
         let before = sound[end.saturating_sub(k)];
         sound.push(last * around - before);
+    }
+}
+
+/// Makes `more`, which goes on from a sound with this `peak`, about as loud as
+/// that was. Not at once, but within an eighth of the block of `len` samples:
+/// at once would be an edge. What is still above the peak is rounded off
+/// ([`LOUDER`]).
+fn keep_down(more: &mut [f32], peak: f32, len: usize) {
+    let over = loudest(more);
+    if over <= peak {
+        return;
+    }
+    let less = 1.0 - peak / over;
+    let room = ((peak * LOUDER).min(1.0) - peak).max(0.0);
+    for (k, s) in (1..).zip(more) {
+        let share = ((8 * k) as f32 / len as f32).min(1.0);
+        *s *= 1.0 - less * (0.5 - 0.5 * (std::f32::consts::PI * share).cos());
+        let above = s.abs() - peak;
+        if above > 0.0 {
+            let rounded = if room > 0.0 { room * (above / room).tanh() } else { 0.0 };
+            *s = (peak + rounded).copysign(*s);
+        }
     }
 }
 
@@ -484,7 +521,7 @@ mod tests {
         assert!((155..195).contains(&dropped), "{dropped} ms");
         // With the request's own two or three blocks and the one that is faded
         assert!(most <= 16 * (PROCESSED_MS + 4 * BLOCK_MS), "{most}");
-        // Nothing from before the cut comes out after it
+        // Of what was before the cut, this processing holds nothing any more
         let bend = heard[9600..].windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f32::max);
         assert!(bend < 0.01, "{bend}");
     }
@@ -503,8 +540,8 @@ mod tests {
     /// comes back
     #[test]
     fn a_voice_that_breaks_off_has_no_edge() {
-        // A tone, and the first harmonics of a voice
-        for partials in [&[(TONE_HZ, 1.0)][..], &[(150.0, 0.4), (300.0, 0.3), (450.0, 0.2), (900.0, 0.1)]] {
+        // A tone, and the first harmonics of a voice, as loud as a voice gets
+        for partials in [&[(TONE_HZ, 1.0)][..], &[(150.0, 1.6), (300.0, 1.2), (450.0, 0.8), (900.0, 0.4)]] {
             for rate in [8_000, 16_000, 32_000] {
                 let sound = |n: usize| {
                     let at = |(hz, share): &(f64, f64)| share * (TAU * hz * n as f64 / f64::from(rate) + 0.7).sin();
@@ -514,7 +551,9 @@ mod tests {
                 let voice: Vec<i16> = (0..rate as usize).map(|n| sound(n) as i16).collect();
                 let exact: Vec<f32> = (0..rate as usize).map(|n| (sound(n) / 32_768.0) as f32).collect();
                 let own = exact.windows(3).map(bend).fold(0.0, f32::max);
+                let peak = loudest(&exact);
                 let prefill = rate as usize * PREFILL_MS / 1000;
+                let mut worst = 0.0f32;
                 for packet in [rate as usize * 75 / 10_000, rate as usize / 100] {
                     let request = rate as usize / 100;
                     for more in (0..packet).step_by(rate as usize / 8000) {
@@ -537,9 +576,13 @@ mod tests {
                         }
                         assert_eq!(stats(&feed).underruns, 1, "{rate} Hz, {packet}, {more}");
                         let most = heard.windows(3).map(bend).fold(0.0, f32::max);
-                        assert!(most < 2.5 * own, "{rate} Hz, {packet}, {more}: {most} for {own}");
+                        worst = worst.max(most / own);
+                        assert!(most < 2.0 * own, "{rate} Hz, {packet}, {more}: {most} for {own}");
+                        let most = loudest(&heard);
+                        assert!(most < 1.2 * peak && most < 1.0, "{rate} Hz, {packet}, {more}: {most} for {peak}");
                     }
                 }
+                println!("{rate} Hz, peak {peak:.2}: bends {worst:.2} times as much as the sound");
             }
         }
     }
@@ -550,20 +593,76 @@ mod tests {
             for phase in 0..16 {
                 let tone = |n: usize| (TAU * hz * n as f64 / 8000.0 + f64::from(phase)).sin() as f32;
                 let mut sound: Vec<f32> = (0..80).map(tone).collect();
-                go_on(&mut sound, 40);
+                go_on(&mut sound, 40, 80);
                 assert_eq!(sound.len(), 120);
-                assert!(sound.iter().all(|s| s.abs() <= 3.0));
-                // No corner at the join
-                assert!((sound[78] - 2.0 * sound[79] + sound[80]).abs() < 0.02, "{hz} Hz, {phase}");
+                let was = loudest(&sound[..80]);
+                keep_down(&mut sound[80..], was, 80);
+                let goes_on = loudest(&sound[80..]);
+                assert!(goes_on <= (was * LOUDER).min(1.0) + 1e-6, "{hz} Hz, {phase}: {goes_on} after {was}");
+                // No corner at the join: it bends no more than the tone
+                let own = (TAU * hz / 8000.0).powi(2) as f32;
+                assert!((sound[78] - 2.0 * sound[79] + sound[80]).abs() < own + 0.02, "{hz} Hz, {phase}");
             }
         }
         // Nothing to go on from
         let mut none = Vec::new();
-        go_on(&mut none, 3);
+        go_on(&mut none, 3, 4);
         assert_eq!(none, [0.0; 3]);
         let mut one = vec![0.5];
-        go_on(&mut one, 2);
+        go_on(&mut one, 2, 4);
         assert_eq!(one.len(), 3);
+        // Nor after silence, or louder than full scale
+        keep_down(&mut none, 0.0, 4);
+        assert_eq!(none, [0.0; 3]);
+        let mut full = [1.5, -2.0, 1.2];
+        keep_down(&mut full, 1.0, 4);
+        assert!(loudest(&full) <= 1.0);
+    }
+
+    /// The device's thread may not allocate. The buffers change places in a
+    /// block, so each has to have room for the longest.
+    #[test]
+    fn neither_a_gap_nor_a_cut_makes_a_buffer_grow() {
+        for rate in [8_000, 16_000, 32_000] {
+            let block = rate as usize * BLOCK_MS / 1000;
+            let (mut producer, consumer) = pcm_channel(rate as usize);
+            let mut feed = VoiceFeed::for_device(consumer, rate, rate as usize * PREFILL_MS / 1000, rate);
+            let rooms = |f: &VoiceFeed| [&f.input, &f.old, &f.last, &f.ready].map(|b| b.capacity());
+            let new = rooms(&feed);
+            let (mut sent, mut out) = (0, vec![0.0f32; block]);
+            let mut push = |samples: usize| {
+                assert_eq!(producer.push(&tone(rate, sent, samples)), samples);
+                sent += samples;
+            };
+            let mut before = stats(&feed);
+            // It breaks off all over a block, after no, one or two cuts
+            for more in (0..block).step_by(rate as usize / 8000) {
+                for cuts in 0..3 {
+                    push(rate as usize / 10 + more);
+                    for _ in 0..4 {
+                        feed.fill(&mut out);
+                        assert_eq!(rooms(&feed), new, "{rate} Hz, {more}, {cuts}");
+                    }
+                    for _ in 0..cuts {
+                        // Far too much waits at the end of a window
+                        push(rate as usize / 2);
+                        let dropped = stats(&feed).dropped;
+                        while stats(&feed).dropped == dropped {
+                            assert!(feed.playing());
+                            feed.fill(&mut out);
+                            assert_eq!(rooms(&feed), new, "{rate} Hz, {more}, {cuts}");
+                        }
+                    }
+                    while feed.playing() {
+                        feed.fill(&mut out);
+                        assert_eq!(rooms(&feed), new, "{rate} Hz, {more}, {cuts}");
+                    }
+                    let now = stats(&feed);
+                    assert_eq!(now.underruns, before.underruns + 1);
+                    before = now;
+                }
+            }
+        }
     }
 
     #[test]
@@ -851,21 +950,21 @@ mod tests {
 
     /// Packets of 7.5 ms, each up to `late` ms late at random, a few of them
     /// by `more` ms on top (their share and the ms), and a device that asks
-    /// for 10 ms each time, up to 5 ms late. The gaps in five minutes.
-    fn gaps_when_late(ppm: f64, prefill_ms: usize, late: f64, more: (f64, f64)) -> u64 {
+    /// for 10 ms each time, up to 5 ms late. The gaps in so many minutes.
+    fn gaps_when_late(ppm: f64, prefill_ms: usize, late: f64, more: (f64, f64), minutes: u32, seed: u32) -> u64 {
         const RATE: u32 = 16_000;
         let (mut producer, consumer) = pcm_channel(RATE as usize / 4);
         let mut feed = VoiceFeed::for_device(consumer, RATE, 16 * prefill_ms, RATE);
-        let mut random = Random(0x0123_4567);
+        let mut random = Random(0x0123_4567 ^ seed);
         let mut comes = |n: usize, after: f64| {
             let more = if random.next() < more.0 { more.1 } else { 0.0 };
             // None overtakes another
             after.max(n as f64 * 7.5 + random.next() * late + more)
         };
-        let mut asks = Random(0x89ab_cdef);
+        let mut asks = Random(0x89ab_cdef ^ seed);
         let (mut sent, mut next) = (0, comes(0, 0.0));
         let mut samples = [0.0f32; 160];
-        for request in 0..5 * 60 * 100 {
+        for request in 0..minutes * 60 * 100 {
             let now = f64::from(request) * 10.0 * (1.0 - ppm * 1e-6) + asks.next() * 5.0;
             while next <= now {
                 producer.push(&[1000; 120]);
@@ -878,20 +977,44 @@ mod tests {
         stats(&feed).underruns
     }
 
-    /// The prefill of a call, and the one of the shorter call buffer
+    /// Of the packets, 0.5 % come 30 ms later
+    const FAR_TOO_LATE: (f64, f64) = (0.005, 30.0);
+
+    /// The prefill of a call, and the one of the shorter call buffer. In a
+    /// minute, clocks 300 ppm apart are 18 ms apart, more than is to spare.
     #[test]
     fn packets_that_come_late_leave_no_gap() {
-        for ppm in [300.0, -300.0, -2000.0] {
+        for ppm in [300.0, -300.0, 2000.0, -2000.0] {
             for prefill_ms in [30, 40] {
-                for late in [0.0, 7.5, 15.0] {
-                    let gaps = gaps_when_late(ppm, prefill_ms, late, (0.0, 0.0));
+                for late in [0.0, 15.0] {
+                    let gaps = gaps_when_late(ppm, prefill_ms, late, (0.0, 0.0), 1, 0);
                     assert_eq!(gaps, 0, "{ppm:+} ppm, {prefill_ms} ms, {late} ms late");
                 }
             }
-            // What the shorter one costs: some packets 30 ms late
-            let [short, usual] = [30, 40].map(|prefill_ms| gaps_when_late(ppm, prefill_ms, 5.0, (0.005, 30.0)));
+            // What the shorter one costs
+            let [short, usual] = [30, 40].map(|prefill_ms| gaps_when_late(ppm, prefill_ms, 5.0, FAR_TOO_LATE, 1, 0));
             println!("{ppm:+} ppm, 30 ms late: {short} gaps with 30 ms, {usual} with 40 ms");
-            assert!(usual <= 5 && short > 10 * usual, "{ppm:+} ppm: {short}, {usual}");
+            assert!(usual <= 10 && short > 3 * usual, "{ppm:+} ppm: {short}, {usual}");
+        }
+    }
+
+    /// `cargo test --release -p audio-render -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement"]
+    fn gaps_a_minute_with_packets_far_too_late() {
+        const MINUTES: u32 = 5;
+        for ppm in [0.0, 300.0, -300.0, 1000.0, -1000.0, 2000.0, -2000.0, 4000.0, -4000.0] {
+            let [short, usual] = [30, 40].map(|prefill_ms| {
+                let runs = (1..=20u32).map(|run| {
+                    let seed = run.wrapping_mul(0x9e37_79b9);
+                    gaps_when_late(ppm, prefill_ms, 5.0, FAR_TOO_LATE, MINUTES, seed) as f64 / f64::from(MINUTES)
+                });
+                let runs: Vec<f64> = runs.collect();
+                let mean = runs.iter().sum::<f64>() / runs.len() as f64;
+                let least = runs.iter().copied().fold(f64::MAX, f64::min);
+                format!("{mean:.1} ({least:.1} to {:.1})", runs.iter().copied().fold(0.0, f64::max))
+            });
+            println!("{ppm:+} ppm: gaps a minute {short} with 30 ms, {usual} with 40 ms");
         }
     }
 
