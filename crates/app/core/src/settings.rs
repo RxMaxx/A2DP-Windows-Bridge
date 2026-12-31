@@ -633,14 +633,13 @@ pub struct DevDebug {
     /// is (bt-host's iso_send realigns it otherwise)
     pub le_realign_off: bool,
     /// ASHA: connection-event length (0.625 ms units) asked of the controller
-    /// for each hearing-aid link; None: the default (16). Larger lets a busy
-    /// link drain in one event, 0 lets the controller choose. Applied on the
-    /// pair's next connection
+    /// for each hearing-aid link, 1 to 31; None: the default (12). Applied on
+    /// the hearing aid's next connection
     #[serde(default)]
     pub asha_ce_length: Option<u16>,
     /// ASHA: peripheral latency (connection events a hearing aid may skip);
-    /// None: the default (10). 0 keeps the aid listening every interval.
-    /// Applied on the pair's next connection
+    /// 0 to 23; None: the default (10). 0 keeps the aid listening every
+    /// interval. Applied on the hearing aid's next connection
     #[serde(default)]
     pub asha_latency: Option<u16>,
     /// The LE Audio microphone's preset ("32_2_1"), taken as it is; empty:

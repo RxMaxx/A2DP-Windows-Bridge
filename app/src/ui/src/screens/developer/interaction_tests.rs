@@ -109,6 +109,18 @@ fn the_mediatek_fields_and_le_audio_values(cx: &mut TestAppContext) {
     type_into(&mut h, cx, w, &d, Num::LeBufferMargin, "");
     h.on(cx, w, |window, cx| window.press("enter", cx));
     assert_eq!(settings(&h)["dev_debug"]["le_buffer_margin"], serde_json::Value::Null);
+    // ASHA: no event length of 0, but a latency of 0; empty is the default
+    for (field, key, typed, kept) in [
+        (Num::AshaCe, "asha_ce_length", "99", serde_json::json!(31)),
+        (Num::AshaCe, "asha_ce_length", "0", serde_json::Value::Null),
+        (Num::AshaLatency, "asha_latency", "99", serde_json::json!(23)),
+        (Num::AshaLatency, "asha_latency", "0", serde_json::json!(0)),
+        (Num::AshaLatency, "asha_latency", "", serde_json::Value::Null),
+    ] {
+        type_into(&mut h, cx, w, &d, field, typed);
+        h.on(cx, w, |window, cx| window.press("enter", cx));
+        assert_eq!(settings(&h)["dev_debug"][key], kept, "{key}: {typed:?}");
+    }
     tab(&mut h, cx, w, &d, Tab::Logging);
     type_into(&mut h, cx, w, &d, Num::KeepDays, "1000");
     h.on(cx, w, |window, cx| window.press("enter", cx));

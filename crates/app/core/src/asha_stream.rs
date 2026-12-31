@@ -63,12 +63,6 @@ struct Playing {
     audio: AshaAudioPath,
     /// One of a pair plays alone: this side was not found, or went away
     missing: Option<PairSide>,
-    /// The CE-length and peripheral-latency knobs as they stood when the pair
-    /// connected (None: the module default), so the teardown counters are
-    /// attributed to the setting that actually produced them, not to a value
-    /// changed mid-run
-    ce: Option<u16>,
-    latency: Option<u16>,
     default: DefaultDeviceGuard,
 }
 
@@ -297,10 +291,8 @@ fn set_up(host: &Arc<dyn Host>, req: &StreamRequest, stopped: &dyn Fn() -> bool)
         Some((id, name)) => DefaultDeviceGuard::switch_to(id, name),
         None => DefaultDeviceGuard(None),
     };
-    // The knobs in force as the links came up, kept for the teardown line
-    let (ce, latency) = (bt_api::tuning::asha_ce(), bt_api::tuning::asha_latency());
     match AshaAudioPath::start(&req.source, &stream, host.stats().clone()) {
-        Ok(audio) => Ok(Playing { stream, audio, missing, ce, latency, default }),
+        Ok(audio) => Ok(Playing { stream, audio, missing, default }),
         Err(e) => {
             host.asha_volume_targets(Vec::new(), 0);
             stream.stop(&**host);
@@ -311,14 +303,10 @@ fn set_up(host: &Arc<dyn Host>, req: &StreamRequest, stopped: &dyn Fn() -> bool)
 
 /// Ends what plays: the capture, the hearing aids, their links
 fn tear_down(host: &Arc<dyn Host>, playing: Playing) {
-    let Playing { stream, mut audio, ce, latency, .. } = playing;
+    let Playing { stream, mut audio, .. } = playing;
     audio.stop();
     host.asha_volume_targets(Vec::new(), 0);
-    // The CE length and latency this run connected with, so the per-ear counts
-    // are attributed to the setting that produced them (Developer > Debug)
-    let ce = ce.map_or_else(|| format!("{}(def)", bt_api::asha::CE_LENGTH), |v| v.to_string());
-    let latency = latency.map_or_else(|| format!("{}(def)", bt_api::asha::LATENCY), |v| v.to_string());
-    tracing::info!("ASHA: {} [CE {ce}, latency {latency}]", stream.stats_line());
+    tracing::info!("ASHA: {}", stream.stats_line());
     stream.stop(&**host);
     host.le_disconnect_all();
 }
