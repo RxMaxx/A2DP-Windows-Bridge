@@ -46,7 +46,7 @@ impl Tws {
     /// The mixer is read again when a stream starts or stops (whether a
     /// change is heard at once)
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let live = self.core.read(cx).snap().is_some_and(|s| s.stream.state == StreamState::Streaming);
+        let Some(live) = self.core.read(cx).snap().map(|s| s.stream.state == StreamState::Streaming) else { return };
         self.mixer.update(cx, |m, cx| m.set_props((false, ipc::AuracastSub::None, live), window, cx));
     }
 }

@@ -11,6 +11,8 @@ use crate::elevation::ElevatedError;
 use crate::endpoints::{Changed, EndpointsWatch, Msg, stopper};
 use crate::media::{Key, smtc};
 
+mod result_file;
+use result_file::ResultFile;
 mod ui_program;
 pub(crate) use ui_program::ui_program;
 
@@ -43,6 +45,17 @@ impl From<win_sys::elevation::ElevationError> for ElevatedError {
 /// Runs `program` as administrator (the UAC prompt) and waits: its exit code
 pub(crate) fn run_elevated(program: &Path, args: &[String]) -> Result<u32, ElevatedError> {
     Ok(win_sys::elevation::run_elevated(program, args)?)
+}
+
+/// The driver helper as administrator, with `--out` for a file of ours: its
+/// exit code and what it wrote ("" if nothing)
+pub(crate) fn run_driver_helper(program: &Path, args: &[String]) -> Result<(u32, String), ElevatedError> {
+    let mut out =
+        ResultFile::new(&std::env::temp_dir()).map_err(|e| ElevatedError::Failed(format!("no result file: {e}")))?;
+    let mut args = args.to_vec();
+    args.extend(["--out".to_string(), out.path.to_string_lossy().into_owned()]);
+    let code = win_sys::elevation::run_elevated(program, &args)?;
+    Ok((code, out.read()))
 }
 
 /// Shows Windows' volume indicator; false if the key did not go in

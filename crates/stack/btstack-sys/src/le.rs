@@ -540,7 +540,7 @@ impl Stack {
         let status = unsafe {
             ffi::bluecaster_gatt_write_value(con, value_handle, value.as_ptr(), value.len() as u16, long as c_int)
         };
-        tracing::debug!(target: "le", "GATT write 0x{value_handle:04X} on 0x{con:04X} (mtu {mtu}, long {long}) {value:02X?}: 0x{status:02X}");
+        tracing::debug!(target: "le", "GATT write 0x{value_handle:04X} on 0x{con:04X} (mtu {mtu}, long {long}), {} octet(s): 0x{status:02X}", value.len());
         status
     }
 
@@ -552,7 +552,7 @@ impl Stack {
         let Some(len) = len16(value) else { return ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS };
         // SAFETY: as above; BTstack copies the value into its buffer at once.
         let status = unsafe { ffi::bluecaster_gatt_write_without_response(con, value_handle, value.as_ptr(), len) };
-        tracing::debug!(target: "le", "GATT write command 0x{value_handle:04X} on 0x{con:04X} {value:02X?}: 0x{status:02X}");
+        tracing::debug!(target: "le", "GATT write command 0x{value_handle:04X} on 0x{con:04X}, {len} octet(s): 0x{status:02X}");
         status
     }
 
@@ -793,7 +793,7 @@ impl Stack {
     /// subscribed is the caller's business.
     pub fn att_server_send(&self, con: u16, value_handle: u16, value: &[u8], indication: bool) {
         if initialized(INIT_ATT) {
-            tracing::trace!(target: "le", "ATT {} 0x{value_handle:04X} on 0x{con:04X}: {value:02X?}", if indication { "indicate" } else { "notify" });
+            tracing::trace!(target: "le", "ATT {} 0x{value_handle:04X} on 0x{con:04X}, {} octet(s)", if indication { "indicate" } else { "notify" }, value.len());
             att::send(con, value_handle, value, indication);
         }
     }

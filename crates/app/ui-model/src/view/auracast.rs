@@ -847,10 +847,10 @@ impl Choices {
     pub fn slot_can_wait(&self, slot: &Slot) -> bool {
         // The first broadcast's channels (the one with the subwoofer): a
         // hand-tuned speaker on any of them holds the second broadcast.
+        // Only a "single" layout is split over two adapters.
         let first: &[&str] = match self.channels {
-            Channels::Split | Channels::Matrix => &["RL", "RR", "SUB"],
             Channels::Single => self.single.first_broadcast_channels(),
-            Channels::Stereo | Channels::Mono => &[],
+            _ => &[],
         };
         !slot.channels.is_empty() && slot.channels.iter().all(|c| first.iter().any(|f| f.eq_ignore_ascii_case(c)))
     }
@@ -1500,6 +1500,9 @@ mod tests {
         // one broadcast (plain 5.1): the gate does nothing, so nothing waits.
         let one = Choices { channels: Channels::Single, single: SingleLayout::Surround, ..Choices::default() };
         assert!(!one.slot_can_wait(&SUB) && !one.slot_can_wait(&RL), "a single broadcast ignores the gate");
+        // The matrix goes out on one adapter
+        let matrix = Choices { channels: Channels::Matrix, ..Choices::default() };
+        assert!(!matrix.slot_can_wait(&RL) && !matrix.slot_can_wait(&SUB), "a matrix ignores the gate");
     }
 
     #[test]
@@ -1908,7 +1911,7 @@ mod tests {
     }
 
     fn info(kind: &str, name: &str) -> SourceInfo {
-        SourceInfo { kind: kind.into(), name: name.into(), waiting: false }
+        SourceInfo { kind: kind.into(), name: name.into(), waiting: false, unavailable: false }
     }
 
     fn params(source: &str, id: Option<&str>, name: Option<&str>) -> SourceParams {
@@ -2067,6 +2070,8 @@ mod tests {
             health: None,
             driver_packages: None,
             way: None,
+            way_auto: None,
+            direct_possible: false,
             firmware_source: None,
         }
     }

@@ -66,6 +66,7 @@ fn snapshot() -> Snapshot {
         v1_running: false,
         verbose: None,
         crashes: Vec::new(),
+        data_set_aside: Vec::new(),
         works_report: None,
         audio_endpoints: 0,
         vendors: Vec::new(),
@@ -270,7 +271,7 @@ fn shows_the_capture_source_waiting_for_the_application() {
     snap.profiles[1].app_exe = "Spotify.exe".into();
     snap.profiles[1].app_name = "Spotify".into();
     snap.stream.info.as_mut().unwrap().source =
-        Some(SourceInfo { kind: "app".into(), name: "spotify.exe".into(), waiting: true });
+        Some(SourceInfo { kind: "app".into(), name: "spotify.exe".into(), waiting: true, unavailable: false });
     assert_eq!(card(&snap, "SRS-XB13").waiting, Some(crate::t!("ui.source.waiting", "Spotify")));
     assert_eq!(card(&snap, "WH-1000XM5").waiting, None);
     snap.stream.info.as_mut().unwrap().source.as_mut().unwrap().waiting = false;

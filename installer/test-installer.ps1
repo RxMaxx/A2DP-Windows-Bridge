@@ -12,7 +12,8 @@ the core runs (/UPDATE, with the same arguments as the app), and the
 uninstaller while the window and the core run.
 
 -Part Service: the keyboard and mouse service, added by the installed
-program, and the uninstaller, which must remove it. Needs administrator
+program, its removal with the adapters it recorded (made-up records: no driver
+changes), and the uninstaller, which must remove it. Needs administrator
 rights.
 
 The script stops before it changes anything when it finds BlueCaster, its
@@ -124,6 +125,9 @@ function Test-Files {
     $shown = $difference | ForEach-Object { "$($_.SideIndicator) $($_.InputObject -replace ' \w+$')" }
     Test-That 'the installed files are those of the portable zip' ($difference.Count -eq 0) ($shown -join ', ')
     Test-That 'the uninstaller is there' (Test-Path -LiteralPath (Join-Path $app 'unins000.exe'))
+    # A feature of developer mode: no release brings its driver
+    $audio = @(Get-ChildItem -LiteralPath $app -Recurse -File -Filter 'bluecasteraudio.*')
+    Test-That 'the audio cable''s driver is not part of it' ($audio.Count -eq 0) (@($audio | ForEach-Object Name) -join ', ')
 }
 
 function Test-Registration {
@@ -176,6 +180,8 @@ function Test-App {
     # An older version: another file, one missing, and the program elsewhere
     Set-Content (Join-Path $app 'licenses\README.txt') 'An older version'
     Remove-Item (Join-Path $app 'bluecaster-driver.exe')
+    # A new account has no Run key yet
+    if (-not (Test-Path $runKey)) { New-Item $runKey -Force | Out-Null }
     New-ItemProperty $runKey 'BlueCaster' -Value '"C:\Moved\bluecaster-core.exe" --background' -Force | Out-Null
 
     # As crates/app/ui-host/src/update.rs starts it
@@ -206,6 +212,37 @@ function Test-App {
     Remove-Item -Recurse -Force $data
 }
 
+function Add-Service {
+    $code = Invoke-Program (Join-Path $app 'bluecaster-core.exe') '--service-setup install'
+    Test-That 'the service is added' ($code -eq 0) "exit code $code"
+    # It may also start and end again
+    Start-Sleep -Seconds 10
+}
+
+# As the uninstaller removes the service when the adapters go back to Windows.
+# One adapter was on WinUSB before BlueCaster (nothing to undo, its record
+# goes), the other one is not plugged in (its record stays)
+function Test-RecordedAdapters {
+    Write-Host "`n--- The service's removal with recorded adapters"
+    $records = Join-Path $env:ProgramData 'BlueCaster\adapters\driver'
+    New-Item -ItemType Directory -Force $records | Out-Null
+    $before = Join-Path $records 'before.json'
+    $absent = Join-Path $records 'absent.json'
+    Set-Content $before '{"instance_id": "USB\\VID_FFFF&PID_FFFE\\TEST", "already_winusb": true}'
+    Set-Content $absent '{"instance_id": "USB\\VID_FFFF&PID_FFFF\\TEST"}'
+    # As the service's own files are: it trusts no single user's
+    icacls (Join-Path $env:ProgramData 'BlueCaster\adapters') /setowner '*S-1-5-32-544' /T | Out-Null
+    $code = Invoke-Program (Join-Path $app 'bluecaster-core.exe') '--service-setup remove --restore-adapters --remove-data'
+    Test-That 'it reports an adapter that did not go back' ($code -eq 26) "exit code $code"
+    Test-That 'the driver helper read the service''s records' (-not (Test-Path -LiteralPath $before))
+    Test-That 'the absent adapter keeps its record, though the data goes' (Test-Path -LiteralPath $absent)
+    $left = @(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'BlueCaster') -Recurse -File -ErrorAction Ignore)
+    Test-That 'nothing else of the data is left' ($left.Count -eq 1) (@($left | ForEach-Object Name) -join ', ')
+    Test-That 'the service is gone all the same' (-not (Get-Service BlueCaster -ErrorAction Ignore))
+    Test-That 'so is its folder' (-not (Test-Path -LiteralPath $serviceFolder))
+    Remove-Item -LiteralPath $absent -ErrorAction Ignore
+}
+
 function Test-Service {
     $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -213,14 +250,28 @@ function Test-Service {
     }
     Write-Host "`n--- The service"
     Install-App '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LANG=de' 'install.log'
-    $code = Invoke-Program (Join-Path $app 'bluecaster-core.exe') '--service-setup install'
-    Test-That 'the service is added' ($code -eq 0) "exit code $code"
-    # It may also start and end again
-    Start-Sleep -Seconds 10
+    # Any user can make the data folder before the service is there
+    $serviceData = Join-Path $env:ProgramData 'BlueCaster'
+    $aside = "$serviceData.untrusted-1"
+    New-Item -ItemType Directory $serviceData | Out-Null
+    Set-Content (Join-Path $serviceData 'planted.txt') 'x'
+    icacls $serviceData /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+    Add-Service
+    Test-That 'a data folder that users can change is not used' (-not (Test-Path -LiteralPath (Join-Path $serviceData 'planted.txt')))
+    Test-That 'it was moved aside' (Test-Path -LiteralPath (Join-Path $aside 'planted.txt'))
+    # Told in Windows' log, and in the window through this note
+    $events = @(Get-WinEvent -LogName Application -FilterXPath "*[System/Provider[@Name='BlueCaster']]" -ErrorAction Ignore)
+    Test-That 'Windows'' log names the place' (@($events | Where-Object { (@($_.Properties | ForEach-Object Value) -join ' ') -like "*$aside*" }).Count -gt 0)
+    Test-That 'the window can name it too' (Test-Path -LiteralPath (Join-Path $serviceData 'data_set_aside.json'))
+    Test-That 'users cannot open the new one' (-not ((icacls $serviceData) -match 'S-1-5-32-545|\\Users:'))
     $service = Get-Service BlueCaster -ErrorAction Ignore
     Test-That 'the service runs' ($service -and $service.Status -eq 'Running') "$(if ($service) { $service.Status })"
     $command = (Get-CimInstance Win32_Service -Filter "Name='BlueCaster'")?.PathName
     Test-That 'it runs from its own folder' ("$command" -like "*$serviceFolder\bluecaster-core.exe*") "$command"
+
+    Test-RecordedAdapters
+    Test-That 'the data moved aside went with the data' (-not (Test-Path -LiteralPath $aside))
+    Add-Service
 
     Write-Host "`n--- The uninstaller, while the service runs"
     Uninstall-App

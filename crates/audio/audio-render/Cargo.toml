@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 # signal_out.rs: the measurement signals
 test-signal.workspace = true
+# voice_feed.rs, cable.rs, pull.rs: to the device's rate and by its clock
+resample.workspace = true
 rtrb.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
@@ -17,30 +19,24 @@ tracing.workspace = true
 win-sys.workspace = true
 wasapi = "0.26.0"
 # cable.rs: the device of BlueCaster's own cable, what its driver and this
-# say to each other, and from the voice rate to the cable's
+# say to each other
 audio-capture.workspace = true
 audio-driver-proto.workspace = true
-resample.workspace = true
 
 [dev-dependencies]
 # render.rs tests: the microphone's chain on the render thread
 dsp.workspace = true
-# cable.rs and pull.rs are tested on every system
+# cable.rs is tested on every system
 audio-driver-proto.workspace = true
-resample.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal.workspace = true
-# pull.rs: from the stream's rate to the device's
-resample.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Whether a chosen device is there
 audio-devices.workspace = true
 # The feature: how many frames a stream is asked for (PipeWire 0.3.49)
 pipewire = { workspace = true, features = ["v0_3_49"] }
-# pull.rs, which reads the audio in short blocks
-resample.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # tests/pipewire.rs: records what plays

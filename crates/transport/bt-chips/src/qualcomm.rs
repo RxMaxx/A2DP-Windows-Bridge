@@ -681,7 +681,7 @@ pub fn from_windows_driver(name: &str) -> Option<Vec<u8>> {
     let package = |n: &str| n.starts_with("atheros_bth.inf") || n.starts_with("btfilter.inf");
     crate::driver_files::find(&windows, crate::driver_files::Names::Exact(&names), &package, &[]).iter().find_map(
         |path| {
-            let data = std::fs::read(path).ok().filter(|d| !d.is_empty())?;
+            let data = crate::driver_files::read(path).filter(|d| !d.is_empty())?;
             tracing::info!(target: LOG_TARGET,
                 "qualcomm: {name} from Qualcomm's driver ({}), {} bytes",
                 crate::driver_files::file_name(path),

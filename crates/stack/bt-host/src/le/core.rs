@@ -2751,12 +2751,12 @@ impl<'a> LeCtx<'a> {
 
     fn att_write(&mut self, w: &AttWriteRequest<'_>) -> u8 {
         tracing::debug!(
-            "LE Audio: ATT write 0x{:04X} on 0x{:04X} (mode {}, offset {}): {:02X?}",
+            "LE Audio: ATT write 0x{:04X} on 0x{:04X} (mode {}, offset {}), {} octet(s)",
             w.handle,
             w.con,
             w.mode,
             w.offset,
-            w.value
+            w.value.len()
         );
         match self.core.server.write(w.con, w.handle, w.mode, w.offset, w.value) {
             WriteAction::Done(status) => status,

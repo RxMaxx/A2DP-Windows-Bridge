@@ -952,7 +952,11 @@ impl Settings {
                     s.schema_version,
                     s.other.len()
                 );
-                tracing::trace!("settings: {s:?}");
+                // They name devices, other PCs and hosts, and in the service
+                // any client can read the log
+                if !crate::paths::service_mode() {
+                    tracing::trace!("settings: {s:?}");
+                }
                 s
             }
             Err(e) => {

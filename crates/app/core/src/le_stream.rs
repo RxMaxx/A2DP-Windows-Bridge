@@ -2344,11 +2344,9 @@ fn run_broadcast(inner: &Arc<Inner>, req: StreamRequest) {
         tracing::warn!("Auracast: the Auracast adapter is not on WinUSB: the broadcast does not start");
         return inner.notify(StreamState::Error, Msg::with("error.auracast", &[&AURACAST_ADAPTER_MISSING]));
     }
-    // A source switched in place (stream.start_broadcast's choice changed
-    // while it runs) was asked for before this one started: not again
-    inner.take_source_change();
     inner.take_broadcast_change();
-    let mut source = req.source.clone();
+    // Maybe its device got another ID since the start was asked for
+    let mut source = inner.starting_source(&req);
     let mut end = broadcast_once(inner, &req, &mut config, &mut source);
     loop {
         match end {

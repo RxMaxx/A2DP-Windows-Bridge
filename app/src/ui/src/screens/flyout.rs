@@ -91,7 +91,8 @@ impl Flyout {
         let core = app::core(cx);
         cx.observe(&core, |this: &mut Self, core, cx| {
             let now = core.read(cx).snap().map(|s| (s.stream.state, adapter_drivers(s)));
-            if this.seen != now {
+            // No state for a moment (a new connection) is no change
+            if now.is_some() && this.seen != now {
                 // As on Home: until the state moves on or an adapter's driver changes
                 if this.seen.is_some() {
                     this.req_error = None;
@@ -645,5 +646,30 @@ impl Render for Flyout {
             .when(parts.footer, |d| d.child(Self::footer(parts.update, !parts.actions)))
             .child(shell::notice_line(cx))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use ipc::{ErrorInfo, Msg};
+
+    use super::Flyout;
+    use crate::testing::{Harness, snapshot};
+
+    /// A failed Connect shows until the stream moves on; a new connection to
+    /// a core whose stream did not is no such change
+    #[gpui_kit::test]
+    fn an_error_stays_over_a_new_connection(cx: &mut TestAppContext) {
+        let mut h = Harness::start(cx, snapshot());
+        let (_, f) = h.open(cx, |window, cx| cx.new(|cx| Flyout::new(window, cx)));
+        f.update(cx, |f, _| {
+            f.req_error = Some(ErrorInfo { code: "x.y".into(), message: Msg::new("status.error") });
+        });
+        h.reconnect(cx);
+        h.push(cx, snapshot());
+        assert!(f.read_with(cx, |f, _| f.req_error.is_some()));
+        h.edit(cx, |s| s["stream"]["state"] = "connecting".into());
+        assert!(f.read_with(cx, |f, _| f.req_error.is_none()));
     }
 }

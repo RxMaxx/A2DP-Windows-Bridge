@@ -9,13 +9,13 @@
 //! "Follow Windows" ([`set_follow`]): the level and the Windows volume of
 //! the device the audio comes from act as one ([`Follow`]), as the
 //! headphones' volume does under volume sync (volume_sync.rs): the volume
-//! keys move the broadcast, and the slider here moves Windows'. At the start
-//! of a broadcast Windows leads — the broadcast takes the device's current
-//! Windows volume — and from then on the two follow each other. Loopback capture is taken
-//! before that volume, so the broadcast would not follow it otherwise. A
-//! muted device silences the broadcast, unless the session muted it itself
-//! (mute_output.rs), where Windows' mute key does. Not for the test tone or
-//! a recording device (Windows' recording level is in that audio already).
+//! keys move the broadcast, and the slider here moves Windows'. Loopback
+//! capture is taken before that volume, so the broadcast would not follow
+//! it otherwise. A muted device silences the broadcast, unless the session
+//! muted it itself (mute_output.rs), where Windows' mute key does.
+//! The Windows volume is not given back afterwards: it was the user's
+//! volume all along. Not for the test tone or a recording device (Windows'
+//! recording level is in that audio already).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -28,9 +28,10 @@ use auracast::volume::apply;
 
 static FOLLOW: AtomicBool = AtomicBool::new(false);
 static LIVE: AtomicBool = AtomicBool::new(false);
-/// Set when "Follow Windows volume" is turned on by hand: the next time the
-/// level and a device start to follow each other, the master level wins once
-/// (Windows takes it), rather than the broadcast taking the device's volume.
+/// Set when "Follow Windows volume" is turned on by hand during a broadcast:
+/// when its level and the device start to follow each other, the master level
+/// wins once (Windows takes it), rather than the broadcast taking the
+/// device's volume.
 static LEAD_ONCE: AtomicBool = AtomicBool::new(false);
 
 /// Whether the level follows the Windows volume of the captured device
@@ -43,24 +44,25 @@ pub fn set_follow(on: bool) {
         tracing::info!("broadcast volume: {} the Windows volume", if on { "follows" } else { "no longer follows" });
     }
     // No stale master-wins once following is off (a toggle on then off before
-    // any tick consumed it): the next start follows Windows, never blasts it
+    // any tick consumed it)
     if !on {
         LEAD_ONCE.store(false, Ordering::Relaxed);
     }
 }
 
-/// "Follow Windows volume" just turned on by hand: the next time the level
-/// and a device start to follow each other the master volume wins, so the
-/// device's Windows volume takes the master level (not the other way). A
-/// running broadcast's follow leads its own device on its next tick.
+/// [`set_follow`] by the user's hand: turned on during a broadcast the master
+/// volume wins, so on the next tick the device's Windows volume takes the
+/// level already heard (not the other way).
 ///
-/// With no broadcast running the Windows volume is left alone: the core's
-/// [`level`] is the last broadcast's, not the slider's shown in the UI, and
-/// the source device is not known here, so leading now would blast the wrong
-/// device to a stale level. The next broadcast leads Windows with the right
-/// level and device as it starts.
-pub fn lead_windows_on_follow() {
-    LEAD_ONCE.store(true, Ordering::Relaxed);
+/// With no broadcast running it changes nothing else: the next one starts as
+/// any other, at the Windows volume. Its slider may never have been touched
+/// (full level), which Windows must not take.
+pub fn set_follow_by_hand(on: bool) {
+    // Before the switch: the broadcast's thread may tick right after it
+    if on && !follows() && live() {
+        LEAD_ONCE.store(true, Ordering::Relaxed);
+    }
+    set_follow(on);
 }
 
 /// A broadcast runs: the stream's volume is its level
@@ -97,6 +99,8 @@ impl Session {
     /// has the level, the Windows volume and the mute a [`tick`](Session::tick)
     /// finds (`mutes_output` as there)
     pub fn new(source: &SourceRequest, mutes_output: bool) -> Session {
+        // Left from a broadcast that ended before it took it
+        LEAD_ONCE.store(false, Ordering::Relaxed);
         set_live(true);
         let mut session = Session { follow: None, shown: None };
         session.step(source, mutes_output);
@@ -153,9 +157,8 @@ pub struct Followed {
 }
 
 /// Keeps the broadcast's level and one device's Windows volume equal; lives
-/// on the broadcast's session thread, ticked with it. "Follow Windows volume"
-/// means Windows leads: on attach the broadcast takes the device's current
-/// Windows volume, then the two follow each other.
+/// on the broadcast's session thread, ticked with it. When it starts, the
+/// broadcast takes the Windows volume.
 pub struct Follow<P: EndpointProvider = WindowsEndpoints> {
     provider: P,
     choice: EndpointChoice,
@@ -185,6 +188,12 @@ impl<P: EndpointProvider> Follow<P> {
     /// actually applies — is what is remembered, so the ceiling never looks
     /// like a slider move that drags the device's Windows volume down with it.
     pub fn tick(&mut self, level: u8, limit: u8) -> Followed {
+        self.tick_led(level, limit, &LEAD_ONCE)
+    }
+
+    /// [`Follow::tick`]; `lead`: set, the level wins once as they start to
+    /// follow each other
+    fn tick_led(&mut self, level: u8, limit: u8, lead: &AtomicBool) -> Followed {
         if !self.attach() {
             return Followed::default();
         }
@@ -196,39 +205,29 @@ impl<P: EndpointProvider> Follow<P> {
             return Followed { level: None, muted };
         };
         let changed = |last: Option<u8>, now: u8| last != Some(now);
-        if self.last_windows.is_none() {
-            if LEAD_ONCE.swap(false, Ordering::Relaxed) {
-                // "Follow Windows volume" was just turned on by hand: the
-                // master volume wins — the device's Windows volume takes the
-                // level now, then the two follow each other.
-                let ok = endpoint.set_volume(crate::volume_sync::level_to_scalar(level));
-                let taken = endpoint.volume().map(scalar_to_level).unwrap_or(level);
-                tracing::info!(
-                    "broadcast volume: follow on by hand — Windows takes the master level, {}%",
-                    crate::volume_sync::percent(level)
-                );
-                tracing::debug!("broadcast volume: master -> Windows {level} on follow: ok {ok}, took {taken}");
-                self.last_windows = Some(taken);
-                self.last_level = Some(level);
-                return Followed { level: None, muted };
-            }
-            // Already following (a broadcast's start, a default-output change,
-            // a returning device): Windows leads, so the broadcast takes the
-            // device's current Windows volume and from then on the two follow
-            // each other — it does not blast the slider's level onto Windows.
-            // (With Follow off this Follow does not run and the slider is used
-            // as-is.) The level is capped at the ceiling, and the capped level
-            // is remembered (not the raw Windows one), so the cap is not
-            // mistaken for a slider move on the next tick.
-            tracing::info!("broadcast volume: follows the Windows volume, {}%", crate::volume_sync::percent(windows));
-            let take = windows.min(limit);
-            self.last_windows = Some(windows);
-            self.last_level = Some(take);
-            return Followed { level: (take != level).then_some(take), muted };
+        if self.last_windows.is_none() && lead.swap(false, Ordering::Relaxed) {
+            // "Follow Windows volume" was just turned on by hand: the master
+            // volume wins, then the two follow each other. Never above the
+            // ceiling: the limit may have dropped since `level` was read
+            let level = level.min(limit);
+            let ok = endpoint.set_volume(crate::volume_sync::level_to_scalar(level));
+            let taken = endpoint.volume().map(scalar_to_level).unwrap_or(level);
+            tracing::info!(
+                "broadcast volume: follow on by hand, Windows takes the master level, {}%",
+                crate::volume_sync::percent(level)
+            );
+            tracing::debug!("broadcast volume: master -> Windows {level} on follow: ok {ok}, took {taken}");
+            self.last_windows = Some(taken);
+            self.last_level = Some(level);
+            return Followed { level: None, muted };
         }
         if changed(self.last_windows, windows) {
-            // The volume keys, the flyout or the mixer, capped at the ceiling
-            tracing::debug!("broadcast volume: Windows -> broadcast {windows}");
+            // Started, or the volume keys, the flyout or the mixer
+            if self.last_windows.is_none() {
+                tracing::info!("broadcast volume: takes the Windows volume, {}%", crate::volume_sync::percent(windows));
+            } else {
+                tracing::debug!("broadcast volume: Windows -> broadcast {windows}");
+            }
             let take = windows.min(limit);
             self.last_windows = Some(windows);
             self.last_level = Some(take);
@@ -239,7 +238,7 @@ impl<P: EndpointProvider> Follow<P> {
             // push it to Windows — unless the ceiling pulled the level down to
             // it (the level now sits at the ceiling while Windows is above it).
             // That is not a slider move and must not drag Windows down with it.
-            let ceiling_drop = self.last_windows.is_some_and(|w| w > limit && level == w.min(limit));
+            let ceiling_drop = windows > limit && level == limit;
             if !ceiling_drop {
                 let ok = endpoint.set_volume(crate::volume_sync::level_to_scalar(level));
                 let taken = endpoint.volume().map(scalar_to_level);
@@ -358,13 +357,32 @@ mod tests {
     fn the_broadcast_takes_the_windows_volume_first() {
         let d = devices(&[("{spk}", 40)]);
         let mut f = Follow::with_provider(FakeProvider(d.clone()), EndpointChoice::Default);
-        // Start: Windows leads, so the broadcast takes its 40 (no jump to the
-        // slider's 127), and Windows is left where it is
         assert_eq!(f.tick(127, MAX_LEVEL), Followed { level: Some(40), muted: false });
-        assert_eq!(windows(&d, "{spk}"), 40);
-        // In step now (the slider followed down): nothing to do
+        // In step now: nothing to do
         assert_eq!(f.tick(40, MAX_LEVEL), Followed::default());
         assert_eq!(windows(&d, "{spk}"), 40);
+    }
+
+    #[test]
+    fn turned_on_by_hand_windows_takes_the_level_once() {
+        let d = devices(&[("{spk}", 40), ("{hdmi}", 30)]);
+        let lead = AtomicBool::new(true);
+        let mut f = Follow::with_provider(FakeProvider(d.clone()), EndpointChoice::Default);
+        assert_eq!(f.tick_led(90, MAX_LEVEL, &lead), Followed::default());
+        assert_eq!(windows(&d, "{spk}"), 90);
+        assert_eq!(f.tick_led(90, MAX_LEVEL, &lead), Followed::default());
+        // Another device later is taken up at its own volume
+        *d.default.borrow_mut() = Some("{hdmi}".into());
+        assert_eq!(f.tick_led(90, MAX_LEVEL, &lead).level, Some(30));
+        assert_eq!(windows(&d, "{hdmi}"), 30);
+    }
+
+    #[test]
+    fn following_turned_on_with_no_broadcast_does_not_lead() {
+        // No session runs in these tests
+        set_follow_by_hand(true);
+        assert!(follows() && !LEAD_ONCE.load(Ordering::Relaxed));
+        set_follow_by_hand(false);
     }
 
     #[test]
@@ -395,6 +413,13 @@ mod tests {
         // Now at the capped level: nothing goes back to Windows
         assert_eq!(f.tick(limit, limit), Followed::default());
         assert_eq!(windows(&d, "{spk}"), 127);
+        // The volume keys above the ceiling move Windows alone
+        d.volume.borrow_mut().insert("{spk}".into(), level_to_scalar(120));
+        assert_eq!(f.tick(limit, limit), Followed::default());
+        assert_eq!(windows(&d, "{spk}"), 120);
+        // The slider under the ceiling moves Windows as before
+        assert_eq!(f.tick(10, limit), Followed::default());
+        assert_eq!(windows(&d, "{spk}"), 10);
     }
 
     #[test]
@@ -412,6 +437,17 @@ mod tests {
     }
 
     #[test]
+    fn turned_on_by_hand_windows_never_takes_more_than_the_ceiling() {
+        let d = devices(&[("{spk}", 90)]);
+        let lead = AtomicBool::new(true);
+        let mut f = Follow::with_provider(FakeProvider(d.clone()), EndpointChoice::Default);
+        assert_eq!(f.tick_led(100, 25, &lead), Followed::default());
+        assert_eq!(windows(&d, "{spk}"), 25);
+        assert_eq!(f.tick_led(25, 25, &lead), Followed::default());
+        assert_eq!(windows(&d, "{spk}"), 25);
+    }
+
+    #[test]
     fn a_muted_device_is_reported() {
         let d = devices(&[("{spk}", 100)]);
         d.muted.borrow_mut().insert("{spk}".into(), true);
@@ -422,18 +458,12 @@ mod tests {
     }
 
     #[test]
-    fn a_new_default_device_takes_its_own_volume() {
+    fn a_new_default_device_is_taken_up() {
         let d = devices(&[("{spk}", 100), ("{hdmi}", 30)]);
         let mut f = Follow::with_provider(FakeProvider(d.clone()), EndpointChoice::Default);
-        // Start: the broadcast takes the first device's Windows volume (100),
-        // the device left where it is (no jump to the slider's 127)
         assert_eq!(f.tick(127, MAX_LEVEL).level, Some(100));
-        assert_eq!(windows(&d, "{spk}"), 100);
-        // A new default device: the broadcast takes its Windows volume too,
-        // the device left where it is
         *d.default.borrow_mut() = Some("{hdmi}".into());
         assert_eq!(f.tick(100, MAX_LEVEL).level, Some(30));
-        assert_eq!(windows(&d, "{hdmi}"), 30);
     }
 
     #[test]
@@ -452,11 +482,9 @@ mod tests {
         d.volume.borrow_mut().remove("{dac}");
         assert_eq!(f.tick(100, MAX_LEVEL), Followed::default());
         assert_eq!(f.tick(100, MAX_LEVEL), Followed::default());
-        // Back: not a fresh start — the broadcast takes the device's own
-        // volume, then the slider moves it as before
+        // Back: the broadcast takes its volume, and the slider moves it again
         d.volume.borrow_mut().insert("{dac}".into(), level_to_scalar(70));
         assert_eq!(f.tick(100, MAX_LEVEL).level, Some(70));
-        assert_eq!(windows(&d, "{dac}"), 70);
         assert_eq!(f.tick(50, MAX_LEVEL).level, None);
         assert_eq!(windows(&d, "{dac}"), 50);
     }

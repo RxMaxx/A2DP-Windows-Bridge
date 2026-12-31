@@ -288,8 +288,11 @@ impl MainWindow {
             self.screen = None;
             self.setup = None;
             self.cables_once = None;
+            let error = screens::service_addon::error_notice(cx);
             return root
-                .child(connection_screen(&self.core.read(cx).conn, false, cx))
+                .flex_col()
+                .when_some(error, |d, e| d.child(div().flex_none().p(theme::S4).child(e)))
+                .child(div().flex_1().min_h_0().child(connection_screen(&self.core.read(cx).conn, false, cx)))
                 .child(ui::frame_drawn())
                 .into_any_element();
         }

@@ -2480,32 +2480,6 @@ impl BtHost {
         true
     }
 
-    /// Drops the LE bond of `addr` (and the SIRK kept with it) from the
-    /// running stack and its own bonds file only, leaving the shared file and
-    /// every other adapter's file as they are — unlike [`BtHost::forget_le_bond`],
-    /// which clears them all. For a Re-pair, so the receiver keeps its
-    /// pairing with the other adapters. False when no stack with LE holds the
-    /// bonds.
-    pub fn forget_le_bond_running(&self, addr: [u8; 6]) -> bool {
-        self.call(Duration::from_secs(2), move |app, s| {
-            if !s.le_initialized() {
-                return false;
-            }
-            let entries: Vec<_> = (0..s.le_device_db_max_count())
-                .filter_map(|i| s.le_device_db_info(i))
-                .filter(|e| e.addr == addr)
-                .collect();
-            for e in &entries {
-                s.le_delete_bonding(e.addr_type, &e.addr);
-            }
-            if let Some(le) = app.le.as_mut().filter(|le| le.initialized()) {
-                le.run(s, |ctx| le::modules::csip::forget_stored(ctx, addr));
-            }
-            true
-        })
-        .unwrap_or(false)
-    }
-
     /// Drops `addr`'s link key alone from the running stack and its file
     /// (one from an LE pairing, issue #86). False when the stack did not
     /// answer.

@@ -923,7 +923,7 @@ pub(crate) struct Inner {
     /// (issues #86, #117)
     turned_off: AtomicBool,
     /// The source the running A2DP session changes to at its next tick
-    source_change: Mutex<Option<SourceRequest>>,
+    pub(crate) source_change: Arc<crate::capture_path::PendingSource>,
     /// The keys a re-pair took out ([`Service::repair_pairing`]): put back
     /// when the device's next connection fails, dropped once it streams
     /// ([`Inner::settle_repair`]). Also in a file (crate::paths::
@@ -1036,6 +1036,7 @@ impl SessionReport for Inner {
 
     fn notify(&self, state: StreamState, msg: Msg) {
         let msg = crate::os_hooks::true_cause(msg, &self.opts.config_dir);
+        let msg = crate::adapter_way::microphone_message(msg, self.system_pick().as_ref());
         tracing::info!("state {state:?}: {}", msg.english());
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
         // What went over the air before a failure or a lost connection; not
@@ -1045,7 +1046,8 @@ impl SessionReport for Inner {
         self.settle_repair(state, refusal);
         // A microphone that did not open (playback goes on): what went over
         // the air too
-        let mic_failed = matches!(msg.key, "status.headset_mic_failed" | "status.headset_mic_adapter_failed");
+        let mic_failed = matches!(msg.key, "status.headset_mic_failed" | "status.headset_mic_adapter_failed")
+            || msg.key == crate::adapter_way::MIC_NEEDS_DIRECT;
         if (matches!(state, StreamState::Error | StreamState::Reconnecting) || mic_failed) && !refusal {
             let dir = crate::paths::recorder_dir(&self.opts.config_dir);
             let what = format!("{state:?}-{}", msg.key.trim_start_matches("error."));
@@ -1126,7 +1128,13 @@ impl Inner {
     }
 
     pub fn take_source_change(&self) -> Option<SourceRequest> {
-        self.source_change.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.source_change.take()
+    }
+
+    /// The source a session starts with: `req`'s, or the one it was changed to
+    /// since the session was asked for
+    pub(crate) fn starting_source(&self, req: &StreamRequest) -> SourceRequest {
+        self.take_source_change().unwrap_or_else(|| req.source.clone())
     }
 
     pub fn take_le_codec_change(&self) -> Option<crate::le_request::LeRequest> {
@@ -2909,14 +2917,15 @@ impl Inner {
     /// of the running stack's CSIP and those kept with the bonds
     pub fn known_le_sets(&self, host: Option<&dyn Host>) -> crate::le_sets::KnownSets {
         let dir = &self.opts.config_dir;
-        let mut sets = crate::le_sets::KnownSets::of(crate::le_sets::load(dir));
-        for members in bt_store::le_sets::stored_sets(&crate::paths::pairing_dir(dir)) {
-            sets.add(members.iter().map(bt_api::addr_str), None);
-        }
-        for (id, members) in host.map(|h| h.le_known_sets()).unwrap_or_default() {
-            sets.add(members.iter().map(bt_api::addr_str), Some(id));
-        }
-        sets
+        let texts = |members: &[[u8; 6]]| members.iter().map(bt_api::addr_str).collect::<Vec<_>>();
+        let bonds = bt_store::le_sets::stored_sets(&crate::paths::pairing_dir(dir));
+        let stack = host.map(|h| h.le_known_sets()).unwrap_or_default();
+        crate::le_sets::KnownSets::known(
+            crate::le_sets::load(dir),
+            &crate::le_sets::public_addresses(dir),
+            bonds.iter().map(|m| texts(m)).collect(),
+            stack.iter().map(|(id, m)| (*id, texts(m))).collect(),
+        )
     }
 
     /// An LE Audio stream started: the coordinated set of its devices (its
@@ -2930,22 +2939,10 @@ impl Inner {
             true => host.le_devices().into_iter().filter(|d| streamed.contains(&d.id)).map(|d| d.addr.addr).collect(),
             false => Vec::new(),
         };
-        let mut members: Vec<String> = Vec::new();
-        for (_, set) in host.le_known_sets() {
-            if set.iter().any(|a| addrs.contains(a) || a == device) {
-                members.extend(set.iter().map(bt_api::addr_str));
-            }
-        }
-        if members.is_empty() {
-            return;
-        }
-        // Asked for under another address (an RPA before the bond): that
-        // one is the set's too
-        let asked = bt_api::addr_str(device);
-        if !members.iter().any(|m| m.eq_ignore_ascii_case(&asked)) {
-            members.push(asked);
-        }
-        match crate::le_sets::remember(&self.opts.config_dir, &members) {
+        let sets: Vec<Vec<[u8; 6]>> = host.le_known_sets().into_iter().map(|(_, set)| set).collect();
+        let Some(members) = learned_set(&sets, device, &addrs) else { return };
+        let sets: Vec<Vec<String>> = sets.iter().map(|s| s.iter().map(bt_api::addr_str).collect()).collect();
+        match crate::le_sets::remember(&self.opts.config_dir, &members, &sets) {
             Ok(true) => tracing::info!("LE Audio: coordinated set of {} members kept with the device", members.len()),
             Ok(false) => {}
             Err(e) => tracing::warn!("LE Audio: cannot keep the coordinated set: {e}"),
@@ -3060,6 +3057,23 @@ fn next_attempt(failure: InitFailure, attempt: u32, attempts: u32, port_reset: b
     } else {
         NextAttempt::AfterPortReset
     }
+}
+
+/// The members of the coordinated set a stream ran on, out of the stack's
+/// `sets`: the one with the `device` asked for, else the one with the
+/// `streamed` devices (none when those are in several). None: no set.
+fn learned_set(sets: &[Vec<[u8; 6]>], device: &[u8; 6], streamed: &[[u8; 6]]) -> Option<Vec<String>> {
+    let texts = |set: &[[u8; 6]]| set.iter().map(bt_api::addr_str).collect::<Vec<_>>();
+    if let Some(set) = sets.iter().find(|s| s.contains(device)) {
+        return Some(texts(set));
+    }
+    let mut with = sets.iter().filter(|s| s.iter().any(|a| streamed.contains(a)));
+    let set = with.next().filter(|_| with.next().is_none())?;
+    // Asked for under another address (an RPA before the bond): that one is
+    // the set's too
+    let mut members = texts(set);
+    members.push(bt_api::addr_str(device));
+    Some(members)
 }
 
 /// The error of a stack that did not start. A firmware loader's failure
@@ -3295,7 +3309,7 @@ impl Service {
             streamed: AtomicBool::new(false),
             waiting: AtomicBool::new(false),
             turned_off: AtomicBool::new(false),
-            source_change: Mutex::new(None),
+            source_change: Default::default(),
             repair_backup: Arc::new(Mutex::new(repairs)),
             session_devices: Mutex::new(Vec::new()),
             broadcast_change: Mutex::new(None),
@@ -4076,24 +4090,47 @@ impl Service {
         self.last_request.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.source.clone())
     }
 
+    /// The source a session holds, whether it streams, connects, reconnects or
+    /// waits for its headphones (None: no session runs, or it is stopping)
+    pub fn held_source(&self) -> Option<SourceRequest> {
+        if !self.is_running() || self.inner.stop_requested() {
+            return None;
+        }
+        self.follow_kept_source();
+        self.last_request.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.source.clone())
+    }
+
     /// Changes the source of the running stream (A2DP, LE Audio, Auracast):
     /// the link (the CIS, the BIGs) stays up. False when none is streaming
     /// (it connects or reconnects, a start or stop is under way) or LE
     /// Audio is to capture an application: the caller starts it again
     /// instead.
     pub fn change_source(&self, source: SourceRequest) -> bool {
+        self.change_source_when(source, || self.state() == StreamState::Streaming)
+    }
+
+    /// [`Service::change_source`] for a session in any state that holds a
+    /// source ([`Service::held_source`]): one that does not stream captures
+    /// the new source once it does. For a source whose device got another ID:
+    /// starting the session again would end its wait for the headphones.
+    pub fn move_source(&self, source: SourceRequest) -> bool {
+        self.change_source_when(source, || !self.inner.stop_requested())
+    }
+
+    fn change_source_when(&self, source: SourceRequest, takes_it: impl Fn() -> bool) -> bool {
         let Ok(_control) = self.control.try_lock() else { return false };
-        if !self.is_running() || self.state() != StreamState::Streaming {
+        if !self.is_running() || !takes_it() {
             return false;
         }
         self.follow_kept_source();
-        match self.last_request.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            Some(req) if req.le.is_none() => req.source = source.clone(),
+        let before = match self.last_request.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             // LE Audio captures no application
-            Some(req) if !matches!(source, SourceRequest::Application { .. }) => req.source = source.clone(),
+            Some(req) if req.le.is_none() || !matches!(source, SourceRequest::Application { .. }) => {
+                std::mem::replace(&mut req.source, source.clone())
+            }
             _ => return false,
-        }
-        *self.inner.source_change.lock().unwrap_or_else(|e| e.into_inner()) = Some(source);
+        };
+        self.inner.source_change.change(before, source);
         self.inner.tick.1.notify_all();
         true
     }
@@ -4197,6 +4234,39 @@ impl Service {
         *self.inner.voice_change.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(VoiceChange { mode, mic_output, voice_codec });
         self.inner.tick.1.notify_all();
+        true
+    }
+
+    /// The output the headset microphone of a classic session plays to,
+    /// whatever state the session is in (None: no session, or its microphone
+    /// is off)
+    pub fn held_mic_output(&self) -> Option<String> {
+        if !self.is_running() || self.inner.stop_requested() {
+            return None;
+        }
+        match self.last_request.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            Some(req) if req.le.is_none() && req.headset_mic.is_on() => req.mic_output.clone(),
+            _ => None,
+        }
+    }
+
+    /// The headset microphone's output moved to `output` (its device got
+    /// another ID) while the classic session connects, reconnects or waits for
+    /// its headphones: taken once it streams. False when it streams
+    /// ([`Service::set_headset_mic`]), none runs or its microphone is off.
+    pub fn move_mic_output(&self, output: &str) -> bool {
+        let Ok(_control) = self.control.try_lock() else { return false };
+        if !self.is_running() || self.inner.stop_requested() || self.state() == StreamState::Streaming {
+            return false;
+        }
+        let change = match self.last_request.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            Some(req) if req.le.is_none() && req.headset_mic.is_on() => {
+                req.mic_output = Some(output.to_owned());
+                VoiceChange { mode: req.headset_mic, mic_output: req.mic_output.clone(), voice_codec: req.voice_codec }
+            }
+            _ => return false,
+        };
+        *self.inner.voice_change.lock().unwrap_or_else(|e| e.into_inner()) = Some(change);
         true
     }
 
@@ -4446,12 +4516,6 @@ impl Service {
                 self.inner.notify(StreamState::Idle, Msg::new("status.ready"));
             }
             self.release_link();
-            // Now the session is stopped: no front left to hold, so drop any
-            // rear channels still waiting to be confirmed (5.1 on two
-            // adapters). Done here, under `control` and only when this ticket
-            // is still current, so a stale stop racing a fresh start cannot
-            // clear the new broadcast's gate (a quick Stop then Start).
-            crate::surround_rear::arm_gate(Vec::new());
         }
     }
 
@@ -4614,7 +4678,7 @@ impl Service {
         crate::mute_output::expect_session(false);
         // Saved in the profile, so in `req` too: left over from a session
         // that ended before it took it
-        self.inner.take_source_change();
+        self.inner.source_change.clear();
         self.inner.take_broadcast_change();
         self.inner.take_le_codec_change();
         self.inner.take_bitpool_change();
@@ -4638,6 +4702,7 @@ impl Service {
         let inner = self.inner.clone();
         let t = pipeline::path_thread::builder("session")
             .spawn(move || {
+                crate::capture_path::session_thread(inner.source_change.clone());
                 // A panic in the session must not take the process down: the
                 // state says what happened
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -5795,6 +5860,93 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_source_and_microphone_output_wait_for_the_session_to_stream() {
+        let s = service();
+        let device = |id: &str| SourceRequest::OutputDevice { id: id.into(), name: "Out".into(), auto_switch: false };
+        *s.last_request.lock().unwrap() =
+            Some(StreamRequest { source: device("{old}"), headset_mic: HeadsetMic::Auto, ..request() });
+        assert_eq!(s.held_source(), None);
+        assert!(!s.move_source(device("{new}")) && !s.move_mic_output("{new}"), "no session");
+        s.inner.running.store(true, Ordering::Release);
+        for state in [StreamState::Connecting, StreamState::Reconnecting, StreamState::Idle, StreamState::Streaming] {
+            s.last_request.lock().unwrap().as_mut().unwrap().source = device("{old}");
+            s.inner.notify(state, Msg::new("status.connected"));
+            assert_eq!(s.held_source(), Some(device("{old}")), "{state:?}");
+            assert!(s.move_source(device("{new}")), "{state:?}");
+            assert_eq!(s.held_source(), Some(device("{new}")), "{state:?}");
+            assert_eq!(s.inner.take_source_change(), Some(device("{new}")), "{state:?}");
+            let waits = state != StreamState::Streaming;
+            assert_eq!(s.move_mic_output("{mic}"), waits, "{state:?}");
+            let change = VoiceChange { mode: HeadsetMic::Auto, mic_output: Some("{mic}".into()), voice_codec: None };
+            assert_eq!(s.inner.take_voice_change(), waits.then_some(change), "{state:?}");
+        }
+        assert_eq!(s.last_request.lock().unwrap().as_ref().unwrap().mic_output.as_deref(), Some("{mic}"));
+        // Stopping: nothing holds a source any more
+        s.inner.stop.store(true, Ordering::Release);
+        assert_eq!((s.held_source(), s.held_mic_output()), (None, None));
+        assert!(!s.move_source(device("{old}")));
+    }
+
+    #[test]
+    fn two_services_keep_their_own_pending_change() {
+        let device = |id: &str| SourceRequest::OutputDevice { id: id.into(), name: "Out".into(), auto_switch: false };
+        let (a, b) = (service(), service());
+        for s in [&a, &b] {
+            *s.last_request.lock().unwrap() = Some(StreamRequest { source: device("{old}"), ..request() });
+            s.inner.running.store(true, Ordering::Release);
+            s.inner.notify(StreamState::Reconnecting, Msg::new("status.connected"));
+        }
+        assert!(a.move_source(device("{new}")));
+        assert_eq!(b.inner.source_change.current(&device("{old}")), device("{old}"));
+        assert_eq!(b.inner.take_source_change(), None);
+        assert_eq!(a.inner.source_change.current(&device("{old}")), device("{new}"));
+    }
+
+    /// A -> B -> A before the session took any, with a capture opened on B: a
+    /// session that skips a change to the source it holds ends on A
+    #[test]
+    fn a_source_that_went_there_and_back_is_captured_again() {
+        let device = |id: &str| SourceRequest::OutputDevice { id: id.into(), name: "Out".into(), auto_switch: false };
+        let s = service();
+        *s.last_request.lock().unwrap() = Some(StreamRequest { source: device("{a}"), ..request() });
+        s.inner.running.store(true, Ordering::Release);
+        s.inner.notify(StreamState::Reconnecting, Msg::new("status.connected"));
+        assert!(s.move_source(device("{b}")));
+        let mut source = device("{a}");
+        let mut captured = s.inner.source_change.current(&source);
+        assert_eq!(captured, device("{b}"));
+        assert!(s.move_source(device("{a}")));
+        // The broadcast's ticks
+        for _ in 0..3 {
+            if let Some(next) = s.inner.take_source_change().filter(|n| *n != source) {
+                captured = s.inner.source_change.current(&next);
+                source = next;
+            }
+        }
+        assert_eq!((source, captured), (device("{a}"), device("{a}")));
+        assert_eq!(s.held_source(), Some(device("{a}")));
+        // Back before anything was opened: nothing to do
+        assert!(s.move_source(device("{b}")) && s.move_source(device("{a}")));
+        assert_eq!(s.inner.take_source_change(), Some(device("{a}")));
+        assert_eq!(s.inner.take_source_change(), None);
+    }
+
+    /// le_stream's broadcast starts with the change that came since the start
+    #[test]
+    fn a_move_before_the_broadcast_starts_is_its_source() {
+        let device = |id: &str| SourceRequest::OutputDevice { id: id.into(), name: "Out".into(), auto_switch: false };
+        let s = service();
+        let req = StreamRequest { source: device("{old}"), ..request() };
+        *s.last_request.lock().unwrap() = Some(req.clone());
+        s.inner.running.store(true, Ordering::Release);
+        s.inner.notify(StreamState::Connecting, Msg::new("status.connected"));
+        assert_eq!(s.inner.starting_source(&req), device("{old}"));
+        assert!(s.move_source(device("{new}")));
+        assert_eq!(s.inner.starting_source(&req), device("{new}"));
+        assert_eq!(s.held_source(), Some(device("{new}")));
+    }
+
+    #[test]
     fn headset_mode_waits_for_a_short_control_holder_and_follows_off() {
         let s = std::sync::Arc::new(service());
         *s.last_request.lock().unwrap() = Some(StreamRequest { headset_mic: HeadsetMic::On, ..request() });
@@ -6311,6 +6463,20 @@ mod tests {
         );
         assert_eq!(found, 5);
         assert!(list.iter().all(|d| d.le_audio && d.audio && d.class_of_device == 0));
+    }
+
+    #[test]
+    fn a_stream_teaches_the_set_of_its_device_alone() {
+        const PRIVATE: [u8; 6] = [0x5A, 0, 0, 0, 0, 9];
+        let a = |n: u8| [0xC0, 0, 0, 0, 0, n];
+        let text = |addrs: &[[u8; 6]]| Some(addrs.iter().map(bt_api::addr_str).collect::<Vec<_>>());
+        // 1 left 2 for 3
+        let sets = [vec![a(1), a(3)], vec![a(2)]];
+        assert_eq!(learned_set(&sets, &a(1), &[a(1), a(2)]), text(&[a(1), a(3)]));
+        assert_eq!(learned_set(&sets, &a(2), &[]), text(&[a(2)]));
+        assert_eq!(learned_set(&sets, &PRIVATE, &[a(3), a(1)]), text(&[a(1), a(3), PRIVATE]));
+        assert_eq!(learned_set(&sets, &PRIVATE, &[a(1), a(2)]), None, "whose address it is, is not known");
+        assert_eq!(learned_set(&sets, &a(7), &[]), None);
     }
 
     fn no_sets() -> crate::le_sets::KnownSets {

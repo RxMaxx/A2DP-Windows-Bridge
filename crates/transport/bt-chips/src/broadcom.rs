@@ -8,8 +8,9 @@
 //! (`RAMPatchFileName`, a .hex file; [`ADAPTERS`]), and its install copies
 //! the files into System32\drivers. Everything below comes from those INFs,
 //! the .hex files and the driver binary; no other driver's source was used.
-//! A user's own .hcd in the firmware folder still goes BTstack's way (app.rs
-//! does not start this loader then).
+//! A user's own .hcd in the firmware folder goes before it: BTstack uploads
+//! that itself (bt-host does not start this loader then), BlueCaster's own
+//! stack with crate::broadcom_hcd.
 //!
 //! The .hex file is Intel HEX: records `:LLAAAATT<data>CC` with a checksum
 //! (the two's complement of the sum of the other bytes), type 00 (data at
@@ -1029,7 +1030,7 @@ pub fn from_windows_driver(name: &str) -> Option<Vec<u8>> {
     }
     let windows = std::env::var_os("SystemRoot").map(PathBuf::from)?;
     driver_files(&windows, name).iter().find_map(|path| {
-        let data = std::fs::read(path).ok().filter(|d| parse_hex(d).is_ok())?;
+        let data = driver_files::read(path).filter(|d| parse_hex(d).is_ok())?;
         tracing::info!(target: LOG_TARGET, "broadcom: {name} from Broadcom's driver ({}), {} bytes", file_name(path), data.len());
         driver_files::note_driver_file(name, path);
         Some(data)

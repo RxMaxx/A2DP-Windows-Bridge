@@ -72,7 +72,8 @@ pub static REALTEK_CHIPS: &[RealtekChip] = &[
 pub struct OemChipMapping {
     pub vid: u16,
     pub pid: u16,
-    /// Key into REALTEK_CHIPS
+    /// Key into REALTEK_CHIPS. For a chip not in there, a PID under Realtek's
+    /// VID that the firmware tables of both host stacks have for it.
     pub realtek_pid: u16,
 }
 
@@ -228,6 +229,24 @@ pub static OEM_TABLE: &[OemChipMapping] = &[
     OemChipMapping { vid: 0x2001, pid: 0x332A, realtek_pid: 0xB851 }, // RTL8851BU
     OemChipMapping { vid: 0x2FF8, pid: 0xB011, realtek_pid: 0xD723 }, // RTL8723DU
     OemChipMapping { vid: 0x7392, pid: 0xE611, realtek_pid: 0xB851 }, // RTL8851BU
+    // Older chips under a module or dongle maker's VID. BTstack's table has
+    // most of these PIDs, but no VIDs. 0489:E09E and 13D3:3581 are inferred:
+    // that table says only who makes them (Foxconn, AzureWave).
+    OemChipMapping { vid: 0x0489, pid: 0xE085, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x0489, pid: 0xE08B, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x0489, pid: 0xE09E, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x04F2, pid: 0xB49F, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x13D3, pid: 0x3410, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x13D3, pid: 0x3416, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x13D3, pid: 0x3459, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x13D3, pid: 0x3494, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x7392, pid: 0xA611, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x0B05, pid: 0x17DC, realtek_pid: 0x8821 }, // RTL8821A
+    OemChipMapping { vid: 0x13D3, pid: 0x3414, realtek_pid: 0x8821 }, // RTL8821A
+    OemChipMapping { vid: 0x13D3, pid: 0x3458, realtek_pid: 0x8821 }, // RTL8821A
+    OemChipMapping { vid: 0x13D3, pid: 0x3461, realtek_pid: 0x8821 }, // RTL8821A
+    OemChipMapping { vid: 0x13D3, pid: 0x3462, realtek_pid: 0x8821 }, // RTL8821A
+    OemChipMapping { vid: 0x13D3, pid: 0x3581, realtek_pid: 0xC821 }, // RTL8821CU
 ];
 
 /// A Realtek chip that neither BTstack's download nor crate::realtek_btnic
@@ -1156,11 +1175,24 @@ pub fn resolve_chip_pid(setting_pid: u16, fw_stem: &str, detected: impl IntoIter
 /// firmware stem of a chip known only by its files ("rtl8723bu" ->
 /// rtl8723bu_fw.bin / rtl8723bu_config.bin). None if there is no Realtek
 /// chip to load (another vendor, or Not Realtek).
+///
+/// The stem comes from the settings: one that could name a file outside the
+/// firmware folder ([`stem_stays_in_its_folder`]) is no choice.
 pub fn firmware_files(chip_pid: u16, fw_stem: &str) -> Option<(String, String)> {
     if let Some(c) = realtek_chip(chip_pid) {
         return Some((format!("{}.bin", c.fw_name), format!("{}.bin", c.cfg_name)));
     }
-    (!fw_stem.is_empty()).then(|| (format!("{fw_stem}_fw.bin"), format!("{fw_stem}_config.bin")))
+    (!fw_stem.is_empty() && stem_stays_in_its_folder(fw_stem))
+        .then(|| (format!("{fw_stem}_fw.bin"), format!("{fw_stem}_config.bin")))
+}
+
+/// Whether a firmware stem is a plain part of a file name: no folder, drive
+/// or stream. Firmware is code the adapter runs, and the Windows service
+/// reads it as SYSTEM.
+pub fn stem_stays_in_its_folder(fw_stem: &str) -> bool {
+    fw_stem.len() <= 64
+        && fw_stem != ".."
+        && fw_stem.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
 /// Signatures BTstack's Realtek loader checks (btstack_chipset_realtek.c):

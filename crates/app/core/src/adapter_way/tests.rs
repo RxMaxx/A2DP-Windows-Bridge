@@ -292,3 +292,39 @@ fn a_shared_adapter_goes_through_the_systems_driver_first() {
     // Not there
     assert_eq!(share("1234:5678", true, auto, ready), None);
 }
+
+/// Automatic's own pick is told beside the way in force
+#[test]
+fn the_way_automatic_picks_is_known_whatever_is_chosen() {
+    const INTEL: &str = r"USB\VID_8087&PID_0033\1-2";
+    let a = adapter(INTEL, 0x8087, 0x0033);
+    let os = FakeOs::default();
+    os.set_adapters(FakeAdapters {
+        usb: vec![a.device.clone()],
+        controllers: vec![controller("hci0", Some(INTEL), false), controller("hci1", None, false)],
+        may_open: Some(true),
+        ..Default::default()
+    });
+    for setting in [WaySetting::Auto, WaySetting::Direct, WaySetting::System] {
+        let joined = join_with(vec![a.clone()], &os, setting, Helper::Ready, &|_| true);
+        assert_eq!(joined[0].auto_way, Some(Way::System("hci0".into())), "{setting:?}");
+        let direct = setting == WaySetting::Direct;
+        assert_eq!(joined[0].way == Some(Way::Direct), direct, "{setting:?}");
+        // The one that is not on USB has one way
+        assert_eq!((&joined[1].way, &joined[1].auto_way), (&Some(Way::System("hci1".into())), &joined[1].way));
+        assert_eq!((direct_possible(&joined[0]), direct_possible(&joined[1])), (true, false));
+    }
+}
+
+#[test]
+fn a_microphone_the_systems_way_keeps_closed_leads_to_the_choice() {
+    let failed = || Msg::new("status.headset_mic_adapter_failed");
+    let on = |ids| SystemPick { controller: "hci0".into(), ids, instance_id: String::new() };
+    let key = |msg, p: Option<&SystemPick>| microphone_message(msg, p).key;
+    assert_eq!(key(failed(), Some(&on((0x8087, 0x0033)))), MIC_NEEDS_DIRECT);
+    // Opened directly already, or no way to open it so
+    assert_eq!(key(failed(), None), failed().key);
+    assert_eq!(key(failed(), Some(&on((0, 0)))), failed().key);
+    // The headphones' own failure stays theirs
+    assert_eq!(key(Msg::new("status.headset_mic_failed"), Some(&on((0x8087, 0x0033)))), "status.headset_mic_failed");
+}

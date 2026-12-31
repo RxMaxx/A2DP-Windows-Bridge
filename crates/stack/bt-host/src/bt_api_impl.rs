@@ -254,10 +254,6 @@ impl Pairing for BtHost {
         BtHost::forget_le_bond(self, addr)
     }
 
-    fn forget_le_bond_running(&self, addr: [u8; 6]) -> bool {
-        BtHost::forget_le_bond_running(self, addr)
-    }
-
     fn forget_link_key_only(&self, addr: [u8; 6]) -> bool {
         BtHost::forget_link_key_only(self, addr)
     }

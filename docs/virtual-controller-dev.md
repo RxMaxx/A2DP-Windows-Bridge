@@ -45,6 +45,7 @@ free port. These options apply to the preceding `--controller`:
 | `--le-iso-buffers BYTES PACKETS` | The adapter supports LE Audio streams and has these buffers for their data. Without this option, the adapter does not support LE Audio streams. |
 | `--le-iso-delay MS` | How long a buffer for LE Audio data stays occupied after the data is sent. The default is 0. The flush timeout that the adapter reports includes this delay. |
 | `--sco-buffers BYTES PACKETS` | The adapter supports voice connections (SCO and eSCO) and has these buffers for their data. Without this option, the adapter does not support voice. |
+| `--sco-clock-ppm N` | Voice data moves faster than the PC's clock by this many millionths, or slower if N is negative. The default is 0. |
 | `--company ID` | Sets the maker of the adapter's chip, as a Bluetooth company ID. The default is `0xFFFF`. |
 | `--link-quality N` | Sets the link quality that the adapter reports, from 0 to 255. The default is 255. |
 | `--first-answer-delay MS` | Delays the adapter's answer to the first command after a program connects, in milliseconds. Commands that arrive during the delay are answered afterwards, in order. Use this option to test an adapter that is slow to answer HCI Reset. The default is 0. |

@@ -882,7 +882,9 @@ impl Stack {
         // SAFETY: on the BTstack thread, after hci_init; the buffer lives for
         // the call and the transport copies it.
         let status = unsafe { ffi::hci_send_cmd_packet(copy.as_mut_ptr(), copy.len() as c_int) };
-        tracing::debug!(target: "btstack", "raw command {packet:02X?}: 0x{status:02X}");
+        // Not its parameters: a vendor's command can carry a key
+        let opcode = packet.get(..2).map(|o| u16::from_le_bytes([o[0], o[1]]));
+        tracing::debug!(target: "btstack", "raw command {opcode:04X?}, {} octet(s): 0x{status:02X}", packet.len());
         status
     }
 

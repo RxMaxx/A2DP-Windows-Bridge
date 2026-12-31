@@ -24,8 +24,7 @@ use test_signal::Signal;
 
 /// The output device the session starts with
 const SPEAKERS: &str = "test-speakers";
-/// Long, for a busy machine: after a stall of 100 ms the microphone's drift
-/// control takes 40 s to bring the queue back, dropping a few samples at a time
+/// Long, for a busy machine
 const WAIT: Duration = Duration::from_secs(60);
 
 /// One test at a time: they share the default device. None outside a session.
@@ -38,6 +37,20 @@ fn session() -> Option<MutexGuard<'static, ()>> {
     let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     default_is(SPEAKERS);
     Some(one)
+}
+
+/// Every `block` of `side` has `hz` at half of full scale, and at most `most`
+/// of its power in anything else. Err: what the first other one has.
+fn is_tone(side: &[f32], hz: f64, block: usize, most: f64) -> Result<(), String> {
+    side.chunks_exact(block).try_for_each(|side| {
+        let heard = amplitude(side, hz);
+        let power = side.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / side.len() as f64;
+        let rest = (power - heard.powi(2) / 2.0).abs() / power.max(1e-9);
+        if (heard - 0.5).abs() < 0.01 && rest < most {
+            return Ok(());
+        }
+        Err(format!("{hz} Hz at {heard:.3}, share of the rest {rest:.2e}"))
+    })
 }
 
 struct Recorder(Arc<Mutex<[Vec<f32>; 2]>>);
@@ -91,11 +104,11 @@ impl Recording {
     /// gap or a click
     #[track_caller]
     fn plays(&self, hz: f64) {
-        self.plays_in([hz, hz], RATE as usize / 2, 1e-4);
+        self.plays_stereo([hz, hz]);
     }
 
     /// The same with a tone per channel, looked at in blocks of 10 ms: the
-    /// stereo playout corrects the clock by changing the speed slightly, so
+    /// renders follow the device's clock by changing the speed slightly, so
     /// the tone does not keep its phase for half a second
     #[track_caller]
     fn plays_stereo(&self, tones: [f64; 2]) {
@@ -111,17 +124,9 @@ impl Recording {
         let end = Instant::now() + WAIT;
         while Instant::now() < end {
             let sides = self.next();
-            let clean = sides.iter().zip(tones).all(|(side, hz)| {
-                side.chunks_exact(block).all(|side| {
-                    let heard = amplitude(side, hz);
-                    let power = side.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / side.len() as f64;
-                    let rest = (power - heard.powi(2) / 2.0).abs() / power.max(1e-9);
-                    last = format!("{hz} Hz at {heard:.3}, share of the rest {rest:.2e}");
-                    (heard - 0.5).abs() < 0.01 && rest < most
-                })
-            });
-            if clean {
-                return;
+            match sides.iter().zip(tones).try_for_each(|(side, hz)| is_tone(side, hz, block, most)) {
+                Ok(()) => return,
+                Err(e) => last = e,
             }
         }
         panic!("no clean {tones:?}: {last}\n{}", pw("pw-link", &["--links"]));
@@ -379,9 +384,12 @@ fn pw_record(target: Option<&str>) -> Vec<f32> {
     file[44..].as_chunks::<2>().0.iter().map(|&b| f32::from(i16::from_le_bytes(b)) / 32_768.0).collect()
 }
 
-/// Whether some half second of `heard` is a 1 kHz tone at half of full scale
+/// Whether some half second of `heard` is a 1 kHz tone at half of full scale,
+/// without a gap or a click. In blocks of 10 ms, as in
+/// [`Recording::plays_stereo`]: the microphone changes its speed slightly, too.
 fn has_tone(heard: &[f32]) -> bool {
-    heard.as_chunks::<{ RATE as usize / 2 }>().0.iter().any(|part| (amplitude(part, 1000.0) - 0.5).abs() < 0.02)
+    let halves = heard.as_chunks::<{ RATE as usize / 2 }>().0;
+    halves.iter().any(|part| is_tone(part, 1000.0, RATE as usize / 100, 1e-2).is_ok())
 }
 
 fn microphone_exists() -> bool {

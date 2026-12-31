@@ -285,7 +285,7 @@ impl<P: EndpointProvider> VolumeSyncer<P> {
             }
         }
         if windows != last_windows {
-            tracing::info!(
+            tracing::debug!(
                 "volume sync: Windows -> headphones {windows} ({}%), was {last_windows}, headphones at {hp}",
                 percent(windows)
             );
@@ -310,7 +310,7 @@ impl<P: EndpointProvider> VolumeSyncer<P> {
     /// The headphones' buttons or gestures, or the app's slider: Windows
     /// follows, and shows its volume indicator if the setting asks for it
     fn follow_headphones(&mut self, hp: u8, windows: u8, last_headphones: u8, now: Instant) {
-        tracing::info!(
+        tracing::debug!(
             "volume sync: headphones -> Windows {hp} ({}%), was {last_headphones}, Windows at {windows}",
             percent(hp)
         );

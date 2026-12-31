@@ -302,7 +302,7 @@ En Linux no hace falta instalar ningún controlador. BlueCaster puede usar un ad
 Empiece por el controlador del sistema, que funciona con la mayoría de los adaptadores. Si prepara las dos formas, BlueCaster elige según el chip del adaptador:
 
 - **El chip no necesita firmware:** BlueCaster usa el adaptador directamente.
-- **El chip necesita firmware:** BlueCaster usa el controlador del sistema, que ya ha cargado el firmware. Para usar el micrófono de los auriculares con un adaptador de este tipo, añada `--adapter-way direct`.
+- **El chip necesita firmware:** BlueCaster usa el controlador del sistema, que ya ha cargado el firmware. Para usar el micrófono de los auriculares con un adaptador de este tipo, cambie **Adaptador > Acceso al adaptador** a **Directo** o añada `--adapter-way direct`.
 
 Ninguna de las dos formas se ha probado todavía con LE Audio en adaptadores reales.
 
@@ -419,7 +419,7 @@ Mientras BlueCaster se ejecuta en segundo plano, otros programas pueden controla
 
 ### Elegir el adaptador {#linux-choose-adapter}
 
-Si su equipo tiene varios adaptadores, elija uno con `-u`. Para elegir cómo usa BlueCaster el adaptador, añada `--adapter-way`. Ambas opciones funcionan con `--cli` y cuando BlueCaster [se ejecuta en segundo plano](integration#socket).
+Si su equipo tiene varios adaptadores, elija uno con `-u`. Para elegir cómo usa BlueCaster el adaptador, añada `--adapter-way` o, en la ventana, cambie **Adaptador > Acceso al adaptador**. Ambas opciones de línea de comandos funcionan con `--cli` y cuando BlueCaster [se ejecuta en segundo plano](integration#socket).
 
 | Opción | Efecto |
 |:--|:--|

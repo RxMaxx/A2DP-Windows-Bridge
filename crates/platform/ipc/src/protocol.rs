@@ -235,6 +235,16 @@ pub struct AdapterInfo {
     #[ts(optional = nullable)]
     #[serde(default)]
     pub way: Option<AdapterWay>,
+    /// The way that Automatic picks for it (Settings::adapter_way "auto"),
+    /// also while another one is chosen; None as for `way`
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub way_auto: Option<AdapterWay>,
+    /// BlueCaster could open the adapter itself if the user chose that way:
+    /// only then a headset microphone can work with it. False on a system
+    /// with one way, and from a core that does not tell.
+    #[serde(default)]
+    pub direct_possible: bool,
 }
 
 /// "0BDA:A729": an adapter's USB ID as every text shows it. None for an
@@ -574,6 +584,12 @@ pub struct AdapterState {
     /// or keyboard: Home suggests moving the adapter while the link is poor
     #[serde(default)]
     pub near_receiver: Vec<String>,
+    /// The way to the adapters that the command line set in place of
+    /// Settings::adapter_way ("auto", "direct" or "system"), until the core
+    /// ends; None: the setting counts
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub way_forced: Option<String>,
 }
 
 /// Where the shared radio is (AdapterState::shared_radio)
@@ -1126,8 +1142,12 @@ pub struct SourceInfo {
     /// Nothing to capture for now: an application capture's application is
     /// not running (the stream sends silence until it starts), or another
     /// app holds the device exclusively and the device has no recording side
-    /// to capture instead
+    /// to capture instead, or the device cannot be opened (`unavailable`)
     pub waiting: bool,
+    /// With `waiting`: the device cannot be opened, and not because another app
+    /// holds it exclusively. BlueCaster keeps trying.
+    #[serde(default)]
+    pub unavailable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
@@ -3603,6 +3623,10 @@ pub struct Snapshot {
     /// yet (diag.crashes_seen), newest first
     #[serde(default)]
     pub crashes: Vec<CrashReport>,
+    /// The service's data that others could change was moved to these
+    /// folders and is not used any more (until app.set_aside_seen)
+    #[serde(default)]
+    pub data_set_aside: Vec<String>,
     /// The headphones that play have worked without trouble for a while and
     /// were not reported yet: Home asks for a device report
     /// (report.works_answered, Settings.ask_device_report)
@@ -4535,6 +4559,9 @@ pub enum Event {
     Verbose(Option<VerboseState>),
     /// Crash reports appeared or were dismissed (state, crashes)
     Crashes(Vec<CrashReport>),
+    /// The notice of the service's data set aside was dismissed (state,
+    /// data_set_aside)
+    DataSetAside(Vec<String>),
     /// Home's question for a device report came or went (state,
     /// works_report)
     WorksReport(Option<WorksReport>),
@@ -5539,6 +5566,10 @@ pub enum Method {
     /// shown again, newer ones are -> null
     #[serde(rename = "diag.crashes_seen")]
     DiagCrashesSeen,
+    /// The notice of the service's data set aside (state, data_set_aside)
+    /// was dismissed -> null
+    #[serde(rename = "app.set_aside_seen")]
+    AppSetAsideSeen,
     /// The question for a device report (state, works_report) was answered
     /// or dismissed: not asked again for these headphones and codecs -> null
     #[serde(rename = "report.works_answered")]
@@ -7866,6 +7897,7 @@ mod tests {
             v1_running: false,
             verbose: None,
             crashes: Vec::new(),
+            data_set_aside: Vec::new(),
             works_report: None,
             audio_endpoints: 0,
             vendors: Vec::new(),

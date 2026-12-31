@@ -158,7 +158,11 @@ LC3-SWB, that tone is a set of prepared frames in `src/voice_frames.rs`,
 because the headphones have no voice codec. The headphones check the audio that
 BlueCaster sends:
 
-- With CVSD, 90% of the last 3 seconds must be the test tone.
+- With CVSD, 90% of the last 3 seconds must be the test tone. The runner also
+  checks the received voice data (`sink.pklg`): the tone must be unbroken from
+  its first sound to its last. Up to two silent gaps are allowed, because a busy
+  PC can cause them. `cvsd-roundtrip` skips this check because its voice link
+  closes during the test.
 - With mSBC and LC3-SWB, the frame headers must be in sequence. At most 2% may
   be wrong.
 

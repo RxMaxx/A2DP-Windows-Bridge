@@ -20,7 +20,7 @@ BlueCaster LE: client 1: read 2b99 -> 00000000
 BlueCaster LE: client 1: read 2b9a -> 00
 BlueCaster LE: client 1: read 2b9b -> 00
 BlueCaster LE: client 1: read 2ba3 -> 02
-BlueCaster LE: client 1: read 2ba5 -> 33180000
+BlueCaster LE: client 1: read 2ba5 -> 3f180000
 BlueCaster LE: client 1: read 2bba -> 01
 BlueCaster LE: client 1: subscribed
 BlueCaster LE: client 1: told 2ba3 01

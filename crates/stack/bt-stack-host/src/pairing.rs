@@ -83,12 +83,6 @@ impl Pairing for StackHost {
         self.bonds.forget(&addr)
     }
 
-    fn forget_le_bond_running(&self, addr: [u8; 6]) -> bool {
-        // One stack, one bonds store: no other adapters' files to leave alone
-        self.forget_set(addr);
-        self.bonds.forget(&addr)
-    }
-
     fn forget_link_key_only(&self, addr: [u8; 6]) -> bool {
         self.keys.forget(addr, self.local());
         true

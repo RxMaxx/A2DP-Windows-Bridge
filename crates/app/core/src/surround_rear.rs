@@ -21,8 +21,8 @@ use le_audio::broadcast::{self, BroadcastConfig, BroadcastLayout};
 use serde::{Deserialize, Serialize};
 
 pub use auracast::rear::{
-    REAR_WAIT, RearState, arm_gate, ask_rear_restart, confirm_gate, expect_rear, gate_pending, one_stream, own_part,
-    own_part_of_change, rear_restart_gen, rear_state, sync_gate,
+    REAR_WAIT, RearState, arm_gate, ask_rear_restart, confirm_gate, current_start, drop_gate_of, expect_rear,
+    gate_pending, one_stream, own_part, own_part_of_change, rear_restart_gen, rear_state, sync_gate,
 };
 pub(crate) use auracast::rear::{WireConfig, rear_ended, set_rear, wanted_rear};
 

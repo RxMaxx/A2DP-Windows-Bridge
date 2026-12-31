@@ -60,8 +60,10 @@ struct Sessions {
 
 impl Global for Sessions {}
 
-fn stream_of(core: &Entity<Core>, cx: &App) -> StreamStatus {
-    core.read(cx).snap().map(|s| s.stream.clone()).unwrap_or_default()
+/// The core's stream; None until its state is here (it starts, or the
+/// connection to it is new)
+fn stream_of(core: &Entity<Core>, cx: &App) -> Option<StreamStatus> {
+    core.read(cx).snap().map(|s| s.stream.clone())
 }
 
 fn session(core: &Entity<Core>, cx: &mut App) -> Entity<AuracastSession> {
@@ -70,7 +72,8 @@ fn session(core: &Entity<Core>, cx: &mut App) -> Entity<AuracastSession> {
     }
     let session = cx.new(|cx| {
         let follow = cx.observe(core, |this: &mut AuracastSession, core, cx| {
-            let st = stream_of(&core, cx);
+            // Not idle: a broadcast of ours may still run
+            let Some(st) = stream_of(&core, cx) else { return };
             let before = this.s.clone();
             this.s.follow(&st);
             if this.s != before {
@@ -190,6 +193,9 @@ impl Auracast {
         let audio_key = ui::audio_devices_key(core.read(cx).snap());
         let subs = vec![
             cx.observe(&core, |this: &mut Self, core, cx| {
+                if core.read(cx).snap().is_none() {
+                    return;
+                }
                 let key = ui::audio_devices_key(core.read(cx).snap());
                 if key != this.audio_key {
                     this.audio_key = key;
@@ -345,7 +351,7 @@ impl Auracast {
     }
 
     fn stream(&self, cx: &App) -> StreamStatus {
-        stream_of(&self.core, cx)
+        stream_of(&self.core, cx).unwrap_or_default()
     }
 
     /// classic.status read: the choice of the tab the first time
@@ -409,8 +415,9 @@ impl Auracast {
                 source: sent.source,
                 source_id: sent.source_id,
                 source_name: sent.source_name,
-                // Start the four speakers and Windows at the master slider
-                volume: self.volume.read(cx).preset(),
+                // Start the four speakers and Windows at the master slider;
+                // while nobody set it, each keeps its own volume
+                volume: self.volume.read(cx).chosen(),
             }
         };
         self.classic_asking = true;
@@ -505,6 +512,9 @@ impl Auracast {
     /// The mixer shows with a matrix, its fronts' EQ and width without; it
     /// reads its state again when the rear or the broadcast's state changes
     fn sync_mixer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.core.read(cx).snap().is_none() {
+            return;
+        }
         let st = self.stream(cx);
         let s = self.session.read(cx);
         let live = s.s.live(&st);
@@ -569,8 +579,9 @@ impl Auracast {
                     s.s.mine = false;
                 }
                 s.s.asking = false;
-                let st = stream_of(&core, cx);
-                s.s.follow(&st);
+                if let Some(st) = stream_of(&core, cx) {
+                    s.s.follow(&st);
+                }
                 cx.notify();
             });
         })
@@ -586,7 +597,11 @@ impl Auracast {
         if self.classic_on || !self.session.read(cx).s.live(&st) {
             return;
         }
-        let method = if self.restart_both { Method::AuracastRestartBoth } else { Method::AuracastRestart };
+        let method = if self.restart_both && self.session.read(cx).choices.two_halves() {
+            Method::AuracastRestartBoth
+        } else {
+            Method::AuracastRestart
+        };
         let task = app::run(app::request::<bool>(method, cx), cx);
         cx.spawn(async move |_, _cx: &mut AsyncApp| {
             let _ = task.await;
@@ -864,21 +879,21 @@ impl Render for Auracast {
                         .tooltip(t("ui.dev.auracast_restart_hint"))
                         .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
                 )
-                .child(
-                    div()
-                        .id("auracast-restart-both-wrap")
-                        .tooltip(crate::ui::stream::tip(t("ui.dev.auracast_restart_both_hint")))
-                        .child(ui::check(
-                            "auracast-restart-both",
-                            t("ui.dev.auracast_restart_both"),
-                            both,
-                            s.asking || waiting_front,
-                            move |v: &bool, _, cx| {
-                                let v = *v;
-                                let _ = this.update(cx, |this, _| this.restart_both = v);
-                            },
-                        )),
-                )
+                .children(c.two_halves().then(|| {
+                    ui::check(
+                        "auracast-restart-both",
+                        t("ui.dev.auracast_restart_both"),
+                        both,
+                        s.asking || waiting_front,
+                        move |v: &bool, _, cx| {
+                            let v = *v;
+                            let _ = this.update(cx, |this, cx| {
+                                this.restart_both = v;
+                                cx.notify();
+                            });
+                        },
+                    )
+                }))
         });
         let action = div().flex().items_center().gap(theme::S2).children(restart).child(start);
 
@@ -1403,39 +1418,30 @@ impl Auracast {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| named(a, n))
         };
-        // The pickers list the speakers by name (case-insensitive)
-        let by_name = |mut v: Vec<(String, String)>| {
-            v.sort_by_key(|a| a.1.to_lowercase());
-            v
+        // Classic surround plays A2DP, so the classic (not LE Audio) side. The
+        // full list: saved classic speakers plus any a scan found (rssi), so
+        // one not paired yet can still be picked and pairs on its first
+        // connection.
+        let speakers_here = || {
+            snap.devices
+                .iter()
+                .filter(|d| !d.le_audio && d.audio && (d.saved || d.rssi.is_some()))
+                .map(|d| (d.address.as_str(), d.name.as_str()))
         };
-        // Classic surround plays A2DP, so the classic (not LE Audio) side,
-        // one entry per address (a dual-mode device is saved on both sides)
-        let front: Vec<(String, String)> = {
-            let mut seen = std::collections::HashSet::new();
-            by_name(
-                snap.devices
-                    .iter()
-                    .filter(|d| d.saved && d.audio && !d.le_audio)
-                    .filter(|d| seen.insert(d.address.to_ascii_lowercase()))
-                    .map(|d| (d.address.clone(), named(&d.address, &d.name)))
-                    .collect(),
-            )
-        };
+        let front = crate::ui::classic_speakers::choices(speakers_here());
         // The rear's stereo device on this adapter: from this adapter's
         let here = st.config.rear_here();
-        let rear: Vec<(String, String)> = if here {
+        // The full list to choose a rear speaker from: any the second adapter
+        // saved or found itself, plus the speakers the fronts offer. One not
+        // paired on that adapter yet pairs on its first connection.
+        let rear = if here {
             front.clone()
         } else {
-            {
-                let mut seen = std::collections::HashSet::new();
-                by_name(
-                    st.rear_devices
-                        .iter()
-                        .filter(|d| seen.insert(d.address.to_ascii_lowercase()))
-                        .map(|d| (d.address.clone(), main_name(&d.address, &d.name)))
-                        .collect(),
-                )
-            }
+            // Named as on the main saved list, else as on the second adapter
+            let saved = snap.devices.iter().filter(|d| !d.le_audio && d.audio && d.saved);
+            let saved = saved.map(|d| (d.address.as_str(), d.name.as_str()));
+            let there = st.rear_devices.iter().chain(&st.rear_found).map(|d| (d.address.as_str(), d.name.as_str()));
+            crate::ui::classic_speakers::choices(saved.chain(there).chain(speakers_here()))
         };
         let pick = |id: &'static str,
                     label: &'static str,

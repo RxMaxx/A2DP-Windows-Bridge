@@ -147,6 +147,11 @@ fn media_info(player: Option<&Player>) -> MediaInfo {
         updated_ms: mcp_model::now_ms().max(1),
         rate: p.rate,
         can_seek: p.can_seek,
+        // MPRIS has neither fast forward nor rewind, nor says that a player
+        // seeks
+        seeking_speed: 0,
+        can_fast_forward: false,
+        can_rewind: false,
         track: track.finish() as u32,
     }
 }

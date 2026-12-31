@@ -88,6 +88,7 @@ impl Emulator {
                 company: c.company.unwrap_or(usual.company),
                 link_quality: c.link_quality.unwrap_or(usual.link_quality),
                 sco: c.sco,
+                sco_clock_ppm: c.sco_clock_ppm,
                 first_answer_after: c.first_answer_after,
                 ..usual
             };
