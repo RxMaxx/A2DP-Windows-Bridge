@@ -8,8 +8,8 @@ use bt_api::{FirmwareFailure, InitFailure};
 use bt_chips::bringup::{ChipLoader, LoadError, LoaderHook};
 use bt_chips::chips::company_name;
 use bt_chips::{
-    atheros, broadcom, driver_facts, driver_files, firmware_pick, intel, mediatek, mtk_command, mtk_debug_steps,
-    qualcomm, realtek_btnic, realtek_common,
+    atheros, broadcom, broadcom_hcd, driver_facts, driver_files, firmware_pick, intel, mediatek, mtk_command,
+    mtk_debug_steps, qualcomm, realtek_btnic, realtek_common,
 };
 use bt_stack::{LoadFailure, LoaderSetup};
 
@@ -36,6 +36,9 @@ pub enum ChipFirmware {
     Broadcom {
         marks: Option<Arc<dyn broadcom::PatchMarks>>,
     },
+    /// The user's own patch for a Broadcom adapter
+    /// ([`broadcom_hcd::find`])
+    BroadcomHcd(PathBuf),
 }
 
 /// The firmware an adapter gets before it is set up
@@ -92,6 +95,7 @@ impl Firmware {
             ChipFirmware::Realtek(chosen) => {
                 Box::new(realtek_common::Loader::new(files(realtek_common::SOURCE), chosen))
             }
+            ChipFirmware::BroadcomHcd(file) => Box::new(broadcom_hcd::Loader::new(file)),
             ChipFirmware::Broadcom { marks } => {
                 let loader = broadcom::Loader::new(files(broadcom::SOURCE));
                 Box::new(match marks {

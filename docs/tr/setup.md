@@ -302,7 +302,7 @@ Linux'ta sürücü yüklemeniz gerekmez. BlueCaster bir bağdaştırıcıyı iki
 En çok bağdaştırıcıyla çalışan sistem sürücüsüyle başlayın. İki yolu da kurarsanız BlueCaster, bağdaştırıcının yongasına göre seçim yapar:
 
 - **Yonga üretici yazılımı gerektirmiyorsa:** BlueCaster bağdaştırıcıyı doğrudan kullanır.
-- **Yonga üretici yazılımı gerektiriyorsa:** BlueCaster, üretici yazılımını zaten yüklemiş olan sistem sürücüsünü kullanır. Böyle bir bağdaştırıcıyla kulaklık seti mikrofonunu kullanmak için `--adapter-way direct` seçeneğini ekleyin.
+- **Yonga üretici yazılımı gerektiriyorsa:** BlueCaster, üretici yazılımını zaten yüklemiş olan sistem sürücüsünü kullanır. Böyle bir bağdaştırıcıyla kulaklık seti mikrofonunu kullanmak için **Bağdaştırıcılar > Bağdaştırıcı erişimi** ayarını **Doğrudan** yapın veya `--adapter-way direct` seçeneğini ekleyin.
 
 İki yol da henüz gerçek bağdaştırıcılarda LE Audio ile test edilmedi.
 
@@ -419,7 +419,7 @@ BlueCaster arka planda çalışırken diğer programlar BlueCaster'ı [yuvası](
 
 ### Bağdaştırıcıyı seçme {#linux-choose-adapter}
 
-Bilgisayarınızda birden fazla bağdaştırıcı varsa `-u` ile birini seçin. BlueCaster'ın bağdaştırıcıyı nasıl kullanacağını seçmek için `--adapter-way` ekleyin. Her iki seçenek de `--cli` ile ve BlueCaster [arka planda çalışırken](integration#socket) kullanılabilir.
+Bilgisayarınızda birden fazla bağdaştırıcı varsa `-u` ile birini seçin. BlueCaster'ın bağdaştırıcıyı nasıl kullanacağını seçmek için `--adapter-way` ekleyin veya pencerede **Bağdaştırıcılar > Bağdaştırıcı erişimi** ayarını değiştirin. Her iki komut satırı seçeneği de `--cli` ile ve BlueCaster [arka planda çalışırken](integration#socket) kullanılabilir.
 
 | Seçenek | Etkisi |
 |:--|:--|

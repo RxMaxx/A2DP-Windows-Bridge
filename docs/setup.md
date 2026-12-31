@@ -301,7 +301,7 @@ You do not need to install a driver on Linux. BlueCaster can use an adapter in t
 Start with the system's driver, which works with the most adapters. If you set up both, BlueCaster chooses based on the adapter's chip:
 
 - **The chip needs no firmware:** BlueCaster uses the adapter directly.
-- **The chip needs firmware:** BlueCaster uses the system's driver, which has already loaded the firmware. To use the headset microphone with such an adapter, add `--adapter-way direct`.
+- **The chip needs firmware:** BlueCaster uses the system's driver, which has already loaded the firmware. To use the headset microphone with such an adapter, set **Adapters > Adapter access** to **Direct** or add `--adapter-way direct`.
 
 Neither way has been tested with LE Audio on real adapters yet.
 
@@ -418,7 +418,7 @@ While BlueCaster runs in the background, other programs can control BlueCaster t
 
 ### Choosing the adapter {#linux-choose-adapter}
 
-If your computer has several adapters, choose one with `-u`. To choose how BlueCaster uses the adapter, add `--adapter-way`. Both options work with `--cli` and when BlueCaster [runs in the background](integration#socket).
+If your computer has several adapters, choose one with `-u`. To choose how BlueCaster uses the adapter, add `--adapter-way` or, in the window, change **Adapters > Adapter access**. Both command-line options work with `--cli` and when BlueCaster [runs in the background](integration#socket).
 
 | Option | Effect |
 |:-------|:-------|

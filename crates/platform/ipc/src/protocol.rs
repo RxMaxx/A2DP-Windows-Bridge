@@ -235,6 +235,16 @@ pub struct AdapterInfo {
     #[ts(optional = nullable)]
     #[serde(default)]
     pub way: Option<AdapterWay>,
+    /// The way that Automatic picks for it (Settings::adapter_way "auto"),
+    /// also while another one is chosen; None as for `way`
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub way_auto: Option<AdapterWay>,
+    /// BlueCaster could open the adapter itself if the user chose that way:
+    /// only then a headset microphone can work with it. False on a system
+    /// with one way, and from a core that does not tell.
+    #[serde(default)]
+    pub direct_possible: bool,
 }
 
 /// "0BDA:A729": an adapter's USB ID as every text shows it. None for an
@@ -574,6 +584,12 @@ pub struct AdapterState {
     /// or keyboard: Home suggests moving the adapter while the link is poor
     #[serde(default)]
     pub near_receiver: Vec<String>,
+    /// The way to the adapters that the command line set in place of
+    /// Settings::adapter_way ("auto", "direct" or "system"), until the core
+    /// ends; None: the setting counts
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub way_forced: Option<String>,
 }
 
 /// Where the shared radio is (AdapterState::shared_radio)
@@ -1126,8 +1142,12 @@ pub struct SourceInfo {
     /// Nothing to capture for now: an application capture's application is
     /// not running (the stream sends silence until it starts), or another
     /// app holds the device exclusively and the device has no recording side
-    /// to capture instead
+    /// to capture instead, or the device cannot be opened (`unavailable`)
     pub waiting: bool,
+    /// With `waiting`: the device cannot be opened, and not because another app
+    /// holds it exclusively. BlueCaster keeps trying.
+    #[serde(default)]
+    pub unavailable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]

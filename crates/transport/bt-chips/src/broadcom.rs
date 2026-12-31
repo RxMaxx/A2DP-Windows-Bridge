@@ -8,8 +8,9 @@
 //! (`RAMPatchFileName`, a .hex file; [`ADAPTERS`]), and its install copies
 //! the files into System32\drivers. Everything below comes from those INFs,
 //! the .hex files and the driver binary; no other driver's source was used.
-//! A user's own .hcd in the firmware folder still goes BTstack's way (app.rs
-//! does not start this loader then).
+//! A user's own .hcd in the firmware folder goes before it: BTstack uploads
+//! that itself (bt-host does not start this loader then), BlueCaster's own
+//! stack with crate::broadcom_hcd.
 //!
 //! The .hex file is Intel HEX: records `:LLAAAATT<data>CC` with a checksum
 //! (the two's complement of the sum of the other bytes), type 00 (data at

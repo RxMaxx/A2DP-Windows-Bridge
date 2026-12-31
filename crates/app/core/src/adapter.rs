@@ -33,6 +33,8 @@ pub struct Adapter {
     pub from_driver: Option<driver_package::Identified>,
     /// The way to it where there are two (Linux); None: this system has one
     pub way: Option<Way>,
+    /// The way that Automatic picks, whatever Settings::adapter_way says
+    pub auto_way: Option<Way>,
 }
 
 impl Adapter {
@@ -194,6 +196,7 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
                 vendor,
                 from_driver: None,
                 way: None,
+                auto_way: None,
             })?;
             // An ID no table knows: the driver packages as far as read (a
             // first call starts reading them; the list after it has them)
@@ -1621,6 +1624,7 @@ mod tests {
                 display_name: chips::display_name(vid, pid, realtek_pid, vendor),
                 from_driver: None,
                 way: None,
+                auto_way: None,
             };
             from_driver_package(&mut a, &index);
             a
@@ -1732,6 +1736,7 @@ mod tests {
                 display_name: String::new(),
                 from_driver: None,
                 way: None,
+                auto_way: None,
                 device,
             };
             for c in [class(0xFF, 0xFF, 0), class(0xFF, 0xFF, 0xFF), class(0x02, 0x06, 0)] {
@@ -1842,6 +1847,7 @@ mod tests {
             display_name: String::new(),
             from_driver: None,
             way: None,
+            auto_way: None,
         };
         let intel = adapter(device(0x8087, 0x0033, None));
         let realtek = adapter(device(0x0BDA, 0x8771, None));
@@ -1871,6 +1877,7 @@ mod tests {
                 display_name: String::new(),
                 from_driver: None,
                 way: None,
+                auto_way: None,
             };
             let (first, second) = (adapter(first), adapter(second));
             for a in [&first, &second] {
@@ -1890,6 +1897,7 @@ mod tests {
             display_name: String::new(),
             from_driver: None,
             way: None,
+            auto_way: None,
         };
         let intel = adapter(0x8087, 0x0033, ChipVendor::Intel);
         // Its firmware is Realtek's driver's; it has its own (RTL8761C)
@@ -1912,6 +1920,7 @@ mod tests {
             display_name: String::new(),
             from_driver: None,
             way: None,
+            auto_way: None,
         };
         let winusb = adapter(0x8771, DriverKind::WinUsb);
         let own = adapter(0xA728, DriverKind::OwnDriver);
@@ -1941,6 +1950,7 @@ mod tests {
             display_name: String::new(),
             from_driver: None,
             way: None,
+            auto_way: None,
         };
         let winusb = adapter(0x0033, DriverKind::WinUsb);
         let own = adapter(0x0033, DriverKind::OwnDriver);
@@ -1986,6 +1996,7 @@ mod tests {
             display_name: String::new(),
             from_driver: None,
             way: None,
+            auto_way: None,
         };
         let intel = adapter(device(0x8087, 0x0033, None), ChipVendor::Intel);
         let realtek = adapter(device(0x0BDA, 0x8771, None), ChipVendor::Realtek);
@@ -2104,7 +2115,15 @@ mod tests {
             let mut device = device(0x0BDA, 0xA729, None);
             device.instance_id = id(port);
             let vendor = ChipVendor::Realtek;
-            Adapter { device, realtek_pid: None, vendor, display_name: String::new(), from_driver: None, way: None }
+            Adapter {
+                device,
+                realtek_pid: None,
+                vendor,
+                display_name: String::new(),
+                from_driver: None,
+                way: None,
+                auto_way: None,
+            }
         };
         // The ports in use, each with its adapter's serial number
         let look = |saved: &[&str], ports: &[(&str, &str)]| {
@@ -2250,6 +2269,7 @@ mod tests {
             display_name: String::new(),
             from_driver: None,
             way: None,
+            auto_way: None,
         };
         assert!(answers_from_rom(&adapter(0x0B05, 0x1D70, ChipVendor::Unknown, None), None));
         assert!(answers_from_rom(&adapter(0x0A12, 0x0001, ChipVendor::Csr, None), None));

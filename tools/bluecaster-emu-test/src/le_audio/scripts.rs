@@ -79,6 +79,8 @@ fn operation(text: &str) -> Result<(Vec<u8>, bool), String> {
         "play" => PLAY,
         "pause" => 0x02,
         "fast-rewind" => 0x03,
+        "fast-forward" => 0x04,
+        "prev-segment" => 0x20,
         "stop" => 0x05,
         "move-relative" => 0x10,
         "first-segment" => 0x22,

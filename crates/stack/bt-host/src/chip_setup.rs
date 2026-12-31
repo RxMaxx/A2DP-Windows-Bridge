@@ -57,7 +57,7 @@ pub(crate) fn firmware_loader(
         return Some(FirmwareLoader::RealtekDriver { chip, file });
     }
     if config.broadcom_ids.iter().any(|&(vid, pid)| broadcom::patch_files(vid, pid).is_some()) {
-        if crate::app::find_bcm_hcd(firmware_dir, &config.broadcom_ids).is_none() {
+        if bt_chips::broadcom_hcd::find(firmware_dir, &config.broadcom_ids).is_none() {
             return Some(FirmwareLoader::Broadcom);
         }
         tracing::info!("Broadcom adapter: the firmware folder's .hcd is used instead of Broadcom's driver's patch");

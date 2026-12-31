@@ -231,6 +231,15 @@ pub fn read_for_adapter(shared: &Path, local: Option<&[u8; 6]>) -> std::io::Resu
     }
 }
 
+/// The devices bonded under a public address, on any adapter (`shared`: the
+/// shared file)
+pub fn public_devices(shared: &Path) -> Vec<[u8; 6]> {
+    let mut files = adapter_files(shared);
+    files.push(shared.to_path_buf());
+    let bonds = files.iter().filter_map(|f| read(f).ok()).flatten();
+    bonds.filter(|b| b.addr_type == 0).map(|b| b.addr).collect()
+}
+
 fn forget_in(path: &Path, addr: &[u8; 6], saver: Option<&Arc<Saver>>) -> std::io::Result<usize> {
     let _one = CHANGE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let data = match crate::secret_files::read(path) {
@@ -571,6 +580,25 @@ mod tests {
         let names: Vec<String> =
             adapter_files(&shared).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["le_audio_bonds_0011223344FF.tlv", "le_audio_bonds_A1B2C3D4E5F6.tlv"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn public_devices_come_from_every_adapters_file() {
+        let dir = std::env::temp_dir().join(format!("bluecaster-tlv-public-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = dir.join("le_audio_bonds.tlv");
+        assert!(public_devices(&shared).is_empty());
+        let (a, b, c) = ([0x5A, 1, 2, 3, 4, 5], [0x70, 1, 2, 3, 4, 5], [0x5B, 1, 2, 3, 4, 5]);
+        let mut random = bond_value(c, 0x44, false);
+        random[4] = 1;
+        for_tests::write_secret(&shared, &tlv(&[(BTD0, bond_value(a, 0x22, false)), (BTD1, random)])).unwrap();
+        let own = adapter_file(&shared, &[0x11; 6]);
+        for_tests::write_secret(&own, &tlv(&[(BTD0, bond_value(b, 0x33, false))])).unwrap();
+        let mut found = public_devices(&shared);
+        found.sort();
+        assert_eq!(found, [a, b]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

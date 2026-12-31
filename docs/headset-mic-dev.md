@@ -201,7 +201,7 @@ In all 12 language files. Hints stay under 120 characters.
 | `status.voice_codec` | "Voice: %s" |
 | `codec.cvsd`, `codec.msbc`, `codec.lc3_swb` | Codec names ("lc3" shows as plain "LC3") |
 | `error.headset_mic_loop` | The feedback-loop refusal, a status message |
-| `status.headset_mic_failed`, `status.headset_mic_adapter_failed`, `status.headset_mic_output_failed` | Why the microphone did not open: the headphones, the adapter or the output |
+| `status.headset_mic_failed`, `status.headset_mic_adapter_failed`, `status.headset_mic_system_driver`, `status.headset_mic_output_failed` | Why the microphone did not open: the headphones, the adapter, the system's driver (Linux) or the output |
 
 ## Choosing the microphone's codec (issue #86)
 

@@ -891,7 +891,7 @@ queue would have run empty.
 | Privacy and keys | `privacy-rpa`, `reencrypt-drop`, `reencrypt-key-missing` |
 | Coordinated sets | `csip-set`, `csip-encrypted-sirk`, `csip-missing-member`, `csip-both-named`, `csip-link-loss`, `csip-lock-denied`, `csip-no-lock`, `csip-sirk-change`, `csip-sirk-late`, `csip-rank-change`, `csip-wrong-change`, `csip-size-change`, `csip-bonded-no-rsi` |
 | Volume | `vcp-set`, `vcp-remote`, `vcp-change-counter`, `vcp-earbuds`, `vcp-press-during-write`, `vcp-press-before-write` |
-| Media control | `mcp-read`, `mcp-control`, `mcp-unsupported`, `mcp-ccid`, `mcp-long-read`, `mcp-resume`, `mcp-read-agent`, `mcp-control-agent` |
+| Media control | `mcp-read`, `mcp-control`, `mcp-seek`, `mcp-unsupported`, `mcp-ccid`, `mcp-long-read`, `mcp-resume`, `mcp-read-agent`, `mcp-control-agent` |
 | Calls | `ccp-read`, `ccp-incoming-accept`, `ccp-terminate`, `ccp-invalid` |
 | Roles | `tmap-role`, `gmap-low-latency`, `gmap-earbuds`, `gmap-off`, `gmap-not-ugt`, `gmap-not-ugt-10ms`, `gmap-media-context` |
 | Battery | `bas-level`, `bas-earbuds` |
@@ -963,6 +963,9 @@ A case runs `bluecaster-core.exe --cli --hci-tcp 127.0.0.1:<port> --le-audio
   doesn't help, or if the notified value is malformed, nothing changes, so a
   saved pair stays together. A member joins another set only once it has given
   that set's SIRK itself.
+- **Not enforced**: the set size. Any paired device that presents a set's SIRK
+  counts as a member. It can take the place of a partner that has no stored
+  SIRK, until that partner connects again.
 - Sets of bonded devices persist in `le_audio_csip.txt`.
 - The crypto self-check (CSIS appendix A) runs at stack init.
 
@@ -991,6 +994,19 @@ A case runs `bluecaster-core.exe --cli --hci-tcp 127.0.0.1:<port> --le-audio
 - With `--session-agent`, the player (Windows' or the simulated one) runs in
   the session agent. The core answers reads from a copy that the agent's
   events update, and sends commands without blocking the BTstack thread.
+- Fast Forward and Fast Rewind go to the SMTC session if the player offers
+  them (Opcodes Supported follows), otherwise the answer is Opcode Not
+  Supported. MPRIS has neither. Without a session it is Media Player Inactive.
+- SMTC never says that a player seeks. Media State "seeking" and Seeking Speed
+  come from the playback rate: below 0, or higher than before within 3 s of a
+  Fast Forward. A player that jumps ahead instead is not told as seeking.
+  Another player or track starts over.
+- After a Fast Forward or Fast Rewind, Play always goes to the player, even if
+  it reads as playing: many players do not report their speed.
+  That is over once the player is paused, also at the PC.
+- While the player seeks, Track Position is notified every second (MCS 3.7.1:
+  it should be, at a rate the server chooses). While it plays at a constant
+  speed, only a jump is notified.
 - Long reads of changing text return 0x80.
 - Notifications are truncated to ATT_MTU - 3 at a UTF-8 boundary.
 
@@ -1856,11 +1872,8 @@ Collected from the v1 profile branches (2026-10-16) and the v2 port
   search time is fixed.
 - [ ] VCP: "remember volume" per device, Mute and relative opcodes, mute
   mirrored to Windows. Volume Flags are read and logged, but not used.
-- [ ] MCP: fast forward / rewind and the seeking state. `mcp.rs` in both
-  stacks always answers Seeking Speed with 0, which MCS 3.9 reserves for a
-  player that is not seeking. It has to serve and notify the real speed first.
-  Windows' media session has fast forward and rewind commands but never
-  reports that a player is seeking. MPRIS has neither.
+- [ ] MCP: fast forward / rewind with real Windows players: which of them
+  offer the commands, and which report the speed as their playback rate.
 - [ ] MCP: the artist. MCS has no characteristic for it: Track Title (3.5) is
   the title only. The one place is the ID3v2 tag of the Current Track Object,
   which needs an Object Transfer Service.

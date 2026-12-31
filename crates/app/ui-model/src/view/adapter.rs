@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 
 use ipc::{
-    ActiveAdapter, AdapterInfo, AdapterState, AdapterStatus, BindingMethod, DriverKind, LoaderStatus, Method, Msg,
-    RepairAction, ScriptCheck, Settings,
+    ActiveAdapter, AdapterInfo, AdapterState, AdapterStatus, AdapterWay, BindingMethod, DriverKind, LoaderStatus,
+    Method, Msg, RepairAction, ScriptCheck, Settings,
 };
 
 use crate::chips::{
@@ -482,6 +482,63 @@ pub fn restart_tag(a: &AdapterInfo) -> bool {
 /// plugged in or out shows up by itself
 pub const ADAPTER_POLL_MS: u64 = 5000;
 
+/// The adapter that BlueCaster has open, else the one it would open next: the
+/// chosen one, one it opens itself, then the first (adapter_way::pick in the
+/// core)
+pub fn current_adapter<'a>(state: &'a AdapterState, s: &Settings) -> Option<&'a AdapterInfo> {
+    let list = &state.adapters;
+    let active = |a: &&AdapterInfo| is_active_adapter(a, state.active.as_ref(), state.active_instance.as_deref());
+    let usable = || list.iter().filter(|a| a.usable() && a.way.is_some());
+    list.iter()
+        .find(active)
+        .or_else(|| usable().find(|a| is_chosen_adapter(a, &s.adapter_id)))
+        .or_else(|| usable().find(|a| a.way == Some(AdapterWay::Direct)))
+        .or_else(|| usable().next())
+}
+
+/// The choice of how BlueCaster reaches the adapters (Linux)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WayChoice {
+    /// The one in force: Settings::adapter_way, or the command line's
+    pub value: String,
+    /// (value, label), Automatic with what it picks for the adapter
+    pub options: Vec<(String, String)>,
+    /// The command line set it: no choice until BlueCaster ends
+    pub forced: bool,
+}
+
+/// [`WayChoice`], Automatic's value the one for `a`
+pub fn way_choice(state: &AdapterState, s: &Settings, a: Option<&AdapterInfo>) -> WayChoice {
+    let label = |way: AdapterWay| {
+        t(match way {
+            AdapterWay::Direct => "ui.adapter.way_direct",
+            AdapterWay::System => "ui.adapter.way_driver",
+        })
+    };
+    let auto = match a.and_then(|a| a.way_auto) {
+        Some(way) => t!("codec.auto_value", label(way)),
+        None => t("codec.auto"),
+    };
+    let known = |v: &&str| ["direct", "system"].contains(v);
+    WayChoice {
+        value: Some(state.way_forced.as_deref().unwrap_or(&s.adapter_way)).filter(known).unwrap_or("auto").into(),
+        options: vec![
+            ("auto".into(), auto),
+            ("direct".into(), label(AdapterWay::Direct)),
+            ("system".into(), label(AdapterWay::System)),
+        ],
+        forced: state.way_forced.is_some(),
+    }
+}
+
+/// The text about a headset microphone that the adapter in use does not
+/// carry (Linux: the system's driver takes no voice links). It names the way
+/// out where there is one.
+pub fn microphone_limit(state: &AdapterState, s: &Settings) -> Option<&'static str> {
+    let a = current_adapter(state, s).filter(|a| a.way == Some(AdapterWay::System))?;
+    Some(if a.direct_possible { "status.headset_mic_system_driver" } else { "ui.mic_adapter_unsupported" })
+}
+
 /// The card the chip choice goes in (an index into the sorted list); none
 /// for an adapter BlueCaster cannot use, the choice then stands on its own
 /// below the cards
@@ -721,6 +778,8 @@ mod tests {
             health: None,
             driver_packages: None,
             way: None,
+            way_auto: None,
+            direct_possible: false,
             firmware_source: None,
         }
     }
@@ -1321,5 +1380,64 @@ mod tests {
         assert!(error_on_card(std::slice::from_ref(&disabled), None, &Msg::new("error.adapter_disabled")));
         assert!(!error_on_card(std::slice::from_ref(&disabled), None, &remedy));
         assert!(!error_on_card(std::slice::from_ref(&found), None, &Msg::new("error.btstack_init")));
+    }
+
+    /// The adapter in use, else the one the core would open next
+    #[test]
+    fn the_current_adapter_is_the_one_in_use_or_the_next_to_open() {
+        let on = |id: &str, way| AdapterInfo { way, ..winusb(id, 0x0A12, 0x0001) };
+        let (direct, system) = (Some(AdapterWay::Direct), Some(AdapterWay::System));
+        let mut state =
+            AdapterState { adapters: vec![on("A", None), on("B", system), on("C", direct)], ..Default::default() };
+        let current = |state: &AdapterState, chosen: &str| {
+            let s = Settings { adapter_id: chosen.into(), ..settings() };
+            current_adapter(state, &s).map(|a| a.instance_id.clone())
+        };
+        assert_eq!(current(&state, "").as_deref(), Some("C"), "one opened directly first");
+        assert_eq!(current(&state, "b").as_deref(), Some("B"), "the chosen one");
+        assert_eq!(current(&state, "A").as_deref(), Some("C"), "one that cannot be used is not taken");
+        state.active = Some(ActiveAdapter {
+            display_name: String::new(),
+            windows_name: None,
+            vid: 0x0A12,
+            pid: 0x0001,
+            vendor: String::new(),
+            chip: None,
+            bt_version: None,
+        });
+        state.active_instance = Some("B".into());
+        assert_eq!(current(&state, "C").as_deref(), Some("B"), "the one in use");
+        assert_eq!(current(&AdapterState::default(), ""), None);
+    }
+
+    #[test]
+    fn a_microphone_behind_the_systems_driver_is_told_of() {
+        let limit = |way, direct_possible| {
+            let a = AdapterInfo { way, direct_possible, ..winusb("A", 0x0BDA, 0x8771) };
+            microphone_limit(&AdapterState { adapters: vec![a], ..Default::default() }, &settings())
+        };
+        assert_eq!(limit(Some(AdapterWay::System), true), Some("status.headset_mic_system_driver"));
+        assert_eq!(limit(Some(AdapterWay::System), false), Some("ui.mic_adapter_unsupported"));
+        assert_eq!(limit(Some(AdapterWay::Direct), true), None);
+        // Windows and macOS: no ways to tell apart
+        assert_eq!(limit(None, false), None);
+        assert_eq!(microphone_limit(&AdapterState::default(), &settings()), None);
+    }
+
+    #[test]
+    fn automatic_shows_what_it_picks_and_the_command_lines_way_counts() {
+        let a = AdapterInfo { way_auto: Some(AdapterWay::System), ..winusb("A", 0x0BDA, 0x8771) };
+        let mut state = AdapterState::default();
+        let mut s = Settings { adapter_way: "direct".into(), ..settings() };
+        let c = way_choice(&state, &s, Some(&a));
+        assert_eq!((c.value.as_str(), c.forced), ("direct", false));
+        let labels: Vec<_> = c.options.iter().map(|(_, l)| l.as_str()).collect();
+        assert_eq!(labels, ["Auto (System driver)", "Direct", "System driver"]);
+        assert_eq!(way_choice(&state, &s, None).options[0].1, "Auto", "no adapter to tell of");
+        s.adapter_way = "unknown".into();
+        assert_eq!(way_choice(&state, &s, None).value, "auto");
+        state.way_forced = Some("system".into());
+        let c = way_choice(&state, &s, Some(&a));
+        assert_eq!((c.value.as_str(), c.forced), ("system", true));
     }
 }

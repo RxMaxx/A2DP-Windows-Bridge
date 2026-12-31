@@ -106,6 +106,12 @@ pub fn stored_sets(bond_dir: &Path) -> Vec<Vec<[u8; 6]>> {
     group_by_sirk(stored.into_iter())
 }
 
+/// The members kept there with a public identity address
+pub fn public_members(bond_dir: &Path) -> Vec<[u8; 6]> {
+    let Ok(stored) = read_file(&bond_dir.join(FILE_NAME)) else { return Vec::new() };
+    stored.iter().filter(|s| s.addr.addr_type == 0).map(|s| s.addr.addr).collect()
+}
+
 fn group_by_sirk(stored: impl Iterator<Item = Stored>) -> Vec<Vec<[u8; 6]>> {
     let mut groups: Vec<(Key, Vec<[u8; 6]>)> = Vec::new();
     for s in stored {
@@ -223,6 +229,11 @@ mod tests {
         };
         write_file(&dir.join(FILE_NAME), &[line(1), line(2)]).unwrap();
         assert_eq!(stored_sets(&dir), vec![vec![[0xC0, 0, 0, 0, 0, 1], [0xC0, 0, 0, 0, 0, 2]]]);
+        assert!(public_members(&dir).is_empty());
+        let public = Stored { addr: LeAddr { addr: [0x70, 0, 0, 0, 0, 3], addr_type: 0 }, ..line(3) };
+        write_file(&dir.join(FILE_NAME), &[line(1), line(2), public]).unwrap();
+        assert_eq!(public_members(&dir), [[0x70, 0, 0, 0, 0, 3]]);
+        assert!(forget(&dir, [0x70, 0, 0, 0, 0, 3]));
         assert!(forget(&dir, [0xC0, 0, 0, 0, 0, 1]));
         assert!(!forget(&dir, [0xC0, 0, 0, 0, 0, 1]));
         assert_eq!(stored_sets(&dir), vec![vec![[0xC0, 0, 0, 0, 0, 2]]]);

@@ -302,7 +302,7 @@ Windows 透過這張介面卡配對的耳機，可以沿用原本的配對。
 請先使用系統的驅動程式，它支援的介面卡最多。如果兩種方式都已準備好，BlueCaster 會依介面卡的晶片來選擇：
 
 - **晶片不需要韌體**：BlueCaster 會直接使用介面卡。
-- **晶片需要韌體**：BlueCaster 會使用系統的驅動程式，因為它已經載入韌體。若要在這類介面卡上使用耳機麥克風，請加上 `--adapter-way direct`。
+- **晶片需要韌體**：BlueCaster 會使用系統的驅動程式，因為它已經載入韌體。若要在這類介面卡上使用耳機麥克風，請將**介面卡 > 介面卡存取方式**設為**直接**，或加上 `--adapter-way direct`。
 
 兩種方式都尚未在實際的介面卡上測試過 LE Audio。
 
@@ -419,7 +419,7 @@ BlueCaster 在背景執行時，其他程式可以透過它的 [socket](integrat
 
 ### 選擇介面卡 {#linux-choose-adapter}
 
-如果電腦有多張介面卡，請用 `-u` 選擇其中一張。若要選擇 BlueCaster 使用介面卡的方式，請加上 `--adapter-way`。這兩個選項可搭配 `--cli` 使用，也可在 BlueCaster [於背景執行](integration#socket) 時使用。
+如果電腦有多張介面卡，請用 `-u` 選擇其中一張。若要選擇 BlueCaster 使用介面卡的方式，請加上 `--adapter-way`，或在視窗中變更**介面卡 > 介面卡存取方式**。這兩個命令列選項可搭配 `--cli` 使用，也可在 BlueCaster [於背景執行](integration#socket) 時使用。
 
 | 選項 | 作用 |
 |:--|:--|

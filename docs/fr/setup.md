@@ -302,7 +302,7 @@ Sous Linux, vous n'avez aucun pilote à installer. BlueCaster peut utiliser un a
 Commencez par le pilote du système, qui fonctionne avec le plus grand nombre d'adaptateurs. Si vous préparez les deux façons, BlueCaster choisit en fonction de la puce de l'adaptateur :
 
 - **La puce n'a pas besoin de firmware :** BlueCaster utilise l'adaptateur directement.
-- **La puce a besoin d'un firmware :** BlueCaster passe par le pilote du système, qui a déjà chargé le firmware. Pour utiliser le micro du casque avec un tel adaptateur, ajoutez `--adapter-way direct`.
+- **La puce a besoin d'un firmware :** BlueCaster passe par le pilote du système, qui a déjà chargé le firmware. Pour utiliser le micro du casque avec un tel adaptateur, réglez **Adaptateur > Accès à l'adaptateur** sur **Direct** ou ajoutez `--adapter-way direct`.
 
 Aucune des deux façons n'a encore été testée avec LE Audio sur de vrais adaptateurs.
 
@@ -419,7 +419,7 @@ Quand BlueCaster s'exécute en arrière-plan, d'autres programmes peuvent le con
 
 ### Choisir l'adaptateur {#linux-choose-adapter}
 
-Si votre ordinateur a plusieurs adaptateurs, choisissez-en un avec `-u`. Pour choisir comment BlueCaster utilise l'adaptateur, ajoutez `--adapter-way`. Les deux options fonctionnent avec `--cli` et quand BlueCaster [s'exécute en arrière-plan](integration#socket).
+Si votre ordinateur a plusieurs adaptateurs, choisissez-en un avec `-u`. Pour choisir comment BlueCaster utilise l'adaptateur, ajoutez `--adapter-way` ou, dans la fenêtre, modifiez **Adaptateur > Accès à l'adaptateur**. Les deux options de ligne de commande fonctionnent avec `--cli` et quand BlueCaster [s'exécute en arrière-plan](integration#socket).
 
 | Option | Effet |
 |:--|:--|
