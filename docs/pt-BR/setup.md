@@ -302,7 +302,7 @@ No Linux, você não precisa instalar nenhum driver. O BlueCaster pode usar um a
 Comece pelo driver do sistema, que funciona com a maioria dos adaptadores. Se você preparar as duas maneiras, o BlueCaster escolhe de acordo com o chip do adaptador:
 
 - **O chip não precisa de firmware:** O BlueCaster usa o adaptador diretamente.
-- **O chip precisa de firmware:** O BlueCaster usa o driver do sistema, que já carregou o firmware. Para usar o microfone dos fones de ouvido com um adaptador desse tipo, adicione `--adapter-way direct`.
+- **O chip precisa de firmware:** O BlueCaster usa o driver do sistema, que já carregou o firmware. Para usar o microfone dos fones de ouvido com um adaptador desse tipo, defina **Adaptadores > Acesso ao adaptador** como **Direto** ou adicione `--adapter-way direct`.
 
 Nenhuma das duas maneiras foi testada ainda com LE Audio em adaptadores reais.
 
@@ -419,7 +419,7 @@ Enquanto o BlueCaster é executado em segundo plano, outros programas podem cont
 
 ### Escolher o adaptador {#linux-choose-adapter}
 
-Se o seu computador tiver vários adaptadores, escolha um com `-u`. Para escolher como o BlueCaster usa o adaptador, adicione `--adapter-way`. As duas opções funcionam com `--cli` e quando o BlueCaster [é executado em segundo plano](integration#socket).
+Se o seu computador tiver vários adaptadores, escolha um com `-u`. Para escolher como o BlueCaster usa o adaptador, adicione `--adapter-way` ou, na janela, altere **Adaptadores > Acesso ao adaptador**. As duas opções de linha de comando funcionam com `--cli` e quando o BlueCaster [é executado em segundo plano](integration#socket).
 
 | Opção | Efeito |
 |:--|:--|
@@ -524,6 +524,21 @@ O macOS pode pedir as seguintes permissões:
 
 - **Se você não ouvir nada nos fones de ouvido**, verifique em **Ajustes do Sistema > Privacidade e Segurança** se o BlueCaster tem permissão para gravar o áudio do sistema.
 - **Depois de uma atualização**, o macOS pede novamente acesso às chaves. Clique em **Permitir Sempre**. O macOS também pode pedir de novo a permissão para o áudio do sistema e o microfone.
+
+### Usar o microfone dos fones de ouvido {#macos-microphone}
+
+O BlueCaster não consegue adicionar um microfone próprio ao macOS. Para usar o microfone dos fones de ouvido nos seus aplicativos, você precisa de um dispositivo de áudio virtual que tenha saída e entrada, como o VB-CABLE.
+
+1. Instale o dispositivo de áudio virtual.
+2. No BlueCaster, abra **Dispositivos de áudio** e selecione seus fones de ouvido.
+3. Em **Fonte de entrada**, escolha **Automático** e depois o dispositivo de áudio virtual na lista.
+4. No seu aplicativo, escolha o mesmo dispositivo de áudio virtual como microfone.
+
+- O microfone dos fones é ativado quando um aplicativo começa a gravar e desativado quando a gravação termina.
+- Enquanto os fones de ouvido estão conectados, o dispositivo de áudio virtual é a entrada padrão do Mac. Quando eles são desconectados, o BlueCaster restaura a entrada padrão anterior.
+- Não escolha o mesmo dispositivo de áudio virtual como saída de som do Mac nem como **Fonte de saída** no BlueCaster. Caso contrário, os aplicativos podem gravar também o som que está sendo reproduzido.
+- Para ouvir o som do Mac nos fones de ouvido, você não precisa de um dispositivo de áudio virtual.
+- O uso do microfone dos fones de ouvido ainda não foi testado em um Mac.
 
 ### Se o adaptador estiver em uso {#macos-adapter}
 

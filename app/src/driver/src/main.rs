@@ -46,8 +46,9 @@
 //! `list` and `state` run without a UAC prompt. The caller starts `assign`
 //! and `restore` with win-sys::elevation::run_elevated (ShellExecuteEx
 //! "runas"). An elevated process started that way has no stdout the caller
-//! can read, hence `--out <file>`: the caller names a file and reads the
-//! JSON from it after the exit code. Run unelevated, `assign` and `restore`
+//! can read, hence `--out <file>`: the caller makes a file and reads the
+//! JSON from it after the exit code. The file has to be there, and its path
+//! must not lead through a link. Run unelevated, `assign` and `restore`
 //! stop at once with exit code 3.
 //!
 //! `assign` prints the driver the adapter had before as `previous`; the
@@ -272,8 +273,18 @@ fn main() -> ExitCode {
 
     let (code, result, out) = match parse_args(&argv) {
         Ok(args) => {
+            // Before anything is changed, and kept open until the result is
+            // written: nobody can put something else in its place meanwhile
+            let out = match args.out.as_deref().map(win_sys::handle_path::open_in_place).transpose() {
+                Ok(out) => out,
+                Err(e) => {
+                    eprintln!("the --out file cannot be used: {e}");
+                    tracing::error!("the --out file cannot be used ({})", e.kind());
+                    return ExitCode::from(exit::FAILED);
+                }
+            };
             let (code, result) = run(&args.command);
-            (code, result, args.out)
+            (code, result, out)
         }
         Err(message) => {
             eprintln!("{message}\n{USAGE}");
@@ -286,13 +297,19 @@ fn main() -> ExitCode {
     // Link keys are secrets: the log gets their number only
     tracing::info!("exit {code}: {}", without_keys(&result));
     println!("{text}");
-    if let Some(path) = out
-        && let Err(e) = std::fs::write(&path, &text)
+    if let Some(mut file) = out
+        && let Err(e) = write_result(&mut file, &text)
     {
-        eprintln!("could not write {}: {e}", path.display());
+        eprintln!("could not write the --out file: {e}");
         return ExitCode::from(exit::FAILED);
     }
     ExitCode::from(code)
+}
+
+fn write_result(file: &mut std::fs::File, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    file.set_len(0)?;
+    file.write_all(text.as_bytes())
 }
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {

@@ -340,7 +340,7 @@ Ein Adapter, den BlueCaster nicht verwenden kann (einige Modelle von MediaTek, Q
 | Allgemein | Darstellung: Sprache, Design (System / Hell / Dunkel), Gerätereihenfolge (Nach Name / Nach Hinzufügedatum)<br>Start: **Mit Windows starten** und **Im Infobereich starten** (siehe [Mit Windows starten](#autostart)), **In den Infobereich minimieren** und **Kleines Fenster öffnen über** (siehe [Infobereich und Flyout](#tray))<br>Benachrichtigungen: **Benachrichtigen, wenn ein Gerät verbunden wird** (standardmäßig an); **Bei niedrigem Akkustand benachrichtigen**: **Unter 20%** (Standard), **Unter 10%**, **Unter 5%** oder **Nie**, einmal pro Verbindung<br>**Um einen Bericht bitten, wenn ein Gerät gut funktioniert** (standardmäßig ein): Auf der Seite **Start** erscheint die Frage nach 30 Minuten störungsfreier Wiedergabe an mindestens zwei Tagen. Der Bericht öffnet sich im Browser; gesendet wird er erst, wenn Sie ihn absenden |
 | Tastenkombinationen | Tastenkombinationen für **Verbinden oder trennen**, **Trennen**, **Zum nächsten Gerät wechseln**, **Lauter**, **Leiser**, **Mikrofon-Stummschaltung ein/aus**, **Modus des Headset-Mikrofons wechseln**, **Equalizer ein/aus**, **BlueCaster öffnen**, **Kleines Fenster öffnen oder schließen** und **Audioverzögerung zurücksetzen** (siehe [Wachsende Verzögerung](#growing-delay)). |
 | Updates | **Nach Updates suchen**, **Beim Start nach Updates suchen**, **Vorabversionen bei der Updatesuche einbeziehen**, **Jetzt aktualisieren** (siehe [Updates](#updates)) |
-| Erweitert | **Entwicklermodus** (siehe [Erweiterte Funktionen und Entwicklermodus](advanced#developer-mode)), **Einstellungsordner öffnen**, **Einrichtung ausführen**, **Sichern**, **Wiederherstellen**, **Alle Einstellungen zurücksetzen** |
+| Erweitert | **Erhöhte Audiopriorität** (Windows, standardmäßig aus): kann Aussetzer verringern, wenn der PC stark ausgelastet ist<br>**Entwicklermodus** (siehe [Erweiterte Funktionen und Entwicklermodus](advanced#developer-mode)), **Einstellungsordner öffnen**, **Einrichtung ausführen**, **Sichern**, **Wiederherstellen**, **Alle Einstellungen zurücksetzen** |
 
 - Die Tastenkombinationen funktionieren in jeder App, auch in Spielen.
 - Wählen Sie zum Festlegen einer Tastenkombination deren Schaltfläche aus, und drücken Sie die Tasten: Strg, Alt, Umschalt oder Win zusammen mit einem Buchstaben, einer Ziffer, F1 bis F24, Leertaste, einer Pfeiltaste, Einfg, Entf, Pos1, Ende, Bild auf, Bild ab oder einer Taste des Ziffernblocks außer der Eingabetaste. Die Ziffern und die Kommataste des Ziffernblocks funktionieren nur, wenn die Num-Taste aktiviert ist.
@@ -405,6 +405,7 @@ Unter Linux ist Folgendes anders als unter Windows:
 - **Updates:** BlueCaster weist auf eine neue Version hin, kann sie aber nicht installieren. Laden Sie die neuen Pakete von der Release-Seite herunter. Gibt es dort keine für Ihr System, bauen Sie die Pakete selbst. Anschließend [installieren Sie die Pakete](setup#linux-package).
 - **Einstellungsordner:** BlueCaster speichert seine Einstellungen in `~/.config/bluecaster`.
 - **Treiber:** Linux braucht keinen Treiber. Deshalb hat BlueCaster dort keine Treiber-Schaltflächen und kann keine Kopplungen aus Windows importieren.
+- **Adapterzugriff:** Wählen Sie unter **Adapter**, ob BlueCaster den Adapter direkt oder über den Treiber des Systems verwendet. **Automatisch** zeigt die getroffene Wahl in Klammern. Einen Vergleich finden Sie unter [Einrichtung](setup#linux).
 - **Mikrofon:** Wählen Sie in Ihrer App **BlueCaster Microphone** als Mikrofon aus. Das Mikrofon der Kopfhörer ist nur eingeschaltet, während eine App aufnimmt. BlueCaster braucht dafür [direkten Zugriff auf den Adapter](setup#linux-microphone).
 - **Tastenkombinationen:** Ihr Desktop muss Apps erlauben, Tastenkombinationen zu registrieren. Das ist bei aktuellen Versionen von GNOME und KDE Plasma der Fall. Auf anderen Desktops fehlt in den **Einstellungen** die Registerkarte **Tastenkombinationen**. Statt Win verwenden Sie Super. Möglicherweise fragt Ihr Desktop, ob Sie die Tastenkombinationen zulassen möchten. Sie können die Tastenkombinationen auch in den Einstellungen des Desktops ändern.
 
@@ -421,6 +422,7 @@ Auf dem Mac ist Folgendes anders als unter Windows:
 - **Tastenkombinationen:** Statt Strg, Alt und Win verwenden Sie Control, Option und Command.
 - **Mitteilungen:** macOS fragt nach Ihrer Erlaubnis, sobald BlueCaster die erste Mitteilung anzeigen möchte. Wenn Sie Mitteilungen nicht erlauben, fehlen die Optionen dafür in den **Einstellungen**. Ihre Auswahl können Sie unter **Systemeinstellungen > Mitteilungen** ändern.
 - **Ausgabequelle:** Wählen Sie **Systemstandard**, ein Soundgerät, ein virtuelles Gerät oder eine App. Eine App erscheint in der Liste, sobald sie Ton wiedergegeben hat. Für Safari wählen Sie **com.apple.WebKit.GPU**, während eine Webseite Ton wiedergibt. Das Senden des Tons einer App oder eines Ausgabegeräts, das auch ein Mikrofon hat (zum Beispiel eines USB-Headsets), wurde noch nicht auf einem Mac getestet.
+- **Mikrofon:** Damit Ihre Apps das Mikrofon der Kopfhörer verwenden können, brauchen Sie ein virtuelles Audiogerät. Siehe [Das Mikrofon der Kopfhörer verwenden](setup#macos-microphone).
 - **Lautstärke:** **Windows-Lautstärke-Sync** heißt hier **Systemlautstärke-Sync**.
 - **Updates:** BlueCaster weist auf eine neue Version hin, kann sie aber nicht installieren. Laden Sie die neue Version von der Release-Seite herunter. Gibt es dort keine für macOS, [bauen Sie die App selbst](building#macos). Ersetzen Sie anschließend die vorhandene App.
 - **Einstellungsordner:** BlueCaster speichert seine Einstellungen in `~/Library/Application Support/BlueCaster`.
@@ -646,7 +648,7 @@ Während des Streamings stellt der Regler **Lautstärke** auf Start und im Flyou
 Die Tasten der Kopfhörer für Wiedergabe/Pause, nächsten und vorherigen Titel und Stopp steuern während des Streamings die Wiedergabe auf dem PC. BlueCaster gibt sie als Medientasten an Windows weiter, und diese gehen an die App, die in der Mediensteuerung von Windows angezeigt wird.
 
 - Wiedergabe und Pause wirken beide als Windows-Taste Wiedergabe/Pause.
-- Vor- und Zurückspulen haben keine Medientaste in Windows und werden ignoriert.
+- Für das Vor- und Zurückspulen gibt es in Windows keine Medientaste. Das Spulen funktioniert nur mit LE-Audio-Kopfhörern und in Apps, die es unterstützen.
 - Um die Tasten auszuschalten, etwa wenn ein anderes Programm ebenfalls auf die Medientasten reagiert, verwenden Sie **Audiogeräte > Wiedergabe über die Tasten des Audiogeräts steuern**.
 - Die Tasten brauchen AVRCP, was fast alle Kopfhörer haben.
 

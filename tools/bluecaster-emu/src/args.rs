@@ -10,7 +10,8 @@ pub const USAGE: &str = "\
 bluecaster-emu --controller [HOST:]PORT|vhci ADDRESS [--capture FILE] [--secure-connections]
                [--le | --le-legacy] [--le-buffers BYTES PACKETS]
                [--le-iso-buffers BYTES PACKETS] [--le-iso-delay MS] [--company ID]
-               [--link-quality N] [--sco-buffers BYTES PACKETS] [--first-answer-delay MS]
+               [--link-quality N] [--sco-buffers BYTES PACKETS] [--sco-clock-ppm N]
+               [--first-answer-delay MS]
                [--drop PERCENT] [--stall MS/SECONDS] [--silent-links N] [--detach-after SECONDS]
                [--controller ...] [--control [HOST:]PORT] [--token TOKEN]
 
@@ -29,6 +30,7 @@ bluecaster-emu --controller [HOST:]PORT|vhci ADDRESS [--capture FILE] [--secure-
   --company ID                the maker of the preceding adapter's chip, as its Bluetooth company number (default: 0xFFFF)
   --link-quality N            the link quality the preceding adapter reports, 0 to 255 (default: 255)
   --sco-buffers BYTES PACKETS the preceding adapter carries voice (SCO and eSCO) and has these buffers for it
+  --sco-clock-ppm N           voice passes this much faster than by this PC's clock, in millionths (default: 0)
   --first-answer-delay MS     the preceding adapter answers the first command of its host this late, and what the host
                               sends meanwhile right after it (default: 0)
   --drop PERCENT              this share of the media packets does not reach the preceding adapter's host
@@ -61,6 +63,7 @@ pub struct Controller {
     pub company: Option<u16>,
     pub link_quality: Option<u8>,
     pub sco: Option<(u8, u16)>,
+    pub sco_clock_ppm: i32,
     pub first_answer_after: Duration,
     pub radio: Radio,
 }
@@ -94,6 +97,7 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
                     company: None,
                     link_quality: None,
                     sco: None,
+                    sco_clock_ppm: 0,
                     first_answer_after: Duration::ZERO,
                     radio: Radio::default(),
                 });
@@ -110,6 +114,7 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             | "--company"
             | "--link-quality"
             | "--sco-buffers"
+            | "--sco-clock-ppm"
             | "--first-answer-delay"
             | "--drop"
             | "--stall"
@@ -140,6 +145,12 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
                             return Err(format!("--sco-buffers {bytes} {packets}: 1 to 255, and a number above 0"));
                         };
                         last.sco = Some((length, count));
+                    }
+                    "--sco-clock-ppm" => {
+                        let text = value()?;
+                        let ppm = text.parse().ok().filter(|ppm: &i32| ppm.abs() <= 10_000);
+                        last.sco_clock_ppm =
+                            ppm.ok_or_else(|| format!("--sco-clock-ppm {text}: not -10000 to 10000"))?;
                     }
                     "--first-answer-delay" => {
                         let ms = value()?;
@@ -300,6 +311,12 @@ mod tests {
         for wrong in ["256 8", "60 0", "0 8", "60"] {
             assert!(sco(&format!("{one} --sco-buffers {wrong}")).is_err(), "{wrong}");
         }
+        let clock = |ppm: &str| {
+            let args = of(&format!("{one} --sco-clock-ppm {ppm}"))?;
+            Ok::<_, String>(args.unwrap().controllers[0].sco_clock_ppm)
+        };
+        assert_eq!(clock("-2000"), Ok(-2000));
+        assert!(clock("20000").is_err() && clock("fast").is_err());
     }
 
     #[test]

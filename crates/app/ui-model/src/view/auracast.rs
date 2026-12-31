@@ -408,6 +408,20 @@ impl SingleLayout {
         matches!(self, SingleLayout::SurroundPair | SingleLayout::SurroundQuad)
     }
 
+    /// The channels of the first broadcast — the one with the subwoofer (the
+    /// ".1"), started first on the assistant's adapter — when the layout is
+    /// sent as two broadcasts; empty otherwise. Mirrors the first half of
+    /// `le_audio::broadcast::SingleMode::halves`: `SurroundPair` →
+    /// `SurroundRear` (subwoofer, RL, RR); `SurroundQuad` →
+    /// `SurroundLowCenter` (subwoofer, centre).
+    pub fn first_broadcast_channels(self) -> &'static [&'static str] {
+        match self {
+            SingleLayout::SurroundPair => &["SUB", "RL", "RR"],
+            SingleLayout::SurroundQuad => &["SUB", "C"],
+            _ => &[],
+        }
+    }
+
     /// The quality label of the second adapter's broadcast
     pub fn second_quality_key(self) -> &'static str {
         match self {
@@ -818,6 +832,27 @@ impl Choices {
     /// The receiver chosen for a slot (its first)
     pub fn receiver_of(&self, slot: &Slot) -> Option<&ReceiverPick> {
         self.receivers.get(slot.key).and_then(|v| v.first())
+    }
+
+    /// Whether a place with no receiver may be marked "wait for it" — a
+    /// hand-tuned speaker the second broadcast holds for. The gate bites on
+    /// the first broadcast (the one with the subwoofer, the ".1") of a 5.1
+    /// layout sent as two broadcasts: it plays first on the assistant's
+    /// adapter while the second waits, so a "dumb" speaker catches this
+    /// broadcast's BIS and not the second's. The first broadcast's channels
+    /// are the rear and subwoofer for 2.1 + 3.0 (`SurroundPair`), the
+    /// subwoofer and centre for 1.1 + 4.0 (`SurroundQuad`). A channel of the
+    /// second broadcast, or a layout sent as one broadcast, ignores the
+    /// gate, so the toggle would do nothing there.
+    pub fn slot_can_wait(&self, slot: &Slot) -> bool {
+        // The first broadcast's channels (the one with the subwoofer): a
+        // hand-tuned speaker on any of them holds the second broadcast.
+        // Only a "single" layout is split over two adapters.
+        let first: &[&str] = match self.channels {
+            Channels::Single => self.single.first_broadcast_channels(),
+            _ => &[],
+        };
+        !slot.channels.is_empty() && slot.channels.iter().all(|c| first.iter().any(|f| f.eq_ignore_ascii_case(c)))
     }
 
     /// Sets the one receiver of a slot (None: none)
@@ -1443,6 +1478,34 @@ mod tests {
     }
 
     #[test]
+    fn the_first_broadcast_of_a_two_broadcast_5_1_can_wait_for_its_hand_tuned_speakers() {
+        use super::*;
+        // 1.1 + 4.0 (SurroundQuad): the first broadcast is the subwoofer and
+        // the centre; a hand-tuned speaker on either holds the 4.0 front.
+        let quad = Choices { channels: Channels::Single, single: SingleLayout::SurroundQuad, ..Choices::default() };
+        assert!(quad.slot_can_wait(&SUB), "the subwoofer of 1.1 + 4.0 can wait");
+        assert!(quad.slot_can_wait(&CENTER), "the centre of 1.1 + 4.0 can wait");
+        for s in [&FL, &FR, &RL, &RR] {
+            assert!(!quad.slot_can_wait(s), "a 4.0 channel does not wait: {}", s.key);
+        }
+        // 2.1 + 3.0 (SurroundPair): the first broadcast is the subwoofer and
+        // the rear; the centre is on the front, so it does not wait.
+        let pair = Choices { channels: Channels::Single, single: SingleLayout::SurroundPair, ..Choices::default() };
+        for s in [&SUB, &RL, &RR] {
+            assert!(pair.slot_can_wait(s), "a 2.1 channel waits: {}", s.key);
+        }
+        for s in [&CENTER, &FL, &FR] {
+            assert!(!pair.slot_can_wait(s), "a 3.0 channel does not wait: {}", s.key);
+        }
+        // one broadcast (plain 5.1): the gate does nothing, so nothing waits.
+        let one = Choices { channels: Channels::Single, single: SingleLayout::Surround, ..Choices::default() };
+        assert!(!one.slot_can_wait(&SUB) && !one.slot_can_wait(&RL), "a single broadcast ignores the gate");
+        // The matrix goes out on one adapter
+        let matrix = Choices { channels: Channels::Matrix, ..Choices::default() };
+        assert!(!matrix.slot_can_wait(&RL) && !matrix.slot_can_wait(&SUB), "a matrix ignores the gate");
+    }
+
+    #[test]
     fn every_quality_goes_out_and_comes_back() {
         use super::*;
 
@@ -1848,7 +1911,7 @@ mod tests {
     }
 
     fn info(kind: &str, name: &str) -> SourceInfo {
-        SourceInfo { kind: kind.into(), name: name.into(), waiting: false }
+        SourceInfo { kind: kind.into(), name: name.into(), waiting: false, unavailable: false, pro_audio: false }
     }
 
     fn params(source: &str, id: Option<&str>, name: Option<&str>) -> SourceParams {
@@ -2007,6 +2070,8 @@ mod tests {
             health: None,
             driver_packages: None,
             way: None,
+            way_auto: None,
+            direct_possible: false,
             firmware_source: None,
         }
     }

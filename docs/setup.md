@@ -301,7 +301,7 @@ You do not need to install a driver on Linux. BlueCaster can use an adapter in t
 Start with the system's driver, which works with the most adapters. If you set up both, BlueCaster chooses based on the adapter's chip:
 
 - **The chip needs no firmware:** BlueCaster uses the adapter directly.
-- **The chip needs firmware:** BlueCaster uses the system's driver, which has already loaded the firmware. To use the headset microphone with such an adapter, add `--adapter-way direct`.
+- **The chip needs firmware:** BlueCaster uses the system's driver, which has already loaded the firmware. To use the headset microphone with such an adapter, set **Adapters > Adapter access** to **Direct** or add `--adapter-way direct`.
 
 Neither way has been tested with LE Audio on real adapters yet.
 
@@ -418,7 +418,7 @@ While BlueCaster runs in the background, other programs can control BlueCaster t
 
 ### Choosing the adapter {#linux-choose-adapter}
 
-If your computer has several adapters, choose one with `-u`. To choose how BlueCaster uses the adapter, add `--adapter-way`. Both options work with `--cli` and when BlueCaster [runs in the background](integration#socket).
+If your computer has several adapters, choose one with `-u`. To choose how BlueCaster uses the adapter, add `--adapter-way` or, in the window, change **Adapters > Adapter access**. Both command-line options work with `--cli` and when BlueCaster [runs in the background](integration#socket).
 
 | Option | Effect |
 |:-------|:-------|
@@ -523,6 +523,21 @@ macOS may ask you to allow the following:
 
 - **If you hear nothing in the headphones**, check in **System Settings > Privacy & Security** that BlueCaster is allowed to record system audio.
 - **After an update**, macOS asks for access to the Keychain again. Click **Always Allow**. macOS may also ask again about system audio and the microphone.
+
+### Using the headphones' microphone {#macos-microphone}
+
+BlueCaster cannot add its own microphone to macOS. To use the headphones' microphone in your apps, you need a virtual audio device that has both an output and an input, such as VB-CABLE.
+
+1. Install the virtual audio device.
+2. In BlueCaster, open **Audio Devices** and select your headphones.
+3. Under **Input Source**, choose **Auto**, then choose the virtual audio device from the list.
+4. In your app, choose the same virtual audio device as the microphone.
+
+- The headphones' microphone turns on when an app starts recording and turns off afterwards.
+- While your headphones are connected, the virtual audio device is your Mac's default input. When they disconnect, BlueCaster restores the previous default input.
+- Do not choose the same virtual audio device as your Mac's sound output or as the **Output Source** in BlueCaster. Otherwise, apps may record the sound you are playing.
+- You do not need a virtual audio device just to listen to your Mac's sound on the headphones.
+- Using the headphones' microphone has not been tested on a Mac yet.
 
 ### If the adapter is in use {#macos-adapter}
 

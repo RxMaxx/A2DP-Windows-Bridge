@@ -24,7 +24,7 @@ use os_api::secrets::Scope;
 use os_api::system::{Hive, RegValue, SecurityProduct, WindowsVersion};
 use os_api::wifi::{AccessPoint, ScanError, WifiSurvey};
 
-use crate::linux_hci;
+use crate::linux_hci::{self, Addresses};
 use crate::linux_keystore::SecretService;
 use crate::linux_power;
 use crate::linux_text;
@@ -50,8 +50,9 @@ impl os_api::Adapters for LinuxOs {
         Ok(linux_usb::devices(Path::new(linux_usb::DEVICES)))
     }
 
-    /// Not there: it would take the adapter from the system's Bluetooth. No
-    /// listed device has the path that is asked for here.
+    /// Not there: it would take the adapter from the system's Bluetooth, which
+    /// tells the address itself (`radios`). No listed device has the path that
+    /// is asked for here.
     fn read_bd_addr(&self, _device_path: &str, _timeout: Duration) -> Result<[u8; 6], String> {
         Err(not_yet("reading an adapter's address").text)
     }
@@ -197,11 +198,15 @@ impl os_api::Process for LinuxOs {
     fn before_fatal_end(&self, _reason: &str) {}
 }
 
+/// How long BlueZ may take to have an adapter that just appeared
+static ADDRESSES: Addresses = Addresses::new(Duration::from_secs(1));
+
 impl os_api::Radios for LinuxOs {
-    /// The controllers of the kernel's driver, switched on or off. Without a
-    /// name, an address or a version, which sysfs does not tell.
+    /// The controllers of the kernel's driver, switched on or off, with the
+    /// address BlueZ tells while it runs them. Without a name or a version.
     fn radios(&self) -> Vec<WindowsRadio> {
-        linux_hci::radios(Path::new(linux_hci::CONTROLLERS), Path::new(linux_hci::SWITCHES))
+        let (controllers, switches) = (Path::new(linux_hci::CONTROLLERS), Path::new(linux_hci::SWITCHES));
+        linux_hci::radios(controllers, switches, &ADDRESSES, &linux_hci::bluez_addresses)
     }
 
     /// From the wireless switches (rfkill): airplane mode, a key, or the

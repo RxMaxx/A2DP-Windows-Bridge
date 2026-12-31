@@ -16,7 +16,6 @@ audio-render.workspace = true
 dsp.workspace = true
 sbc-voice-sys.workspace = true
 lc3-sys.workspace = true
-rtrb.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

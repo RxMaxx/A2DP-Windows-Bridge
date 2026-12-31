@@ -179,6 +179,20 @@ const THREAD_END_STEP: Duration = Duration::from_millis(20);
 const THREAD_END_STEPS: u32 = 500;
 /// connect_retrying: attempts in all
 pub const CONNECT_ATTEMPTS: u32 = 3;
+
+/// A long unanswered page has already used up a full connection wait.
+/// A lost link or a simultaneous incoming page can still recover quickly.
+/// `unanswered`: the time spent on attempts without an answer. Pairing again
+/// and waiting for the device's own link do not count.
+fn retry_transient(failure: ConnectFailure, attempt: u32, unanswered: Duration) -> bool {
+    attempt < CONNECT_ATTEMPTS
+        && match failure {
+            ConnectFailure::NoAnswer => unanswered < CONNECT_TIMEOUT,
+            ConnectFailure::LinkLost | ConnectFailure::Crossed => true,
+            _ => false,
+        }
+}
+
 /// How long the link a device opens itself may take to come up after the
 /// controller refused our page for it
 const CROSSED_LINK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1650,7 +1664,12 @@ impl BtHost {
         // The key that just failed is one an LE pairing derived
         let mut failed_key_from_le = false;
         let mut attempt = 1;
+        let mut unanswered = Duration::ZERO;
         loop {
+            if cancelled() {
+                return Err(ConnectFailure::Cancelled);
+            }
+            let started = Instant::now();
             // A link already up: the one a codec switch kept, which the
             // device may still be closing
             let reused = self.shared.lock().acl_link_to(&addr).is_some();
@@ -1819,9 +1838,14 @@ impl BtHost {
                 );
                 continue;
             }
-            let transient =
-                matches!(err, ConnectFailure::NoAnswer | ConnectFailure::LinkLost | ConnectFailure::Crossed);
-            if !transient || attempt >= CONNECT_ATTEMPTS {
+            if err == ConnectFailure::NoAnswer {
+                unanswered += started.elapsed();
+            }
+            if !retry_transient(err, attempt, unanswered) {
+                tracing::debug!(
+                    "connect: stopping after {attempt} attempt(s), {} ms without an answer ({err:?})",
+                    unanswered.as_millis()
+                );
                 return Err(err);
             }
             tracing::warn!("connection attempt {attempt}/{CONNECT_ATTEMPTS} failed ({err:?}), trying again");
@@ -3097,6 +3121,32 @@ impl BtHost {
 impl Drop for BtHost {
     fn drop(&mut self) {
         self.stop_thread(false);
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn short_unanswered_pages_retry_until_the_budget_or_attempts_run_out() {
+        use ConnectFailure::NoAnswer;
+        assert!(retry_transient(NoAnswer, 1, Duration::from_secs(5)));
+        assert!(!retry_transient(NoAnswer, 1, CONNECT_TIMEOUT));
+        assert!(!retry_transient(NoAnswer, 2, CONNECT_TIMEOUT + Duration::from_millis(1)));
+        assert!(!retry_transient(NoAnswer, CONNECT_ATTEMPTS, Duration::ZERO));
+    }
+
+    #[test]
+    fn interrupted_links_keep_their_retries_and_permanent_failures_have_none() {
+        use ConnectFailure::*;
+        for reason in [LinkLost, Crossed] {
+            assert!(retry_transient(reason, 1, CONNECT_TIMEOUT));
+            assert!(!retry_transient(reason, CONNECT_ATTEMPTS, Duration::ZERO));
+        }
+        for reason in [Refused, AuthFailed, Cancelled, Stalled] {
+            assert!(!retry_transient(reason, 1, Duration::ZERO));
+        }
     }
 }
 

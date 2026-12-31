@@ -175,7 +175,8 @@ impl HidSection {
 
     /// The devices' part lives while the feature is on
     fn sync_devices(&mut self, core: &Entity<Core>, cx: &mut Context<Self>) {
-        let on = hid_on(core.read(cx).snap().map(|s| &s.settings));
+        // Without a state (a new connection) the part stays as it is
+        let Some(on) = core.read(cx).snap().map(|s| hid_on(Some(&s.settings))) else { return };
         if on && self.devices.is_none() {
             self.devices = Some(cx.new(HidDevices::new));
         } else if !on {
@@ -436,7 +437,7 @@ impl HidDevices {
     /// The deadline as of when the core last sent each check
     fn see_checks(&mut self, cx: &App) {
         let now = Instant::now();
-        let current = self.core.read(cx).snap().map(|s| s.hid_checks.clone()).unwrap_or_default();
+        let Some(current) = self.core.read(cx).snap().map(|s| s.hid_checks.clone()) else { return };
         self.checks = current
             .into_iter()
             .map(|c| {
@@ -676,5 +677,34 @@ impl Render for HidDevices {
                 )
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use serde_json::json;
+
+    use super::HidSection;
+    use crate::testing::{Harness, snapshot};
+
+    /// The devices' part goes with the feature, not with the core's state
+    /// that a new connection lacks at first
+    #[gpui_kit::test]
+    fn the_devices_stay_over_a_new_connection(cx: &mut TestAppContext) {
+        let mut snap = snapshot();
+        snap["settings"]["developer_mode"] = json!(true);
+        snap["settings"]["hid_host"] = json!(true);
+        let mut h = Harness::start(cx, snap.clone());
+        let (_, s) = h.open(cx, |window, cx| cx.new(|cx| HidSection::new(window, cx)));
+        let devices = |cx: &TestAppContext| s.read_with(cx, |s, _| s.devices.as_ref().map(|d| d.entity_id()));
+        let before = devices(cx);
+        assert!(before.is_some());
+        h.reconnect(cx);
+        assert_eq!(devices(cx), before);
+        h.push(cx, snap);
+        assert_eq!(devices(cx), before);
+        h.push(cx, snapshot());
+        assert_eq!(devices(cx), None);
     }
 }

@@ -91,7 +91,8 @@ impl Flyout {
         let core = app::core(cx);
         cx.observe(&core, |this: &mut Self, core, cx| {
             let now = core.read(cx).snap().map(|s| (s.stream.state, adapter_drivers(s)));
-            if this.seen != now {
+            // No state for a moment (a new connection) is no change
+            if now.is_some() && this.seen != now {
                 // As on Home: until the state moves on or an adapter's driver changes
                 if this.seen.is_some() {
                     this.req_error = None;
@@ -390,21 +391,30 @@ impl Flyout {
     /// (issue #86)
     fn actions(&self, cx: &App) -> Div {
         let p = cx.palette();
+        let square = |id: &'static str, glyph: IconName, label: String| {
+            ui::icon_button(id, glyph, label)
+                .flex_none()
+                .w(px(52.))
+                .h(px(52.))
+                .rounded(theme::RADIUS_CARD)
+                .border_1()
+                .border_color(p.border)
+                .bg(p.surface)
+        };
+        // A restart square mirrors the open-app square, on the other side of
+        // Start/Stop, while a broadcast runs (auracast.restart re-syncs it)
+        let restarting = broadcasting(app::core(cx).read(cx));
         div()
             .flex()
             .gap(theme::S2)
-            .child(
-                ui::icon_button("fly-open", IconName::Open, t("ui.flyout.open_app"))
-                    .flex_none()
-                    .w(px(52.))
-                    .h(px(52.))
-                    .rounded(theme::RADIUS_CARD)
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.surface)
-                    .on_click(|_, _, cx| open_main(None, cx)),
-            )
+            .child(square("fly-open", IconName::Open, t("ui.flyout.open_app")).on_click(|_, _, cx| open_main(None, cx)))
             .child(div().flex_1().min_w_0().child(self.connect.clone()))
+            .when(restarting, |d| {
+                d.child(
+                    square("fly-restart", IconName::ArrowReset, t("ui.dev.auracast_restart"))
+                        .on_click(|_, _, cx| app::send(ipc::Method::AuracastRestart, cx)),
+                )
+            })
     }
 
     /// The message has the width to itself, the buttons go below it
@@ -636,5 +646,30 @@ impl Render for Flyout {
             .when(parts.footer, |d| d.child(Self::footer(parts.update, !parts.actions)))
             .child(shell::notice_line(cx))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use ipc::{ErrorInfo, Msg};
+
+    use super::Flyout;
+    use crate::testing::{Harness, snapshot};
+
+    /// A failed Connect shows until the stream moves on; a new connection to
+    /// a core whose stream did not is no such change
+    #[gpui_kit::test]
+    fn an_error_stays_over_a_new_connection(cx: &mut TestAppContext) {
+        let mut h = Harness::start(cx, snapshot());
+        let (_, f) = h.open(cx, |window, cx| cx.new(|cx| Flyout::new(window, cx)));
+        f.update(cx, |f, _| {
+            f.req_error = Some(ErrorInfo { code: "x.y".into(), message: Msg::new("status.error") });
+        });
+        h.reconnect(cx);
+        h.push(cx, snapshot());
+        assert!(f.read_with(cx, |f, _| f.req_error.is_some()));
+        h.edit(cx, |s| s["stream"]["state"] = "connecting".into());
+        assert!(f.read_with(cx, |f, _| f.req_error.is_none()));
     }
 }

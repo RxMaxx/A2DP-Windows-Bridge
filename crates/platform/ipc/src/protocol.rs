@@ -235,6 +235,16 @@ pub struct AdapterInfo {
     #[ts(optional = nullable)]
     #[serde(default)]
     pub way: Option<AdapterWay>,
+    /// The way that Automatic picks for it (Settings::adapter_way "auto"),
+    /// also while another one is chosen; None as for `way`
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub way_auto: Option<AdapterWay>,
+    /// BlueCaster could open the adapter itself if the user chose that way:
+    /// only then a headset microphone can work with it. False on a system
+    /// with one way, and from a core that does not tell.
+    #[serde(default)]
+    pub direct_possible: bool,
 }
 
 /// "0BDA:A729": an adapter's USB ID as every text shows it. None for an
@@ -574,6 +584,12 @@ pub struct AdapterState {
     /// or keyboard: Home suggests moving the adapter while the link is poor
     #[serde(default)]
     pub near_receiver: Vec<String>,
+    /// The way to the adapters that the command line set in place of
+    /// Settings::adapter_way ("auto", "direct" or "system"), until the core
+    /// ends; None: the setting counts
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub way_forced: Option<String>,
 }
 
 /// Where the shared radio is (AdapterState::shared_radio)
@@ -1126,8 +1142,15 @@ pub struct SourceInfo {
     /// Nothing to capture for now: an application capture's application is
     /// not running (the stream sends silence until it starts), or another
     /// app holds the device exclusively and the device has no recording side
-    /// to capture instead
+    /// to capture instead, or the device cannot be opened (`unavailable`)
     pub waiting: bool,
+    /// With `waiting`: the device cannot be opened, and not because another app
+    /// holds it exclusively. BlueCaster keeps trying.
+    #[serde(default)]
+    pub unavailable: bool,
+    // The local WASAPI thread received Pro Audio and Critical priority.
+    #[serde(default)]
+    pub pro_audio: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
@@ -1720,15 +1743,12 @@ pub struct AuracastReceiverStatus {
 pub struct AuracastReceivers {
     pub candidates: Vec<AuracastReceiverCandidate>,
     pub live: Vec<AuracastReceiverStatus>,
+    /// 5.1 on two adapters: rear channels ("SUB", ...) with no assistant still
+    /// to be confirmed (auracast.confirm_receiver) before the front starts;
+    /// empty when nothing is being waited for
+    #[serde(default)]
+    pub waiting: Vec<String>,
 }
-
-/// Classic surround's background tone: its default and range
-pub const CLASSIC_WAKE_HZ: u32 = 40;
-pub const CLASSIC_WAKE_HZ_MIN: u32 = 20;
-pub const CLASSIC_WAKE_HZ_MAX: u32 = 200;
-pub const CLASSIC_WAKE_DB: i16 = -30;
-pub const CLASSIC_WAKE_DB_MIN: i16 = -60;
-pub const CLASSIC_WAKE_DB_MAX: i16 = -10;
 
 /// Classic surround (developer mode): 4.0 over A2DP, the front TWS pair on
 /// this core's adapter and the rear one on the Auracast assistant's, each
@@ -1772,15 +1792,15 @@ pub struct ClassicConfig {
     /// adapter); only with `rear_stereo`
     #[serde(default)]
     pub rear_here: bool,
-    /// The measurement's background tone, which keeps speakers that sleep
-    /// in silence awake: its pitch (Hz; 0: 40) and level (dBFS; 0: -30);
-    /// `wake_off`: none
+    /// Auto calibration sets only the delays, not the speakers' volumes (for
+    /// speakers already matched by ear): the measurement is the same
     #[serde(default)]
-    pub wake_hz: u32,
+    pub calib_delay_only: bool,
+    /// The main volume does NOT follow the Windows volume (off by default:
+    /// the four together follow it, FL as the one that carries it). The
+    /// speakers' own volumes stay independent either way.
     #[serde(default)]
-    pub wake_db: i16,
-    #[serde(default)]
-    pub wake_off: bool,
+    pub master_windows_off: bool,
 }
 
 impl ClassicConfig {
@@ -1793,22 +1813,6 @@ impl ClassicConfig {
             "rr" => Some(3),
             _ => None,
         }
-    }
-
-    /// The rear plays from this adapter (one stereo device)
-    /// The background tone's pitch (Hz) and level (dBFS); none: off
-    pub fn wake(&self) -> Option<(u32, i16)> {
-        let hz = if self.wake_hz == 0 {
-            CLASSIC_WAKE_HZ
-        } else {
-            self.wake_hz.clamp(CLASSIC_WAKE_HZ_MIN, CLASSIC_WAKE_HZ_MAX)
-        };
-        let db = if self.wake_db == 0 {
-            CLASSIC_WAKE_DB
-        } else {
-            self.wake_db.clamp(CLASSIC_WAKE_DB_MIN, CLASSIC_WAKE_DB_MAX)
-        };
-        (!self.wake_off).then_some((hz, db))
     }
 
     pub fn rear_here(&self) -> bool {
@@ -2406,6 +2410,11 @@ fn battery_low() -> u8 {
     20
 }
 
+/// The Auracast volume ceiling starts low, as a safety cap
+fn auracast_volume_limit() -> Option<u8> {
+    Some(20)
+}
+
 fn away_reconnect_repeat() -> String {
     "repeat".into()
 }
@@ -2558,7 +2567,7 @@ pub enum ProcessPriority {
 }
 
 /// Experiments of developer mode (bluecaster_core::settings::DevDebug)
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct DevDebug {
     /// LE Audio on the MediaTek adapter's bulk pipe, not its interrupt
@@ -2607,6 +2616,11 @@ pub struct DevDebug {
     /// PC's player while a broadcast runs; the others' are ignored
     #[serde(default)]
     pub auracast_control_receivers: Vec<String>,
+    /// Auracast (5.1 on two adapters): channels ("SUB", ...) with no assistant
+    /// whose speaker is tuned by hand; the front (second) broadcast waits until
+    /// each is confirmed (auracast.confirm_receiver) so it catches the rear
+    #[serde(default)]
+    pub auracast_wait_channels: Vec<String>,
     /// Auracast: each earbud of a set (one receiver each) has its own
     /// volume; off: a set's earbuds move together
     #[serde(default)]
@@ -2616,6 +2630,12 @@ pub struct DevDebug {
     /// level put back; off: they set its own volume
     #[serde(default)]
     pub auracast_sync_master_volume: bool,
+    /// Auracast: a safety ceiling the broadcast's overall volume never
+    /// passes (a percentage, 0..=100), every Auracast mode; None: no
+    /// ceiling. Always in force; starts at 20 %.
+    #[ts(optional = nullable)]
+    #[serde(default = "auracast_volume_limit")]
+    pub auracast_volume_limit: Option<u8>,
     /// LE Audio jitter buffer: frames over the prefill base at the
     /// start (0..=7); None: the default (3)
     #[ts(optional = nullable)]
@@ -2673,6 +2693,55 @@ pub struct DevDebug {
     /// the one it has)
     #[serde(default)]
     pub process_priority: ProcessPriority,
+}
+
+impl Default for DevDebug {
+    /// Written out by hand rather than derived so `auracast_volume_limit`
+    /// starts at its safety ceiling (Some(20)), not `None` ("no ceiling"):
+    /// the container's `#[serde(default)]` fills a missing `dev_debug` object
+    /// from this impl, so `#[derive(Default)]` would start a fresh install
+    /// uncapped. Mirrors bluecaster_core::settings::DevDebug. (A struct
+    /// literal, so a new field forces this to be updated.)
+    fn default() -> Self {
+        DevDebug {
+            mtk_iso_bulk: false,
+            usb_priority_completions_off: false,
+            mtk_iso_pad: 0,
+            mtk_command: String::new(),
+            mtk_iso_queue: 0,
+            mtk_command_before_reset: false,
+            mtk_register: String::new(),
+            le_keys_to_windows: false,
+            le_latency_c_to_p_ms: 0,
+            le_latency_p_to_c_ms: 0,
+            le_rtn_c_to_p: None,
+            le_rtn_p_to_c: None,
+            le_interleaved: false,
+            auracast_big_interleaved: false,
+            auracast_keep_big_with_links: false,
+            auracast_check_receivers: false,
+            auracast_control_receivers: Vec::new(),
+            auracast_wait_channels: Vec::new(),
+            auracast_set_volume_apart: false,
+            auracast_sync_master_volume: false,
+            auracast_volume_limit: auracast_volume_limit(),
+            le_buffer_margin: None,
+            le_buffer_trim: false,
+            le_send_lead: 0,
+            le_realign_off: false,
+            asha_ce_length: None,
+            asha_latency: None,
+            le_mic_preset: String::new(),
+            le_media_preset: String::new(),
+            le_game_context: false,
+            le_mic_game_any_chip: false,
+            le_mic_retry_same_link: false,
+            le_game_mode: false,
+            le_game_flush_timeout: 0,
+            le_game_presentation_ms: 0,
+            process_priority: ProcessPriority::default(),
+        }
+    }
 }
 
 /// Game Mode's flush timeout when [`DevDebug::le_game_flush_timeout`] is 0,
@@ -3493,6 +3562,9 @@ pub struct Settings {
     /// dev_debug.process_priority asks for one
     #[serde(default)]
     pub core_priority: String,
+    // Windows audio scheduling during playback. Off by default.
+    #[serde(default)]
+    pub audio_protection: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
@@ -3569,6 +3641,10 @@ pub struct Snapshot {
     /// yet (diag.crashes_seen), newest first
     #[serde(default)]
     pub crashes: Vec<CrashReport>,
+    /// The service's data that others could change was moved to these
+    /// folders and is not used any more (until app.set_aside_seen)
+    #[serde(default)]
+    pub data_set_aside: Vec<String>,
     /// The headphones that play have worked without trouble for a while and
     /// were not reported yet: Home asks for a device report
     /// (report.works_answered, Settings.ask_device_report)
@@ -4501,6 +4577,9 @@ pub enum Event {
     Verbose(Option<VerboseState>),
     /// Crash reports appeared or were dismissed (state, crashes)
     Crashes(Vec<CrashReport>),
+    /// The notice of the service's data set aside was dismissed (state,
+    /// data_set_aside)
+    DataSetAside(Vec<String>),
     /// Home's question for a device report came or went (state,
     /// works_report)
     WorksReport(Option<WorksReport>),
@@ -5024,6 +5103,12 @@ pub enum Method {
     /// one of them (auracast.receivers shows what it does next)
     #[serde(rename = "auracast.reconnect_receiver")]
     AuracastReconnectReceiver { address: String },
+    /// -> bool: drop the bond of the receiver at `address` (one of the running
+    /// broadcast's receivers) and pair with it anew, then reach it again, for
+    /// one that lost its pairing (e.g. the assistant dongle changed); false:
+    /// not one of them
+    #[serde(rename = "auracast.repair_receiver")]
+    AuracastRepairReceiver { address: String },
     /// -> bool: the receiver at `address` (one of the running broadcast's
     /// receivers) taken off its BIS, keeping the PA (`muted`), or put back
     /// on them; its own mute button does the same and either undoes the
@@ -5045,6 +5130,12 @@ pub enum Method {
     /// another channel.
     #[serde(rename = "auracast.announce")]
     AuracastAnnounce { channel: String, rate: u32, pcm: String },
+    /// -> bool: confirms by hand that the "dumb" speaker of rear `channel`
+    /// ("SUB", ...) has caught the rear broadcast, so the front (second)
+    /// broadcast of a 5.1 on two adapters may start once every waited-for
+    /// channel is confirmed. false: that channel was not being waited for
+    #[serde(rename = "auracast.confirm_receiver")]
+    AuracastConfirmReceiver { channel: String },
     /// -> bool: the running broadcast takes another quality and latency in
     /// place (`quality`, `rear_quality`, `latency` as for
     /// stream.start_broadcast): its advertising stays, its BIGs are set up
@@ -5072,6 +5163,20 @@ pub enum Method {
     /// `follow_volume`), as kept for the next broadcast
     #[serde(rename = "auracast.follow_volume")]
     AuracastFollowVolume,
+    /// Quick restart: the running broadcast is set up again in place (like
+    /// auracast.set_quality, but with no change), without dropping the
+    /// receivers. On a 5.1-on-two-adapters this sets up only the front BIG
+    /// (the rear keeps playing as the reference); see AuracastRestartBoth to
+    /// set both up again. True when a broadcast was streaming to take it.
+    /// Developer mode.
+    #[serde(rename = "auracast.restart")]
+    AuracastRestart,
+    /// Like AuracastRestart, but on a 5.1-on-two-adapters it also asks the
+    /// rear's process to set its BIG up again, so the front and the rear are
+    /// both re-aligned together (keeping the receivers' links). True when a
+    /// broadcast was streaming to take it. Developer mode.
+    #[serde(rename = "auracast.restart_both")]
+    AuracastRestartBoth,
     /// -> u8: the broadcast's level (0..127), as last set and kept across
     /// restarts: the next broadcast starts at it
     #[serde(rename = "auracast.volume")]
@@ -5178,6 +5283,11 @@ pub enum Method {
         #[ts(optional = nullable)]
         #[serde(default)]
         source_name: Option<String>,
+        /// The master volume slider's level (0..127) at start: the four
+        /// speakers and Windows are set to it, then they stay in sync
+        #[ts(optional = nullable)]
+        #[serde(default)]
+        volume: Option<u8>,
     },
     #[serde(rename = "classic.stop")]
     ClassicStop,
@@ -5248,11 +5358,6 @@ pub enum Method {
         epoch_us: Option<String>,
         left: u32,
         right: u32,
-        /// The background tone under them (Hz; 0: none) and its level (dBFS)
-        #[serde(default)]
-        wake_hz: u32,
-        #[serde(default)]
-        wake_db: i16,
     },
     /// For tools: the headset mode of the profile `name` (absent: the one
     /// streaming, else the active one), saved as the window's mode buttons
@@ -5479,6 +5584,10 @@ pub enum Method {
     /// shown again, newer ones are -> null
     #[serde(rename = "diag.crashes_seen")]
     DiagCrashesSeen,
+    /// The notice of the service's data set aside (state, data_set_aside)
+    /// was dismissed -> null
+    #[serde(rename = "app.set_aside_seen")]
+    AppSetAsideSeen,
     /// The question for a device report (state, works_report) was answered
     /// or dismissed: not asked again for these headphones and codecs -> null
     #[serde(rename = "report.works_answered")]
@@ -7331,6 +7440,14 @@ fn default_hearing_aid_volume() -> i8 {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_fresh_dev_debug_caps_the_auracast_volume() {
+        use super::DevDebug;
+        assert_eq!(DevDebug::default().auracast_volume_limit, Some(20));
+        let d: DevDebug = serde_json::from_str("{}").unwrap();
+        assert_eq!(d.auracast_volume_limit, Some(20));
+    }
+
+    #[test]
     fn assign_and_its_older_name_ask_the_same() {
         use super::{BindingMethod, Method};
         let m = |j: serde_json::Value| serde_json::from_value::<Method>(j).unwrap();
@@ -7798,6 +7915,7 @@ mod tests {
             v1_running: false,
             verbose: None,
             crashes: Vec::new(),
+            data_set_aside: Vec::new(),
             works_report: None,
             audio_endpoints: 0,
             vendors: Vec::new(),

@@ -559,8 +559,9 @@ impl GattServer {
             return false;
         }
         tracing::trace!(
-            "LE Audio: GATT server: {} 0x{handle:04X} to 0x{con:04X}: {value:02X?}",
-            if indication { "indication" } else { "notification" }
+            "LE Audio: GATT server: {} 0x{handle:04X} to 0x{con:04X}, {} octet(s)",
+            if indication { "indication" } else { "notification" },
+            value.len()
         );
         self.outbox.push((con, handle, value.to_vec(), indication));
         true

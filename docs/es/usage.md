@@ -340,7 +340,7 @@ Un adaptador que BlueCaster no puede usar (algunos modelos de MediaTek, Qualcomm
 | General | Apariencia: Idioma, tema (Sistema / Claro / Oscuro), orden de los dispositivos (Por nombre / Según se añadieron)<br>Inicio: **Iniciar con Windows** e **Iniciar en la bandeja** (consulte [Iniciar con Windows](#autostart)), **Minimizar en la bandeja del sistema** y **Abrir la ventana de la bandeja desde** (consulte [Bandeja y panel desplegable](#tray))<br>Notificaciones: **Notificar cuando se conecta un dispositivo** (activado de forma predeterminada); **Avisar cuando la batería esté baja**: **Por debajo del 20%** (el valor predeterminado), **Por debajo del 10%**, **Por debajo del 5%** o **Nunca**, una vez por conexión<br>**Pedir un informe cuando un dispositivo funcione bien** (activado de forma predeterminada): Inicio pregunta tras 30 minutos de reproducción sin problemas en al menos dos días. El informe se abre en el navegador y no se envía nada hasta que usted lo envíe |
 | Atajos | Atajos para **Conectar o desconectar**, **Desconectar**, **Cambiar al siguiente dispositivo**, **Subir el volumen**, **Bajar el volumen**, **Silenciar o activar el micrófono**, **Cambiar el modo del micrófono de los auriculares**, **Activar o desactivar el ecualizador**, **Abrir BlueCaster**, **Abrir o cerrar la ventana de la bandeja** y **Restablecer el retraso del audio** (consulte [Retardo que aumenta](#growing-delay)). |
 | Actualizaciones | **Buscar actualizaciones**, **Buscar actualizaciones al iniciar**, **Incluir versiones preliminares al buscar actualizaciones**, **Actualizar ahora** (consulte [Actualizaciones](#updates)) |
-| Avanzado | **Modo de desarrollador** (consulte [Opciones avanzadas y modo de desarrollador](advanced#developer-mode)), **Abrir la carpeta de configuración**, **Ejecutar la configuración inicial**, **Crear copia**, **Restaurar**, **Restablecer todos los ajustes** |
+| Avanzado | **Mayor prioridad de audio** (Windows, desactivada de forma predeterminada): puede reducir los cortes de audio cuando el PC está muy cargado<br>**Modo de desarrollador** (consulte [Opciones avanzadas y modo de desarrollador](advanced#developer-mode)), **Abrir la carpeta de configuración**, **Ejecutar la configuración inicial**, **Crear copia**, **Restaurar**, **Restablecer todos los ajustes** |
 
 - Los atajos funcionan en todas las aplicaciones, también en los juegos.
 - Para asignar un atajo, seleccione su botón y pulse las teclas: Ctrl, Alt, Mayús o Win junto con una letra, un número, F1 a F24, Espacio, una tecla de flecha, Insert, Supr, Inicio, Fin, Re Pág, Av Pág o una tecla del teclado numérico que no sea Entrar. Los números y la tecla decimal del teclado numérico solo funcionan con Bloq Num activado.
@@ -405,6 +405,7 @@ En Linux cambia lo siguiente con respecto a Windows:
 - **Actualizaciones:** BlueCaster avisa cuando hay una versión nueva, pero no puede instalarla. Descargue los paquetes nuevos desde la página de versiones o, si no los hay para su sistema, compílelos. Después, [instale los paquetes](setup#linux-package).
 - **Carpeta de configuración:** BlueCaster guarda su configuración en `~/.config/bluecaster`.
 - **Controladores:** Linux no necesita ningún controlador, así que BlueCaster no muestra los botones del controlador ni puede importar emparejamientos de Windows.
+- **Acceso al adaptador:** En **Adaptador**, elija si BlueCaster usa el adaptador directamente o a través del controlador del sistema. **Automático** muestra su elección entre paréntesis. En [Instalación](setup#linux) se comparan las dos opciones.
 - **Micrófono:** Elija **BlueCaster Microphone** como micrófono en su aplicación. El micrófono de los auriculares solo se activa mientras una aplicación está grabando. BlueCaster necesita [acceso directo al adaptador](setup#linux-microphone).
 - **Atajos de teclado:** El escritorio debe permitir que las aplicaciones registren atajos, como hacen las versiones actuales de GNOME y KDE Plasma. En otros escritorios, la **Configuración** no tiene la pestaña **Atajos**. Use Super en lugar de Win. Es posible que el escritorio le pida que confirme los atajos. También puede cambiarlos en la configuración del escritorio.
 
@@ -421,6 +422,7 @@ En un Mac cambia lo siguiente con respecto a Windows:
 - **Atajos de teclado:** Use Control, Opción y Comando en lugar de Ctrl, Alt y Win.
 - **Notificaciones:** macOS le pide permiso cuando BlueCaster va a mostrar la primera notificación. Si no permite las notificaciones, las opciones de notificación no aparecen en **Configuración**. Puede cambiar su elección en **Ajustes del Sistema > Notificaciones**.
 - **Origen de salida:** Elija **Predeterminado del sistema**, un dispositivo de sonido, un dispositivo virtual o una aplicación. Una aplicación aparece en la lista cuando ya ha reproducido sonido. Para Safari, elija **com.apple.WebKit.GPU** mientras una página web reproduce sonido. El envío del sonido de una aplicación, o de un dispositivo de salida que también tenga micrófono (como unos auriculares USB con micrófono), aún no se ha probado en un Mac.
+- **Micrófono:** Para usar el micrófono de los auriculares en sus aplicaciones, necesita un dispositivo de audio virtual. Consulte [Usar el micrófono de los auriculares](setup#macos-microphone).
 - **Volumen:** **Sincronizar volumen de Windows** se llama **Sincronizar volumen del sistema**.
 - **Actualizaciones:** BlueCaster avisa cuando hay una versión nueva, pero no puede instalarla. Descargue la nueva versión desde la página de versiones o, si no la hay para macOS, [compílela](building#macos). Después, sustituya la aplicación anterior.
 - **Carpeta de configuración:** BlueCaster guarda su configuración en `~/Library/Application Support/BlueCaster`.
@@ -646,7 +648,7 @@ Durante la transmisión, el control deslizante **Volumen** de Inicio y del panel
 Los botones de reproducir/pausar, pista siguiente, pista anterior y detener de los auriculares controlan la reproducción en el PC durante la transmisión. BlueCaster los pasa a Windows como teclas multimedia, que llegan a la aplicación que aparece en los controles multimedia de Windows.
 
 - Reproducir y pausar actúan como la tecla Reproducir/Pausar de Windows.
-- El avance y el retroceso rápidos no tienen tecla multimedia en Windows y se ignoran.
+- El avance y el retroceso rápidos no tienen tecla multimedia en Windows. Solo funcionan con auriculares LE Audio, en las aplicaciones que los admiten.
 - Para desactivar los botones, por ejemplo si otro programa también responde a las teclas multimedia, use **Dispositivos de audio > Controlar la reproducción con los botones del dispositivo de audio**.
 - Los botones necesitan AVRCP, que tienen casi todos los auriculares.
 

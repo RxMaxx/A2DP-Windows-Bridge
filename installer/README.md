@@ -340,6 +340,23 @@ package is missing.
 - `pwsh installer/test-driver-package.ps1` tests the checks. It uses a driver from the PC's driver
   store that carries the same Microsoft signature.
 
+### Audio cable driver (checked only)
+
+No release ships the driver of BlueCaster's own virtual audio cable. The cable is a feature of
+developer mode, and Setup does not install, update or remove it. `-AudioDriverPackageDir` checks a
+signed package without adding it to the release:
+
+```powershell
+pwsh installer/build-release.ps1 -Arch x64 -AudioDriverPackageDir <folder with bluecasteraudio.inf, .sys and .cat>
+```
+
+- The checks are the same as for the USB driver. The INF must also be for the hardware ID
+  `ROOT\BlueCasterAudio`, which every existing cable has.
+- An installer that ships this driver must update it in place. Removing and adding the cables gives
+  them new stable endpoint IDs, and profiles then lose their cables.
+- `test-driver-package.ps1` tests the checks with the driver's real INF. `test-installer.ps1` checks
+  that Setup does not include the driver.
+
 ## How updates find a release
 
 ```mermaid
@@ -441,6 +458,13 @@ earlier versions first, and the app takes their settings over at its first start
     without a UAC prompt (exit code 0 when there is one; a Bluetooth class ID or an HCI interface
     read through WinUSB, not any WinUSB device). Chosen, the uninstaller adds `--unrecorded` and
     Windows chooses their driver. Off by default: an adapter may be on WinUSB for another program.
+  - With the service installed, the records of adapters assigned while it ran are in
+    `%ProgramData%\BlueCaster\adapters\driver`, which the uninstaller cannot read. The choice then has
+    its own text, and is off unless the user's own folder has records too. When the
+    user chooses it, removing the service also restores those adapters from their records
+    (`--restore-adapters`), under the same UAC prompt. A second prompt appears only if other adapters
+    still need restoring. Restoring from the records needs the installation's copy of the core.
+    Without that copy, Windows chooses the drivers.
   - **Delete user data**: `%APPDATA%\BlueCaster` (settings, codecs, pairings, firmware; not a folder
     that `BLUECASTER_CONFIG_DIR` names), and what 2.0.x may have left (`%APPDATA%\A2DPWB`,
     `%LOCALAPPDATA%\io.github.seiyafunaokajp.a2dpwb`). It also deletes

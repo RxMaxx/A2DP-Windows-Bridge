@@ -28,10 +28,11 @@
 //! The choices and warnings are worked out in ui_model::view::devices
 //! (input_source_view).
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AsyncApp, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Task, WeakEntity, Window,
-    div, px,
+    App, AsyncApp, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, px,
 };
 use ipc::{AudioDevice, Device, MicProcessing, Profile};
 use ui_model::i18n::t;
@@ -317,5 +318,10 @@ impl Render for InputSource {
             .child(super::label_hint(t("capture.input_source"), t("capture.hint_input_source"), cx))
             .child(pick)
             .when(v.no_output, |d| d.child(field_warn(t("ui.headset_mic_no_output"), false, cx)))
+            .when_some(v.adapter_limit, |d, key| {
+                let note = t(key);
+                let named = div().id("mic-adapter-note").test_support().aria_label(note.clone());
+                d.child(named.child(field_warn(note, false, cx)))
+            })
     }
 }

@@ -85,7 +85,12 @@ impl Headset {
         let time = now();
         self.last = self.device.write(&input).map_err(|e| format!("WRITE: {e}"))?;
         self.fills.push(self.last.fill);
-        let us = u64::from(self.last.fill.max(0).cast_unsigned()) * 1_000_000 / u64::from(self.format.rate);
+        // Of several blocks that are late, only the last one counts
+        let next = self.begin + (self.block as f64 * 100_000.0 / (1.0 + self.ppm / 1e6)) as u64;
+        if next <= now() {
+            return Ok(time);
+        }
+        let us = u64::from(self.last.lasting().max(0).cast_unsigned()) * 1_000_000 / u64::from(self.format.rate);
         // A cable that empties is too fast; for a reader it is the other way
         if let Some(ppb) = self.control.observe(time / 10, us as u32) {
             self.device.set_rate(-ppb).map_err(|e| format!("SET_RATE: {e}"))?;
@@ -112,6 +117,8 @@ impl Headset {
         if !late.is_empty() {
             let mean = late.iter().map(|&r| f64::from(r)).sum::<f64>() / late.len() as f64 / 1e3;
             println!("rate in the second half: {mean:+.1} ppm on average for a clock that is {:+.1} ppm off", self.ppm);
+            let ends = [late.iter().min(), late.iter().max()].map(|r| r.map_or(0.0, |&r| f64::from(r) / 1e3));
+            println!("rate at the least and at the most: {:+.0} and {:+.0} ppm", ends[0], ends[1]);
         }
     }
 }

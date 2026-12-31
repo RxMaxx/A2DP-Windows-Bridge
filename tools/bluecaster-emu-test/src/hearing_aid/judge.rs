@@ -159,7 +159,16 @@ fn judge_ear(
             failures.push(format!("{side}: not the silent application at the end"));
         }
     }
-    if case.again && case.volume && !starts.get(1).is_some_and(|(_, [got])| got.contains(&format!(" volume={VOLUME} ")))
+    if case.again && case.beside() {
+        // At once, or as soon as the headphones say where they are
+        let then = starts.get(1).and_then(|(line, _)| log.rfind(*line)).map_or("", |at| &log[at..]);
+        let halves = [format!(" volume={HALF_VOLUME} "), format!("asha: {side} volume {HALF_VOLUME}\n")];
+        if !halves.iter().any(|half| then.contains(half)) {
+            failures.push(format!("{side}: the second run did not follow the headphones to {HALF_VOLUME}"));
+        }
+    } else if case.again
+        && case.volume
+        && !starts.get(1).is_some_and(|(_, [got])| got.contains(&format!(" volume={VOLUME} ")))
     {
         failures.push(format!("{side}: the second run did not start at {VOLUME}"));
     }

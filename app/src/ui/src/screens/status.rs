@@ -269,6 +269,36 @@ fn crash_notice(cx: &App) -> Option<AnyElement> {
     )
 }
 
+/// Data of the service that others could change was moved and is not used
+/// any more: where it is, and what that means for the user
+fn set_aside_notice(cx: &App) -> Option<AnyElement> {
+    let core = app::core(cx);
+    let folders = core.read(cx).snap()?.data_set_aside.join("\n");
+    if folders.is_empty() {
+        return None;
+    }
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(theme::S1)
+        .child(div().child(t!("ui.set_aside.text", &folders)))
+        .child(div().child(t("ui.set_aside.todo")));
+    let dismiss: ui::ClickHandler = Box::new(|_, _, cx| {
+        drop(app::request::<serde_json::Value>(Method::AppSetAsideSeen, cx));
+    });
+    Some(
+        ui::banner(
+            BannerKind::Error,
+            Some(t("ui.set_aside.title").into()),
+            Some(body.into_any_element()),
+            None,
+            Some(("set-aside-dismiss".into(), dismiss)),
+            cx,
+        )
+        .into_any_element(),
+    )
+}
+
 /// The version whose update dialog opened in this run: it does not open
 /// again while it is open or after it was answered. The answer (Later,
 /// Update now, or closed) is kept across starts in crate::ui_state.
@@ -407,13 +437,17 @@ pub(crate) fn open_update_dialog(u: UpdateInfo, current: String, window: &mut Wi
 }
 
 /// The notices above every screen: input devices (in full on Home, one
-/// line on the others), a crash, an update
+/// line on the others), data set aside, a crash, an update
 pub fn app_notices(cx: &App) -> impl IntoElement + use<> {
     let core = app::core(cx);
     let hid = core.read(cx).snap().is_some_and(|s| hid_on(Some(&s.settings)));
     let home = app::state(cx).read(cx).route.name == app::RouteName::Home;
     let hid = hid.then(|| crate::screens::hid_host::hid_notice(home, cx).into_any_element());
-    let notices: Vec<AnyElement> = [hid, crash_notice(cx)].into_iter().flatten().collect();
+    let notices: Vec<AnyElement> =
+        [super::service_addon::error_notice(cx), hid, set_aside_notice(cx), crash_notice(cx)]
+            .into_iter()
+            .flatten()
+            .collect();
     update_notice(cx);
     div().when(!notices.is_empty(), |d| {
         d.flex()

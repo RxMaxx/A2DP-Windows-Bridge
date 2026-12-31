@@ -2095,7 +2095,12 @@ pub fn diag_text(d: &DiagInput<'_>) -> String {
                 } else {
                     format!(" {}", quoted(&src.name))
                 },
-                if src.waiting { " (waiting for the app to start)" } else { "" }
+                match (src.waiting, src.kind) {
+                    (false, _) => "",
+                    (true, "app") => " (waiting for the app to start)",
+                    (true, _) if src.unavailable => " (cannot be opened, trying again)",
+                    (true, _) => " (held exclusively by another app)",
+                }
             );
             if let Some(req) = &i.requested_codec {
                 let _ = writeln!(
@@ -2268,6 +2273,7 @@ mod tests {
             display_name: "0x1234:0x0001".into(),
             from_driver: None,
             way: None,
+            auto_way: None,
         }
     }
 
@@ -2412,15 +2418,17 @@ mod tests {
     }
 
     /// The text of [`head_on`] with these lines for the system and the
-    /// adapters
+    /// adapters. The media keys are in force as on the system the test runs
+    /// on: on a Mac they need developer mode ([`Settings::media_keys`]).
     fn head(os: &str, updates: &str, adapters: &str) -> String {
+        let media_keys = if cfg!(target_os = "macos") { "off" } else { "on" };
         format!(
             "```text\n\
              BlueCaster diagnostics - 2026-12-30 10:00:00\n\
              Version      : 3.2.0\n\
              OS           : {os} (x86_64)\n\
              Language     : en, theme system\n\
-             Settings     : media keys on, reconnect on, connect at startup off, volume sync on, mute output off, \
+             Settings     : media keys {media_keys}, reconnect on, connect at startup off, volume sync on, mute output off, \
              auto-select on, AFH auto, {updates}\n\
              State        : Idle\n\
              \n\
@@ -3250,7 +3258,13 @@ mod tests {
             bitrate_capped: false,
             hi_res_set: false,
             low_latency: false,
-            source: crate::stream::SourceInfo { kind: "app", name: "Spotify.exe".into(), waiting: true },
+            source: crate::stream::SourceInfo {
+                kind: "app",
+                name: "Spotify.exe".into(),
+                waiting: true,
+                unavailable: false,
+                pro_audio: false,
+            },
             details: Some(Box::new(crate::CodecDetails {
                 mtu: 679,
                 rtp: true,

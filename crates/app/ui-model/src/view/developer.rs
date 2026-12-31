@@ -589,6 +589,11 @@ pub fn granted_priority_key(s: &Settings) -> Option<&'static str> {
     if s.dev_debug.process_priority == ProcessPriority::Normal {
         return None;
     }
+    current_priority_key(s)
+}
+
+/// Priority Windows actually granted, including automatic playback boosts.
+pub fn current_priority_key(s: &Settings) -> Option<&'static str> {
     match s.core_priority.as_str() {
         "Realtime" => Some("ui.dev.core_priority.realtime"),
         "High" => Some("ui.dev.core_priority.high"),

@@ -510,11 +510,13 @@ proptest! {
         ]),
         (state, duration, position) in (0u8..5, any::<i32>(), any::<i32>()),
         (updated_ms, now, rate) in (any::<u64>(), any::<u64>(), any::<f64>()),
-        (session, can_seek, to) in any::<(bool, bool, i32)>(),
+        (session, can_seek, to, seeking_speed, normal) in any::<(bool, bool, i32, i8, f64)>(),
         (player, max) in (".{0,600}", 0usize..600),
     ) {
         let info = MediaInfo {
-            session, state, player, duration, position, updated_ms, rate, can_seek, ..MediaInfo::default()
+            session, state, player, duration, position, updated_ms, rate, can_seek, seeking_speed,
+            can_fast_forward: to % 2 == 0, can_rewind: to % 3 == 0,
+            ..MediaInfo::default()
         };
         if let Ok((op, _)) = mcp_model::control_point_check(&info, &value) {
             prop_assert!(info.opcodes_supported() & mcp_model::opcode_bit(op) != 0);
@@ -522,6 +524,7 @@ proptest! {
         prop_assert!(mcp_model::seek_target(&info, to).is_none_or(|p| p >= 0));
         prop_assert!(info.position_now(now) >= -1);
         info.playback_speed();
+        prop_assert!(mcp_model::seeking_speed_from_rate(rate, normal, can_seek).unsigned_abs() <= 64);
         info.changes_since(&MediaInfo::default(), now);
         info.differs_from(&MediaInfo::default(), now);
         let name = info.player_name_value();

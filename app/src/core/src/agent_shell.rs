@@ -75,6 +75,29 @@ pub(crate) fn build_menu(model: &TrayModel) -> Menu {
     menu
 }
 
+/// What the icon's menu was last made from. The core tells its state with
+/// every change, the bit rate's in the tooltip too, and a new menu takes the
+/// place of one the user may have open: made only when its items changed.
+#[derive(Default)]
+pub(crate) struct ShownMenu(Option<Vec<TrayItem>>);
+
+impl ShownMenu {
+    /// Whether `model` needs a new menu, which the caller then makes
+    pub(crate) fn changed(&mut self, model: &TrayModel) -> bool {
+        if self.0.as_ref() == Some(&model.items) {
+            return false;
+        }
+        self.0 = Some(model.items.clone());
+        true
+    }
+
+    /// The user chose an item: the menu has turned its check mark over by
+    /// itself, whatever the core does then. The next model makes a new one.
+    pub(crate) fn chosen(&mut self) {
+        self.0 = None;
+    }
+}
+
 fn native(item: &TrayItem) -> Box<dyn IsMenuItem> {
     match item {
         TrayItem::Item { id, label, enabled } => Box::new(MenuItem::with_id(id.as_str(), label, *enabled, None)),
@@ -103,6 +126,7 @@ fn run(event_loop: &mut tao::event_loop::EventLoop<ShellEvent>) {
     // Balloons from the tray icon; on this thread (not Send)
     let mut notifier: Option<TrayNotifier> = None;
     let mut shown: Option<u64> = None;
+    let mut menu = ShownMenu::default();
     let mut image = crate::tray_image::TrayImage::new();
     event_loop.run_return(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -135,8 +159,11 @@ fn run(event_loop: &mut tao::event_loop::EventLoop<ShellEvent>) {
                 shown = Some(n);
             }
             Event::UserEvent(ShellEvent::Show(n, model)) => {
+                let new_menu = menu.changed(&model);
                 if let Some(t) = &tray {
-                    t.set_menu(Some(Box::new(build_menu(&model))));
+                    if new_menu {
+                        t.set_menu(Some(Box::new(build_menu(&model))));
+                    }
                     let _ = t.set_tooltip(Some(&model.tooltip));
                     image.show(t, model.battery);
                 } else {
@@ -182,7 +209,10 @@ fn run(event_loop: &mut tao::event_loop::EventLoop<ShellEvent>) {
                 }
                 None => tracing::info!("shell: no tray icon for a balloon"),
             },
-            Event::UserEvent(ShellEvent::Menu(id)) => send_action(ToCore::Menu { id }),
+            Event::UserEvent(ShellEvent::Menu(id)) => {
+                menu.chosen();
+                send_action(ToCore::Menu { id });
+            }
             Event::UserEvent(ShellEvent::Click) => {
                 // The UI the core has started takes the foreground (#140)
                 win_sys::notify::allow_foreground_for_click();
@@ -250,6 +280,38 @@ pub fn factory() -> TrayFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::TrayView;
+    use crate::tray_menu::tray_model;
+
+    #[test]
+    fn a_new_menu_is_made_only_for_other_items() {
+        let mut menu = ShownMenu::default();
+        let mut view = TrayView {
+            streaming: true,
+            tooltip: "BlueCaster - Connected (Buds)\nLDAC 990 kbps".into(),
+            profiles: vec!["p1".into()],
+            labels: vec!["Buds".into()],
+            active_profile: Some("p1".into()),
+            volume: Some(127),
+            ..crate::tray_menu::first_view()
+        };
+        assert!(menu.changed(&tray_model(&view)), "the first one");
+        // The bit rate and the battery are in the tooltip and the icon
+        view.tooltip = "BlueCaster - Connected (Buds)\nLDAC 660 kbps".into();
+        view.battery = Some(80);
+        assert!(!menu.changed(&tray_model(&view)));
+        // A step of the volume within the level that has the check mark
+        view.volume = Some(126);
+        assert!(!menu.changed(&tray_model(&view)));
+        view.volume = Some(76);
+        assert!(menu.changed(&tray_model(&view)));
+        // The menu turned a check mark over: the same items make a new one
+        menu.chosen();
+        assert!(menu.changed(&tray_model(&view)));
+        assert!(!menu.changed(&tray_model(&view)));
+        view.streaming = false;
+        assert!(menu.changed(&tray_model(&view)));
+    }
 
     #[test]
     fn balloons_open_web_pages_only() {

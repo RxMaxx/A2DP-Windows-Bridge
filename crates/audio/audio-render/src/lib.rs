@@ -16,10 +16,13 @@
 //!   is read (the render thread, the WAV writer;
 //!   [`PcmProducer::set_processing`]), before the tap: the microphone's
 //!   chain, which the caller brings.
-//! - [`drift`]: the queue between two clocks that the renderers and
-//!   voice-link's uplink read through.
-//! - `clock`: the same for stereo music, without dropping or repeating a
-//!   sample (the A2DP sink tool's playback).
+//! - [`VoiceFeed`]: the queue between the headphones' clock and the output
+//!   device's, or the PC's and the headphones' (voice-link's uplink), read a
+//!   little faster or slower: no sample is dropped or repeated for the clocks'
+//!   sake.
+//! - `clock`: the same for stereo music (the A2DP sink tool's playback).
+//! - `drift`: moves samples in and out of the queues, and for the tests the
+//!   way they were read before, with samples dropped and repeated.
 //! - `pull`: fills the buffers of a device that asks for audio (Core Audio,
 //!   PipeWire).
 //!
@@ -41,7 +44,7 @@ mod clock;
 #[cfg_attr(target_os = "macos", path = "macos/device.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/device.rs")]
 mod device;
-pub mod drift;
+mod drift;
 // Plain logic, so its tests run everywhere
 #[cfg(any(target_os = "linux", test))]
 #[path = "linux/link.rs"]
@@ -56,8 +59,8 @@ mod wav;
 #[cfg(target_os = "linux")]
 pub use audio_devices::{OWN_MICROPHONE, OWN_MICROPHONE_NAME};
 pub use render::{
-    PcmConsumer, PcmCopy, PcmProducer, Processing, RenderError, RenderStats, Renderer, StereoFrame, StereoProducer,
-    StereoRenderer, pcm_channel,
+    PcmConsumer, PcmCopy, PcmProducer, Processing, RenderCounters, RenderError, RenderStats, Renderer, StereoFrame,
+    StereoProducer, StereoRenderer, VoiceFeed, pcm_channel,
 };
 pub use signal_out::SignalPlayer;
 pub use tap::MicTap;

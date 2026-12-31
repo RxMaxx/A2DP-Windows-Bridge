@@ -121,8 +121,11 @@ impl Completion {
     pub(crate) fn run(self, ctx: &mut LeCtx<'_>) {
         match self {
             Completion::Value { done, status, value, handle } => {
-                tracing::trace!("LE Audio: GATT read of 0x{handle:04x} done (0x{status:02x})");
-                tracing::trace!("LE Audio: GATT value 0x{handle:04X}: {value:02X?}");
+                // Not the value: it may be a key
+                tracing::trace!(
+                    "LE Audio: GATT read of 0x{handle:04x} done (0x{status:02x}), {} octet(s)",
+                    value.len()
+                );
                 if let Some(f) = done {
                     f(ctx, status, &value)
                 }
@@ -146,7 +149,7 @@ impl Completion {
                 }
             }
             Completion::Notify { con, handle, value } => {
-                tracing::trace!("LE Audio: GATT notification 0x{handle:04X} on 0x{con:04X}: {value:02X?}");
+                tracing::trace!("LE Audio: GATT notification 0x{handle:04X} on 0x{con:04X}, {} octet(s)", value.len());
                 ctx.core.gatt.send_to_watchers(con, handle, &value);
                 let Some(mut listeners) = ctx.core.gatt.take_listeners(con, handle) else { return };
                 for cb in listeners.iter_mut() {
@@ -594,7 +597,7 @@ impl GattClient {
                 "LE Audio: GATT {} on 0x{con:04X} started (0x{status:02X}), {} queued",
                 match op {
                     Op::Read { handle, .. } => format!("read 0x{handle:04X}"),
-                    Op::Write { handle, value, .. } => format!("write 0x{handle:04X} {value:02X?}"),
+                    Op::Write { handle, value, .. } => format!("write 0x{handle:04X}, {} octet(s)", value.len()),
                     Op::ReadByType { start, end, uuid16, .. } =>
                         format!("read by type 0x{uuid16:04X} in 0x{start:04X}-0x{end:04X}"),
                     Op::Subscribe { chr, config, .. } => format!("CCC 0x{config:04X} of 0x{:04X}", chr.value_handle),
@@ -773,6 +776,28 @@ mod tests {
         let mut u = [0u8, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0x80, 0x5F, 0x9B, 0x34, 0xFB];
         u[2..4].copy_from_slice(&uuid.to_be_bytes());
         u.iter().rev().copied().collect()
+    }
+
+    /// A keyboard's input, a set's key and a broadcast's code go through
+    /// these files, and the service's log is open to every user: no line in
+    /// them prints a value
+    #[test]
+    fn no_log_line_holds_a_value() {
+        let files = [
+            include_str!("gatt_client.rs"),
+            include_str!("gatt_server.rs"),
+            include_str!("core.rs"),
+            include_str!("../../../btstack-sys/src/le.rs"),
+        ];
+        // Pieced together, so that this test does not find itself
+        let dumps = [["{value", ":02X?}"], ["w", ".value\n"], ["packet", ":02X?}"]].map(|p| p.concat());
+        for (i, file) in files.iter().enumerate() {
+            let file = file.replace("\r\n", "\n");
+            for line in file.lines().filter(|l| dumps.iter().any(|d| format!("{l}\n").contains(d.as_str()))) {
+                // Not a characteristic of a keyboard, nor a key
+                assert!(line.contains("Service Changed") || line.contains("ASE control point"), "file {i}: {line}");
+            }
+        }
     }
 
     #[test]

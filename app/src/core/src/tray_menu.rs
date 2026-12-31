@@ -174,6 +174,8 @@ pub(crate) trait TrayCore {
 
     fn start_profile(&self, name: &str) {
         if let Some(s) = self.state() {
+            // A manual start: one broadcast at a time, as from the window
+            s.end_classic_for_manual_start_blocking(name);
             s.connect_unseen(name, "tray");
         }
     }

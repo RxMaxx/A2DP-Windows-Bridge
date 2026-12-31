@@ -33,6 +33,8 @@ pub struct Adapter {
     pub from_driver: Option<driver_package::Identified>,
     /// The way to it where there are two (Linux); None: this system has one
     pub way: Option<Way>,
+    /// The way that Automatic picks, whatever Settings::adapter_way says
+    pub auto_way: Option<Way>,
 }
 
 impl Adapter {
@@ -194,6 +196,7 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
                 vendor,
                 from_driver: None,
                 way: None,
+                auto_way: None,
             })?;
             // An ID no table knows: the driver packages as far as read (a
             // first call starts reading them; the list after it has them)
@@ -1260,11 +1263,30 @@ fn model_of(instance_id: &str) -> &str {
 /// saved port, and no other present one has. Only with no address
 /// remembered its serial number tells it, unless it is a [`generic_serial`].
 /// (from, to).
+///
+/// The system may tell the address of an adapter no stack ran on at its new
+/// port (Linux). Call this before [`save_address`] gets that one: it forgets
+/// the port the adapter was on.
 pub fn follow_ports(
     dir: &Path,
     saved: &[&str],
     present: &[Adapter],
     serials: &[(String, String)],
+) -> Vec<(String, String)> {
+    // Asking takes a moment: only for one that is not where it was
+    let there = |id: &str| present.iter().any(|a| place_key(&a.device.instance_id) == place_key(id));
+    let moved = saved.iter().any(|id| !id.is_empty() && !there(id));
+    let radios = if moved { crate::os_hooks::os().radios() } else { Vec::new() };
+    follow_ports_told(dir, saved, present, serials, &radios)
+}
+
+/// [`follow_ports`]; `radios`: the system's own Bluetooth
+fn follow_ports_told(
+    dir: &Path,
+    saved: &[&str],
+    present: &[Adapter],
+    serials: &[(String, String)],
+    radios: &[os_api::radios::WindowsRadio],
 ) -> Vec<(String, String)> {
     let mut caps = load_caps(dir);
     let before = caps.clone();
@@ -1298,10 +1320,13 @@ pub fn follow_ports(
                 return false;
             }
             let here = &caps[place];
+            // What the place kept may be an earlier adapter's
+            let now =
+                || radios.iter().find(|r| r.on_device(&a.device.instance_id))?.address.as_deref().map(address_key);
             let Some(address) = &old.address else { return old.serial.is_some() && old.serial == here.serial };
             // Some adapters have their address as the serial number
             let told = || here.serial.as_deref().and_then(|s| serial_address(a.vendor, s)).map(|t| address_key(&t));
-            here.address.clone().or_else(told).as_ref() == Some(address)
+            now().or_else(|| here.address.clone()).or_else(told).as_ref() == Some(address)
         };
         let mut found = usb.iter().filter(same);
         if let (Some((a, ..)), None) = (found.next(), found.next()) {
@@ -1599,6 +1624,7 @@ mod tests {
                 display_name: chips::display_name(vid, pid, realtek_pid, vendor),
                 from_driver: None,
                 way: None,
+                auto_way: None,
             };
             from_driver_package(&mut a, &index);
             a
@@ -1710,6 +1736,7 @@ mod tests {
                 display_name: String::new(),
                 from_driver: None,
                 way: None,
+                auto_way: None,
                 device,
             };
             for c in [class(0xFF, 0xFF, 0), class(0xFF, 0xFF, 0xFF), class(0x02, 0x06, 0)] {
@@ -1820,6 +1847,7 @@ mod tests {
             display_name: String::new(),
             from_driver: None,
             way: None,
+            auto_way: None,
         };
         let intel = adapter(device(0x8087, 0x0033, None));
         let realtek = adapter(device(0x0BDA, 0x8771, None));
@@ -1849,6 +1877,7 @@ mod tests {
                 display_name: String::new(),
                 from_driver: None,
                 way: None,
+                auto_way: None,
             };
             let (first, second) = (adapter(first), adapter(second));
             for a in [&first, &second] {
@@ -1868,6 +1897,7 @@ mod tests {
             display_name: String::new(),
             from_driver: None,
             way: None,
+            auto_way: None,
         };
         let intel = adapter(0x8087, 0x0033, ChipVendor::Intel);
         // Its firmware is Realtek's driver's; it has its own (RTL8761C)
@@ -1890,6 +1920,7 @@ mod tests {
             display_name: String::new(),
             from_driver: None,
             way: None,
+            auto_way: None,
         };
         let winusb = adapter(0x8771, DriverKind::WinUsb);
         let own = adapter(0xA728, DriverKind::OwnDriver);
@@ -1919,6 +1950,7 @@ mod tests {
             display_name: String::new(),
             from_driver: None,
             way: None,
+            auto_way: None,
         };
         let winusb = adapter(0x0033, DriverKind::WinUsb);
         let own = adapter(0x0033, DriverKind::OwnDriver);
@@ -1964,6 +1996,7 @@ mod tests {
             display_name: String::new(),
             from_driver: None,
             way: None,
+            auto_way: None,
         };
         let intel = adapter(device(0x8087, 0x0033, None), ChipVendor::Intel);
         let realtek = adapter(device(0x0BDA, 0x8771, None), ChipVendor::Realtek);
@@ -2082,7 +2115,15 @@ mod tests {
             let mut device = device(0x0BDA, 0xA729, None);
             device.instance_id = id(port);
             let vendor = ChipVendor::Realtek;
-            Adapter { device, realtek_pid: None, vendor, display_name: String::new(), from_driver: None, way: None }
+            Adapter {
+                device,
+                realtek_pid: None,
+                vendor,
+                display_name: String::new(),
+                from_driver: None,
+                way: None,
+                auto_way: None,
+            }
         };
         // The ports in use, each with its adapter's serial number
         let look = |saved: &[&str], ports: &[(&str, &str)]| {
@@ -2140,6 +2181,34 @@ mod tests {
         // By the address a stack reads at the new port
         assert_eq!(address("1-5", "AA:AA:AA:AA:AA:01"), Some(id("1-4")));
         assert_eq!(address("1-5", "AA:AA:AA:AA:AA:01"), None);
+
+        // By the address the system tells, before a stack ran at the new port
+        let told = |port: &str, address: Option<&str>| os_api::radios::WindowsRadio {
+            instance_ids: vec![id(port)],
+            name: String::new(),
+            address: address.map(str::to_owned),
+            hci_version: None,
+            lmp_version: None,
+            manufacturer: None,
+        };
+        let look_told = |ports: &[&str], radios: &[os_api::radios::WindowsRadio]| {
+            let present: Vec<Adapter> = ports.iter().map(|p| at(p)).collect();
+            follow_ports_told(&dir, &[id("1-4").as_str()], &present, &[], radios)
+        };
+        fresh();
+        address("1-4", "AA:AA:AA:AA:AA:01");
+        assert_eq!(look_told(&["1-5"], &[told("1-5", None)]), []);
+        assert_eq!(look_told(&["1-5"], &[told("1-5", Some("AA:AA:AA:AA:AA:02"))]), []);
+        let both = [told("1-5", Some("AA:AA:AA:AA:AA:02")), told("1-6", Some("AA:AA:AA:AA:AA:01"))];
+        assert_eq!(look_told(&["1-5", "1-6"], &both), to("1-4", "1-6"));
+        // The new port kept the address of an adapter that was there before
+        address("1-5", "AA:AA:AA:AA:AA:03");
+        assert_eq!(look_told(&["1-5"], &[told("1-5", Some("AA:AA:AA:AA:AA:01"))]), to("1-4", "1-5"));
+
+        // Its serial number again, for the file
+        fresh();
+        address("1-4", "AA:AA:AA:AA:AA:01");
+        assert_eq!(look(&["1-4"], &[("1-5", "AAAAAAAAAA01")]), to("1-4", "1-5"));
 
         // The diagnostics mask the number as they do Windows' instance IDs
         let mut kept = std::fs::read_to_string(crate::paths::adapter_caps_file(&dir)).unwrap();
@@ -2200,6 +2269,7 @@ mod tests {
             display_name: String::new(),
             from_driver: None,
             way: None,
+            auto_way: None,
         };
         assert!(answers_from_rom(&adapter(0x0B05, 0x1D70, ChipVendor::Unknown, None), None));
         assert!(answers_from_rom(&adapter(0x0A12, 0x0001, ChipVendor::Csr, None), None));

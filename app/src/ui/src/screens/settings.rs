@@ -618,6 +618,34 @@ impl Settings {
     fn advanced(&self, snap: &Snapshot, cx: &App) -> impl IntoElement + use<> {
         let config_dir = snap.config_dir.clone();
         ui::section(t("ui.settings.advanced"), None, cx)
+            .when(host::offers(cx).windows_tools, |d| {
+                let mut hint = t("ui.settings.audio_protection_hint");
+                // What Windows granted: technical, so in developer mode only
+                if snap.settings.developer_mode
+                    && snap.settings.audio_protection
+                    && snap.stream.state == ipc::StreamState::Streaming
+                {
+                    if let Some(key) = ui_model::view::developer::current_priority_key(&snap.settings) {
+                        hint.push(' ');
+                        hint.push_str(&t!("ui.dev.core_priority_now", t(key)));
+                    }
+                    if snap.stream.info.as_ref().and_then(|i| i.source.as_ref()).is_some_and(|s| s.pro_audio) {
+                        hint.push_str(" · MMCSS Pro Audio ✓");
+                    }
+                }
+                d.child(ui::toggle(
+                    "audio-protection",
+                    t("ui.settings.audio_protection"),
+                    Some(hint.into()),
+                    snap.settings.audio_protection,
+                    false,
+                    |v, _, cx| {
+                        let v = *v;
+                        app::save_settings(move |s| s.audio_protection = v, cx);
+                    },
+                    cx,
+                ))
+            })
             .child(ui::toggle(
                 "developer-mode",
                 t("ui.settings.developer_mode"),

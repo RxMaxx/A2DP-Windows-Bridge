@@ -23,6 +23,23 @@ pub enum Set {
     NoLock,
     /// They are paired already, and only then known as a set
     Bonded,
+    /// They tell of a change while they play. Then (but for [`Change::Size`])
+    /// the first one leaves and comes back, so that the set is put together
+    /// again
+    Changed(Change),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// Another key, which is encrypted
+    Key,
+    /// Each has the rank of the other
+    Rank,
+    /// There are three now
+    Size,
+    /// The second one tells of a key that is none, one that is not its own,
+    /// and a size of 0
+    Wrong,
 }
 
 const LOCKED: &str = "locked by BlueCaster";
@@ -40,12 +57,52 @@ fn locks(sinks: &[String]) -> Vec<(usize, String)> {
     events.into_iter().map(|(_, i, what)| (i, what)).collect()
 }
 
+/// BlueCaster followed the change, or kept what it knew
+fn check_change(change: Change, left: &Left) -> Vec<String> {
+    let log = &left.bluecaster;
+    let mut failures = Vec::new();
+    let [first, second] = &left.addresses[..] else { return vec!["there are no two earbuds".into()] };
+    let size_now = if change == Change::Size { 3 } else { 2 };
+    let changed = regex(&format!(r"its set changed: now rank \d of {size_now} in")).find_iter(log).count();
+    // The set of the last set-up, and which comes first
+    let (changes, set, [a, b]) = match change {
+        Change::Key => (2, 1, [first, second]),
+        Change::Rank => (2, 0, [second, first]),
+        Change::Size => (2, 0, [first, second]),
+        Change::Wrong => (0, 0, [first, second]),
+    };
+    if changed != changes {
+        failures.push(format!("CSIP followed {changed} change(s), expected {changes}"));
+    }
+    let streams = regex(r"CSIP: streaming to coordinated set .*");
+    let last = streams.find_iter(log).last().map_or("", |line| line.as_str().trim_end());
+    let wanted = format!("CSIP: streaming to coordinated set {set}, 2 of 2 members: {a} rank 1, {b} rank 2");
+    if last != wanted {
+        failures.push(format!("the last set-up was \"{last}\", expected \"{wanted}\""));
+    }
+    if change == Change::Wrong {
+        for why in [
+            "told a SIRK of a wrong length: its set stays as it was",
+            "the SIRK read is not the one told after a change: its set stays as it was",
+            "told a malformed size or rank: its set stays as it was",
+        ] {
+            if !log.contains(why) {
+                failures.push(format!("bluecaster.log: no \"{why}\""));
+            }
+        }
+    }
+    if change != Change::Size && !log.contains("LE Audio stream restored") {
+        failures.push("the stream was not set up again after the link loss".into());
+    }
+    failures
+}
+
 fn check_locks(set: Set, left: &Left) -> Vec<String> {
     let (log, events) = (&left.bluecaster, locks(&left.sinks));
     let mut failures = Vec::new();
     match set {
         // The lock of the lost link goes with it
-        Set::LinkLoss | Set::Bonded => return failures,
+        Set::LinkLoss | Set::Bonded | Set::Changed(_) => return failures,
         Set::NoLock => {
             if !log.contains("not every member has a Set Member Lock: ordered access without locking") {
                 failures.push("BlueCaster did not report the set without a lock".into());
@@ -84,6 +141,9 @@ fn check_locks(set: Set, left: &Left) -> Vec<String> {
 }
 
 pub(super) fn check(set: Set, left: &Left) -> Vec<String> {
+    if let Set::Changed(change) = set {
+        return check_change(change, left);
+    }
     let log = &left.bluecaster;
     let mut failures = Vec::new();
     let mut need = |line: &str, why: String| {
@@ -221,5 +281,22 @@ mod tests {
         {
             assert!(!check(set, &left()).is_empty(), "{set:?}");
         }
+        for change in [Change::Key, Change::Rank, Change::Size, Change::Wrong] {
+            assert!(!check(Set::Changed(change), &left()).is_empty(), "{change:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_that_is_not_followed_fails() {
+        let after = |changes: usize, last: &str| {
+            let changed = "CSIP: device 0: its set changed: now rank 2 of 2 in coordinated set 0\n".repeat(changes);
+            let again = format!("CSIP: streaming to coordinated set {last}\nLE Audio stream restored\n");
+            Left { bluecaster: left().bluecaster + &changed + &again, ..left() }
+        };
+        let ranks = format!("0, 2 of 2 members: {B} rank 1, {A} rank 2");
+        assert_eq!(check(Set::Changed(Change::Rank), &after(2, &ranks)), Vec::<String>::new());
+        assert_eq!(check(Set::Changed(Change::Rank), &after(1, &ranks)).len(), 1);
+        let alone = format!("1, 1 of 2 members: {A} rank 1");
+        assert_eq!(check(Set::Changed(Change::Key), &after(2, &alone)).len(), 1);
     }
 }

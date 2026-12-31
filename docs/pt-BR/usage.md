@@ -340,7 +340,7 @@ Um adaptador que o BlueCaster não pode usar (alguns modelos MediaTek, Qualcomm 
 | Geral | Aparência: Idioma, tema (Sistema / Claro / Escuro), ordem dos dispositivos (Por nome / Por data de adição)<br>Inicialização: **Iniciar com o Windows** e **Iniciar na área de notificação** (consulte [Iniciar com o Windows](#autostart)), **Minimizar para a área de notificação** e **Abrir a janela da área de notificação a partir de** (consulte [Ícone e janela da área de notificação](#tray))<br>Notificações: **Notificar quando um dispositivo se conectar** (ativado por padrão); **Notificar quando a bateria estiver fraca**: **Abaixo de 20%** (o padrão), **Abaixo de 10%**, **Abaixo de 5%** ou **Nunca**, uma vez por conexão<br>**Pedir um relatório quando um dispositivo funcionar bem** (ativado por padrão): o Início pergunta após 30 minutos de reprodução sem problemas em pelo menos dois dias. O relatório abre no navegador, e nada é enviado até você enviá-lo |
 | Atalhos | Atalhos para **Conectar ou desconectar**, **Desconectar**, **Mudar para o próximo dispositivo**, **Aumentar o volume**, **Diminuir o volume**, **Silenciar ou reativar o microfone**, **Alternar o modo do microfone do headset**, **Ativar ou desativar o equalizador**, **Abrir BlueCaster**, **Abrir ou fechar a janela da área de notificação** e **Redefinir atraso de áudio** (consulte [Atraso que aumenta](#growing-delay)). |
 | Atualizações | **Verificar atualizações**, **Verificar atualizações na inicialização**, **Incluir versões preliminares na busca por atualizações**, **Atualizar agora** (consulte [Atualizações](#updates)) |
-| Avançado | **Modo de desenvolvedor** (consulte [Recursos avançados e modo de desenvolvedor](advanced#developer-mode)), **Abrir pasta de configurações**, **Executar configuração**, **Fazer backup**, **Restaurar**, **Redefinir todas as configurações** |
+| Avançado | **Maior prioridade de áudio** (Windows, desativada por padrão): pode reduzir as interrupções no áudio quando o PC está sobrecarregado<br>**Modo de desenvolvedor** (consulte [Recursos avançados e modo de desenvolvedor](advanced#developer-mode)), **Abrir pasta de configurações**, **Executar configuração**, **Fazer backup**, **Restaurar**, **Redefinir todas as configurações** |
 
 - Os atalhos funcionam em todos os aplicativos, inclusive em jogos.
 - Para definir um atalho, selecione o botão dele e pressione as teclas: Ctrl, Alt, Shift ou Win com uma letra, um número, F1 a F24, Espaço, uma tecla de seta, Insert, Delete, Home, End, Page Up, Page Down ou uma tecla do teclado numérico, exceto Enter. Os números e a tecla decimal do teclado numérico só funcionam com o Num Lock ativado.
@@ -405,6 +405,7 @@ No Linux, há estas diferenças em relação ao Windows:
 - **Atualizações:** O BlueCaster avisa quando há uma nova versão, mas não consegue instalá-la. Baixe os novos pacotes na página da versão ou, se não houver pacotes para o seu sistema, compile-os. Depois, [instale os pacotes](setup#linux-package).
 - **Pasta de configurações:** O BlueCaster guarda suas configurações em `~/.config/bluecaster`.
 - **Drivers:** O Linux não precisa de driver. Por isso, o BlueCaster não mostra os botões de driver nem consegue importar pareamentos do Windows.
+- **Acesso ao adaptador:** Em **Adaptadores**, escolha se o BlueCaster usa o adaptador diretamente ou pelo driver do sistema. **Automático** mostra a escolha entre parênteses. A página [Instalação](setup#linux) compara as duas maneiras.
 - **Microfone:** Escolha **BlueCaster Microphone** como microfone no seu aplicativo. O microfone dos fones de ouvido só fica ativado enquanto um aplicativo está gravando. O BlueCaster precisa de [acesso direto ao adaptador](setup#linux-microphone).
 - **Atalhos de teclado:** O ambiente de trabalho precisa permitir que os aplicativos registrem atalhos, como fazem as versões atuais do GNOME e do KDE Plasma. Em outros ambientes, as **Configurações** não têm a guia **Atalhos**. Use Super em vez de Win. O ambiente de trabalho pode pedir que você confirme os atalhos. Você também pode alterá-los nas configurações do ambiente de trabalho.
 
@@ -421,6 +422,7 @@ No Mac, há estas diferenças em relação ao Windows:
 - **Atalhos de teclado:** Use Control, Option e Command em vez de Ctrl, Alt e Win.
 - **Notificações:** O macOS pede sua permissão na primeira vez que o BlueCaster precisa mostrar uma notificação. Se você não permitir notificações, as opções de notificação não aparecem em **Configurações**. Você pode mudar sua escolha em **Ajustes do Sistema > Notificações**.
 - **Fonte de saída:** Escolha **Padrão do sistema**, um dispositivo de som, um dispositivo virtual ou um aplicativo. Um aplicativo aparece na lista depois de reproduzir som pela primeira vez. Para o Safari, escolha **com.apple.WebKit.GPU** enquanto uma página da Web reproduz som. O envio do som de um aplicativo, ou de um dispositivo de saída que também tenha microfone (como um headset USB), ainda não foi testado em um Mac.
+- **Microfone:** Para usar o microfone dos fones de ouvido nos seus aplicativos, você precisa de um dispositivo de áudio virtual. Consulte [Usar o microfone dos fones de ouvido](setup#macos-microphone).
 - **Volume:** **Sincronização de volume do Windows** aparece como **Sincronização de volume do sistema**.
 - **Atualizações:** O BlueCaster avisa quando há uma nova versão, mas não consegue instalá-la. Baixe a nova versão na página da versão ou, se não houver uma para macOS, [compile-a](building#macos). Depois, substitua o aplicativo antigo.
 - **Pasta de configurações:** O BlueCaster guarda suas configurações em `~/Library/Application Support/BlueCaster`.
@@ -646,7 +648,7 @@ A **Sincronização de volume do Windows** (em **Dispositivos de áudio**; ativa
 Os botões de reproduzir/pausar, próxima, anterior e parar dos fones controlam a reprodução no PC durante a transmissão. O BlueCaster repassa esses botões ao Windows como teclas de mídia, que vão para o aplicativo exibido nos controles de mídia do Windows.
 
 - Reproduzir e pausar funcionam como a tecla Reproduzir/Pausar do Windows.
-- Avançar e retroceder não têm tecla de mídia no Windows e são ignorados.
+- Avançar e retroceder não têm tecla de mídia no Windows. Só funcionam com fones de ouvido LE Audio, em aplicativos compatíveis.
 - Para desativar os botões, por exemplo se outro programa também responde às teclas de mídia, use **Dispositivos de áudio > Controlar a reprodução pelos botões do dispositivo de áudio**.
 - Os botões requerem o AVRCP, que quase todos os fones têm.
 

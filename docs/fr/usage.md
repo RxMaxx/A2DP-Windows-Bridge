@@ -340,7 +340,7 @@ Un adaptateur que BlueCaster ne peut pas utiliser (certains modèles MediaTek, Q
 | Général | Apparence: Langue, thème (Système / Clair / Sombre), ordre des appareils (Par nom / Par date d'ajout)<br>Démarrage: **Démarrer avec Windows** et **Démarrer dans la zone de notification** (voir [Démarrer avec Windows](#autostart)), **Réduire dans la zone de notification** et **Ouvrir la petite fenêtre depuis** (voir [Zone de notification et volet](#tray))<br>Notifications: **Notifier lorsqu'un appareil se connecte** (activé par défaut) ; **Prévenir quand la batterie est faible** : **Sous 20%** (par défaut), **Sous 10%**, **Sous 5%** ou **Jamais**, une fois par connexion<br>**Demander un rapport lorsqu'un appareil fonctionne bien** (activé par défaut) : l'accueil pose la question après 30 minutes de lecture sans problème sur au moins deux jours. Le rapport s'ouvre dans le navigateur, et rien n'est envoyé tant que vous ne l'envoyez pas |
 | Raccourcis | Raccourcis pour **Connecter ou déconnecter**, **Déconnecter**, **Passer à l’appareil suivant**, **Augmenter le volume**, **Baisser le volume**, **Activer ou désactiver le micro**, **Changer le mode du micro du casque**, **Activer ou désactiver l'égaliseur**, **Ouvrir BlueCaster**, **Ouvrir ou fermer la petite fenêtre** et **Réinitialiser le retard audio** (voir [Délai qui augmente](#growing-delay)). |
 | Mises à jour | **Rechercher des mises à jour**, **Rechercher les mises à jour au démarrage**, **Inclure les préversions dans les mises à jour**, **Mettre à jour maintenant** (voir [Mises à jour](#updates)) |
-| Avancé | **Mode développeur** (voir [Options avancées et mode développeur](advanced#developer-mode)), **Ouvrir le dossier des paramètres**, **Lancer la configuration**, **Sauvegarder**, **Restaurer**, **Réinitialiser tous les paramètres** |
+| Avancé | **Priorité audio renforcée** (Windows, désactivée par défaut) : peut réduire les coupures audio quand le PC est très sollicité<br>**Mode développeur** (voir [Options avancées et mode développeur](advanced#developer-mode)), **Ouvrir le dossier des paramètres**, **Lancer la configuration**, **Sauvegarder**, **Restaurer**, **Réinitialiser tous les paramètres** |
 
 - Les raccourcis fonctionnent dans toutes les applications, y compris les jeux.
 - Pour définir un raccourci, sélectionnez son bouton et appuyez sur les touches : Ctrl, Alt, Maj ou Win avec une lettre, un chiffre, F1 à F24, Espace, une touche de direction, Inser, Suppr, Début, Fin, Page préc., Page suiv. ou une touche du pavé numérique autre qu’Entrée. Les chiffres et la touche décimale du pavé numérique ne fonctionnent que si Verr Num est activé.
@@ -405,6 +405,7 @@ Sous Linux, voici ce qui change par rapport à Windows :
 - **Mises à jour :** BlueCaster vous signale les nouvelles versions, mais ne peut pas les installer. Téléchargez les nouveaux paquets sur la page des versions ou, s'il n'y en a pas pour votre système, compilez-les. Ensuite, [installez les paquets](setup#linux-package).
 - **Dossier des paramètres :** BlueCaster conserve ses paramètres dans `~/.config/bluecaster`.
 - **Pilotes :** Linux n'a besoin d'aucun pilote. BlueCaster n'affiche donc pas les boutons de pilote et ne peut pas importer les associations de Windows.
+- **Accès à l'adaptateur :** Dans **Adaptateur**, choisissez si BlueCaster utilise l'adaptateur directement ou par le pilote du système. **Auto** affiche son choix entre parenthèses. La page [Installation](setup#linux) compare les deux méthodes.
 - **Micro :** Choisissez **BlueCaster Microphone** comme micro dans votre application. Le micro du casque n'est activé que lorsqu'une application enregistre. BlueCaster a besoin d'un [accès direct à l'adaptateur](setup#linux-microphone).
 - **Raccourcis clavier :** Votre bureau doit permettre aux applications d'enregistrer des raccourcis, comme le font les versions actuelles de GNOME et de KDE Plasma. Sur les autres bureaux, l'onglet **Raccourcis** n'apparaît pas dans les **Paramètres**. Utilisez Super au lieu de Win. Votre bureau peut vous demander de confirmer les raccourcis. Vous pouvez aussi les modifier dans les paramètres du bureau.
 
@@ -421,6 +422,7 @@ Sur un Mac, voici ce qui change par rapport à Windows :
 - **Raccourcis clavier :** Utilisez Contrôle, Option et Commande au lieu de Ctrl, Alt et Win.
 - **Notifications :** macOS vous demande l'autorisation lorsque BlueCaster doit afficher sa première notification. Si vous refusez les notifications, les options correspondantes n'apparaissent pas dans les **Paramètres**. Vous pouvez modifier votre choix dans **Réglages Système > Notifications**.
 - **Source de sortie :** Choisissez **Sortie par défaut du système**, une sortie audio, un périphérique virtuel ou une application. Une application apparaît dans la liste dès qu'elle a émis du son. Pour Safari, choisissez **com.apple.WebKit.GPU** pendant qu'une page web émet du son. L'envoi du son d'une application, ou d'un périphérique de sortie qui possède aussi un micro (comme un micro-casque USB), n'a pas encore été testé sur un Mac.
+- **Micro :** Pour utiliser le micro du casque dans vos applications, il vous faut un périphérique audio virtuel. Voir [Utiliser le micro du casque](setup#macos-microphone).
 - **Volume :** **Synchro du volume Windows** s'appelle **Synchro du volume système**.
 - **Mises à jour :** BlueCaster vous signale les nouvelles versions, mais ne peut pas les installer. Téléchargez la nouvelle version sur la page des versions ou, s'il n'y en a pas pour macOS, [compilez-la](building#macos). Ensuite, remplacez l'ancienne application.
 - **Dossier des paramètres :** BlueCaster conserve ses paramètres dans `~/Library/Application Support/BlueCaster`.
@@ -646,7 +648,7 @@ Pendant la diffusion, le curseur **Volume** de l'Accueil et du volet de la zone 
 Les boutons lecture/pause, piste suivante, piste précédente et stop du casque contrôlent la lecture sur le PC pendant la diffusion. BlueCaster les transmet à Windows sous forme de touches multimédias, qui vont à l'application affichée dans les contrôles multimédias de Windows.
 
 - Lecture et pause agissent toutes deux comme la touche Lecture/Pause de Windows.
-- L'avance et le retour rapides n'ont pas de touche multimédia Windows et sont ignorés.
+- L'avance et le retour rapides n'ont pas de touche multimédia Windows. Ils fonctionnent uniquement avec un casque LE Audio, dans les applications qui les prennent en charge.
 - Pour désactiver les boutons, par exemple si un autre programme réagit aussi aux touches multimédias, utilisez **Périphériques audio > Contrôler la lecture avec les boutons de l'appareil audio**.
 - Les boutons nécessitent AVRCP, que presque tous les casques prennent en charge.
 

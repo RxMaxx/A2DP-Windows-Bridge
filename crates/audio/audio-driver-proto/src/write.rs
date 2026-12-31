@@ -5,7 +5,7 @@
 //! its own. What the program sends is recorded [`WriteHeader::target_us`]
 //! later at the earliest. Every answer says how much of the earlier audio was
 //! still waiting ([`Written::fill`]). [`Control`](crate::rate::Control) turns
-//! that into a rate for [`ioctl::SET_RATE`](crate::ioctl::SET_RATE), and the
+//! [`Written::lasting`] into a rate for [`ioctl::SET_RATE`](crate::ioctl::SET_RATE), and the
 //! recording then runs as fast as the headset: no sample is added or left out.
 
 use crate::cable::offers;
@@ -73,17 +73,28 @@ pub struct Written {
     pub restarts: u32,
     /// Frames the cable left out, because too many were waiting
     pub skipped: u64,
+    /// How many frames of [`Self::fill`] do not stay, whatever the rate is:
+    /// the cable stood still and catches up with them, or leaves them out. A
+    /// driver before 2.4 says 0. More than `fill` while the program itself
+    /// still has audio from that time.
+    pub catching_up: u32,
 }
 
 impl Written {
     pub const SIZE: usize = 24;
+
+    /// The frames for [`Control`](crate::rate::Control): those that only the
+    /// rate can change
+    pub fn lasting(&self) -> i32 {
+        self.fill.saturating_sub_unsigned(self.catching_up)
+    }
 
     pub fn to_bytes(&self) -> [u8; Self::SIZE] {
         let mut b = [0; Self::SIZE];
         put(&mut b, 0, &self.fill.to_le_bytes());
         put(&mut b, 4, &self.recording.to_le_bytes());
         put(&mut b, 8, &self.restarts.to_le_bytes());
-        // 12: reserved, 0
+        put(&mut b, 12, &self.catching_up.to_le_bytes());
         put(&mut b, 16, &self.skipped.to_le_bytes());
         b
     }
@@ -95,6 +106,7 @@ impl Written {
             recording: u32_at(b, 4),
             restarts: u32_at(b, 8),
             skipped: u64_at(b, 16),
+            catching_up: u32_at(b, 12),
         })
     }
 }
@@ -111,11 +123,20 @@ mod tests {
         let h = WriteHeader { format: F, target_us: 40_000 };
         assert_eq!(h.to_bytes(), [0x80, 0xBB, 0, 0, 2, 0, 16, 0, 16, 0, 0, 0, 0x40, 0x9C, 0, 0]);
         assert_eq!(WriteHeader::decode(&h.to_bytes()), Some(h));
-        let w = Written { fill: -2, recording: 48_000, restarts: 3, skipped: 1 << 40 };
+        let w = Written { fill: -2, recording: 48_000, restarts: 3, skipped: 1 << 40, catching_up: 5 };
         assert_eq!(w.to_bytes()[..12], [0xFE, 0xFF, 0xFF, 0xFF, 0x80, 0xBB, 0, 0, 3, 0, 0, 0]);
-        assert_eq!(w.to_bytes()[12..], [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]);
+        assert_eq!(w.to_bytes()[12..], [5, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]);
         assert_eq!(Written::decode(&w.to_bytes()), Some(w));
+        assert_eq!(w.lasting(), -7);
         assert_eq!(Written::decode(&w.to_bytes()[1..]), None);
+    }
+
+    /// Its answer has a 0 there: everything stays as it was
+    #[test]
+    fn an_older_driver_tells_only_the_fill() {
+        let mut old = Written { fill: 9_600, catching_up: 7_000, ..Written::default() }.to_bytes();
+        old[12..16].fill(0);
+        assert_eq!(Written::decode(&old).unwrap().lasting(), 9_600);
     }
 
     #[test]

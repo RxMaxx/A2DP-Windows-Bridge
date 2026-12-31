@@ -78,6 +78,11 @@ pub(crate) fn run_elevated(_program: &Path, _args: &[String]) -> Result<u32, Ele
     Err(ElevatedError::Failed(unsupported().to_string()))
 }
 
+/// The driver helper as administrator: its exit code and result
+pub(crate) fn run_driver_helper(_program: &Path, _args: &[String]) -> Result<(u32, String), ElevatedError> {
+    Err(ElevatedError::Failed(unsupported().to_string()))
+}
+
 /// False: no indicator was shown
 pub(crate) fn show_volume_indicator(_up: bool) -> bool {
     false

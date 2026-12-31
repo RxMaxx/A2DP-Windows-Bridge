@@ -112,7 +112,7 @@ BlueCaster 服务是开发者模式中的一个原型功能，让用户可以在
    {"type": "welcome", "protocol": 1, "server": "bluecaster-core/3.1.9", "features": ["rfcomm", "media_button", "tool_controls", ...]}
    {"type": "reject", "reason": "protocol 2 not supported (core speaks 1)"}
    ```
-3. 核心先发送包含全部状态的 `snapshot`，之后发送各个 `event`。
+3. 核心准备就绪后，先发送包含全部状态的 `snapshot`，之后发送各个 `event`。如果核心刚刚启动，这可能需要几秒钟。请在收到 `snapshot` 后再发送请求。
 
 协议版本必须完全一致。向后兼容的新增内容则在 `features` 中公布（请参阅[兼容性](#compatibility)）。
 
@@ -438,6 +438,7 @@ UUID 的形式与 `rfcomm.open` 相同。核心在应答中使用小写的完整
 - **未知请求。** 核心无法读取的请求（未知方法、错误的参数）会以错误 `ipc.bad_request` 应答，连接保持打开。
   - 2.0.2-beta.10 之前的核心则会关闭连接。
   - 其他任何无法读取的帧都会关闭连接。
+- **启动期间的请求。** 在收到 `snapshot` 之前，每个客户端最多可以有 16 个请求等待处理，总大小不超过 256 KiB。对于超出限制的请求，核心会以错误 `ipc.busy` 应答。单个超过 256 KiB 的请求不会收到此错误，核心会在启动完成后应答。
 - **新字段。** 核心会随时间向状态和事件中添加字段。
   - 请忽略不认识的字段，不要因为这些字段而拒绝消息。
   - 事件类型也会以同样的方式增加：遇到不认识的 `kind` 时，请跳过该事件。

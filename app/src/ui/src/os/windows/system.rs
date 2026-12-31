@@ -13,6 +13,11 @@ use crate::offers::Offers;
 /// What the screens offer here
 pub const OFFERS: Offers = Offers::WINDOWS;
 
+/// Windows comes with voices
+pub fn has_voice() -> bool {
+    true
+}
+
 /// The icon resource build.rs embeds app.ico as
 const ICON_RESOURCE: u16 = 101;
 

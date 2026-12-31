@@ -302,7 +302,7 @@ Linux'ta sürücü yüklemeniz gerekmez. BlueCaster bir bağdaştırıcıyı iki
 En çok bağdaştırıcıyla çalışan sistem sürücüsüyle başlayın. İki yolu da kurarsanız BlueCaster, bağdaştırıcının yongasına göre seçim yapar:
 
 - **Yonga üretici yazılımı gerektirmiyorsa:** BlueCaster bağdaştırıcıyı doğrudan kullanır.
-- **Yonga üretici yazılımı gerektiriyorsa:** BlueCaster, üretici yazılımını zaten yüklemiş olan sistem sürücüsünü kullanır. Böyle bir bağdaştırıcıyla kulaklık seti mikrofonunu kullanmak için `--adapter-way direct` seçeneğini ekleyin.
+- **Yonga üretici yazılımı gerektiriyorsa:** BlueCaster, üretici yazılımını zaten yüklemiş olan sistem sürücüsünü kullanır. Böyle bir bağdaştırıcıyla kulaklık seti mikrofonunu kullanmak için **Bağdaştırıcılar > Bağdaştırıcı erişimi** ayarını **Doğrudan** yapın veya `--adapter-way direct` seçeneğini ekleyin.
 
 İki yol da henüz gerçek bağdaştırıcılarda LE Audio ile test edilmedi.
 
@@ -419,7 +419,7 @@ BlueCaster arka planda çalışırken diğer programlar BlueCaster'ı [yuvası](
 
 ### Bağdaştırıcıyı seçme {#linux-choose-adapter}
 
-Bilgisayarınızda birden fazla bağdaştırıcı varsa `-u` ile birini seçin. BlueCaster'ın bağdaştırıcıyı nasıl kullanacağını seçmek için `--adapter-way` ekleyin. Her iki seçenek de `--cli` ile ve BlueCaster [arka planda çalışırken](integration#socket) kullanılabilir.
+Bilgisayarınızda birden fazla bağdaştırıcı varsa `-u` ile birini seçin. BlueCaster'ın bağdaştırıcıyı nasıl kullanacağını seçmek için `--adapter-way` ekleyin veya pencerede **Bağdaştırıcılar > Bağdaştırıcı erişimi** ayarını değiştirin. Her iki komut satırı seçeneği de `--cli` ile ve BlueCaster [arka planda çalışırken](integration#socket) kullanılabilir.
 
 | Seçenek | Etkisi |
 |:--|:--|
@@ -524,6 +524,21 @@ macOS sizden şu izinleri isteyebilir:
 
 - **Kulaklıktan ses gelmiyorsa** **Sistem Ayarları > Gizlilik ve Güvenlik** bölümünde BlueCaster'ın sistem sesini kaydetmesine izin verilip verilmediğini denetleyin.
 - **Güncelleştirmeden sonra** macOS, anahtar zincirine erişim için yeniden izin ister. **Her Zaman İzin Ver**'i tıklayın. macOS, sistem sesi ve mikrofon için de yeniden izin isteyebilir.
+
+### Kulaklığın mikrofonunu kullanma {#macos-microphone}
+
+BlueCaster, macOS'a kendi mikrofonunu ekleyemez. Kulaklığın mikrofonunu uygulamalarınızda kullanmak için VB-CABLE gibi hem çıkışı hem girişi olan bir sanal ses cihazı gerekir.
+
+1. Sanal ses cihazını yükleyin.
+2. BlueCaster'da **Ses cihazları**'nı açıp kulaklığınızı seçin.
+3. **Giriş kaynağı** altında **Otomatik**'i, ardından listeden sanal ses cihazını seçin.
+4. Uygulamanızda mikrofon olarak aynı sanal ses cihazını seçin.
+
+- Bir uygulama kayda başladığında kulaklığın mikrofonu açılır, kayıt bitince kapanır.
+- Kulaklığınız bağlıyken sanal ses cihazı Mac'inizin varsayılan girişi olur. Kulaklığın bağlantısı kesildiğinde BlueCaster önceki varsayılan girişi geri yükler.
+- Aynı sanal ses cihazını Mac'inizin ses çıkışı veya BlueCaster'daki **Çıkış kaynağı** olarak seçmeyin. Aksi takdirde uygulamalar, çalan sesi de kaydedebilir.
+- Mac'inizin sesini kulaklıktan dinlemek için sanal ses cihazı gerekmez.
+- Kulaklığın mikrofonu henüz bir Mac'te test edilmedi.
 
 ### Bağdaştırıcı kullanımdaysa {#macos-adapter}
 

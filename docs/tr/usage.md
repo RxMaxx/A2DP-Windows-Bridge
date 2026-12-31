@@ -340,7 +340,7 @@ BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek, Qualcomm 
 | Genel | Görünüm: Dil, tema (Sistem / Açık / Koyu), cihaz sırası (Ada göre / Eklenme tarihine göre)<br>Başlangıç: **Windows ile başlat** ve **Bildirim alanında başlat** (bkz. [Windows ile başlatma](#autostart)), **Bildirim alanına küçült** ve **Bildirim alanı penceresini açan yer** (bkz. [Bildirim alanı ve pencere](#tray))<br>Bildirimler: **Bir cihaz bağlandığında bildir** (varsayılan olarak açık); **Pil azaldığında bildir**: **%20 altında** (varsayılan), **%10 altında**, **%5 altında** veya **Hiçbir zaman**, her bağlantıda bir kez<br>**Bir cihaz iyi çalıştığında rapor iste** (varsayılan olarak açık): En az iki güne yayılan 30 dakikalık sorunsuz oynatmadan sonra **Giriş** sayfasında sorulur. Rapor tarayıcınızda açılır ve siz göndermeden hiçbir şey gönderilmez |
 | Kısayollar | **Bağlan veya bağlantıyı kes**, **Bağlantıyı kes**, **Sonraki cihaza geç**, **Ses düzeyini artır**, **Ses düzeyini azalt**, **Mikrofonu sessize al veya sesini aç**, **Kulaklık seti mikrofonunun modunu değiştir**, **Ekolayzeri aç veya kapat**, **BlueCaster'ı aç**, **Bildirim alanı penceresini aç veya kapat** ve **Ses gecikmesini sıfırla** (bkz. [Artan gecikme](#growing-delay)) için kısayollar. |
 | Güncelleştirmeler | **Güncelleştirmeleri denetle**, **Başlangıçta güncelleştirmeleri denetle**, **Güncelleştirme denetimine ön sürümleri dahil et**, **Şimdi güncelleştir** (bkz. [Güncelleştirmeler](#updates)) |
-| Gelişmiş | **Geliştirici modu** (bkz. [Gelişmiş özellikler ve geliştirici modu](advanced#developer-mode)), **Ayarlar klasörünü aç**, **Kurulumu başlat**, **Yedekle**, **Geri yükle**, **Tüm ayarları sıfırla** |
+| Gelişmiş | **Artırılmış ses önceliği** (Windows, varsayılan olarak kapalı): bilgisayar yoğun yük altındayken ses kesintilerini azaltabilir<br>**Geliştirici modu** (bkz. [Gelişmiş özellikler ve geliştirici modu](advanced#developer-mode)), **Ayarlar klasörünü aç**, **Kurulumu başlat**, **Yedekle**, **Geri yükle**, **Tüm ayarları sıfırla** |
 
 - Kısayollar oyunlar dahil her uygulamada çalışır.
 - Kısayol atamak için kısayolun düğmesini seçip tuşlara basın: Ctrl, Alt, Shift veya Win ile birlikte bir harf, rakam, F1–F24, Boşluk, ok tuşu, Insert, Delete, Home, End, Page Up, Page Down veya sayısal tuş takımında Enter dışındaki bir tuş. Sayısal tuş takımındaki rakamlar ve ondalık tuşu yalnızca Num Lock açıkken çalışır.
@@ -405,6 +405,7 @@ Linux'ta Windows'a göre şunlar farklıdır:
 - **Güncelleştirmeler:** BlueCaster yeni sürümleri bildirir ancak yükleyemez. Yeni paketleri sürüm sayfasından indirin. Sisteminiz için paket yoksa paketleri kendiniz derleyin. Ardından [paketleri yükleyin](setup#linux-package).
 - **Ayarlar klasörü:** BlueCaster ayarlarını `~/.config/bluecaster` klasöründe saklar.
 - **Sürücüler:** Linux'ta sürücü gerekmez. Bu nedenle BlueCaster'da sürücü düğmeleri bulunmaz ve Windows'taki eşleştirmeler içe aktarılamaz.
+- **Bağdaştırıcı erişimi:** **Bağdaştırıcılar** bölümünde, BlueCaster'ın bağdaştırıcıyı doğrudan mı yoksa sistem sürücüsüyle mi kullanacağını seçin. **Otomatik**, seçtiği yolu parantez içinde gösterir. İki yolun karşılaştırması için [Kurulum](setup#linux) sayfasına bakın.
 - **Mikrofon:** Uygulamanızda mikrofon olarak **BlueCaster Microphone** cihazını seçin. Kulaklığın mikrofonu yalnızca bir uygulama kayıt yaparken açılır. BlueCaster'ın [bağdaştırıcıya doğrudan erişmesi](setup#linux-microphone) gerekir.
 - **Kısayol tuşları:** Masaüstünüzün, uygulamaların kısayol kaydetmesine izin vermesi gerekir. GNOME ve KDE Plasma'nın güncel sürümleri buna izin verir. Diğer masaüstlerinde **Ayarlar** bölümünde **Kısayollar** sekmesi bulunmaz. Win yerine Super kullanılır. Masaüstünüz kısayolları onaylamanızı isteyebilir. Kısayolları masaüstünüzün ayarlarından da değiştirebilirsiniz.
 
@@ -421,6 +422,7 @@ Mac'te Windows'a göre şunlar farklıdır:
 - **Kısayol tuşları:** Ctrl, Alt ve Win yerine Control, Option ve Command kullanılır.
 - **Bildirimler:** BlueCaster ilk kez bildirim göstereceğinde macOS izninizi ister. Bildirimlere izin vermezseniz **Ayarlar** bölümünde bildirim seçenekleri görünmez. Seçiminizi **Sistem Ayarları > Bildirimler** bölümünde değiştirebilirsiniz.
 - **Çıkış kaynağı:** **Sistem varsayılanı**'nı, bir ses cihazını, bir sanal cihazı veya bir uygulamayı seçin. Bir uygulama, ses çaldıktan sonra listede görünür. Safari için, bir web sayfası ses çalarken **com.apple.WebKit.GPU** öğesini seçin. Bir uygulamanın veya mikrofonu da olan bir çıkış cihazının (ör. USB kulaklık seti) sesini gönderme henüz bir Mac'te test edilmedi.
+- **Mikrofon:** Kulaklığın mikrofonunu uygulamalarınızda kullanmak için bir sanal ses cihazı gerekir. Bkz. [Kulaklığın mikrofonunu kullanma](setup#macos-microphone).
 - **Ses düzeyi:** **Windows ses düzeyi eşitleme** seçeneğinin adı **Sistem ses düzeyi eşitleme** olarak görünür.
 - **Güncelleştirmeler:** BlueCaster yeni sürümleri bildirir ancak yükleyemez. Yeni sürümü sürüm sayfasından indirin. macOS için bir sürüm yoksa [uygulamayı kendiniz derleyin](building#macos). Ardından eski uygulamayı yenisiyle değiştirin.
 - **Ayarlar klasörü:** BlueCaster ayarlarını `~/Library/Application Support/BlueCaster` klasöründe saklar.
@@ -646,7 +648,7 @@ Akış sırasında Giriş ekranındaki ve bildirim alanı penceresindeki **Ses d
 Akış sırasında kulaklığın çal/duraklat, sonraki, önceki ve durdur düğmeleri bilgisayardaki çalmayı denetler. BlueCaster bu düğmeleri Windows'a medya tuşları olarak iletir. Medya tuşları, Windows medya denetimlerinde gösterilen uygulamaya gider.
 
 - Çal ve duraklat düğmelerinin ikisi de Windows Çal/Duraklat tuşu gibi çalışır.
-- İleri sarma / geri sarma için Windows'ta medya tuşu olmadığından bu düğmeler yok sayılır.
+- İleri ve geri sarma için Windows'ta medya tuşu yoktur. Sarma düğmeleri yalnızca LE Audio kulaklıklarla ve sarmayı destekleyen uygulamalarda çalışır.
 - Düğmeleri kapatmak için, örneğin başka bir program da medya tuşlarına tepki veriyorsa, **Ses cihazları > Çalmayı ses cihazının düğmeleriyle denetle** ayarını kullanın.
 - Düğmeler, neredeyse tüm kulaklıklarda bulunan AVRCP'yi gerektirir.
 

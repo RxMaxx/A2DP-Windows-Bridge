@@ -302,7 +302,7 @@ Sous Linux, vous n'avez aucun pilote à installer. BlueCaster peut utiliser un a
 Commencez par le pilote du système, qui fonctionne avec le plus grand nombre d'adaptateurs. Si vous préparez les deux façons, BlueCaster choisit en fonction de la puce de l'adaptateur :
 
 - **La puce n'a pas besoin de firmware :** BlueCaster utilise l'adaptateur directement.
-- **La puce a besoin d'un firmware :** BlueCaster passe par le pilote du système, qui a déjà chargé le firmware. Pour utiliser le micro du casque avec un tel adaptateur, ajoutez `--adapter-way direct`.
+- **La puce a besoin d'un firmware :** BlueCaster passe par le pilote du système, qui a déjà chargé le firmware. Pour utiliser le micro du casque avec un tel adaptateur, réglez **Adaptateur > Accès à l'adaptateur** sur **Direct** ou ajoutez `--adapter-way direct`.
 
 Aucune des deux façons n'a encore été testée avec LE Audio sur de vrais adaptateurs.
 
@@ -419,7 +419,7 @@ Quand BlueCaster s'exécute en arrière-plan, d'autres programmes peuvent le con
 
 ### Choisir l'adaptateur {#linux-choose-adapter}
 
-Si votre ordinateur a plusieurs adaptateurs, choisissez-en un avec `-u`. Pour choisir comment BlueCaster utilise l'adaptateur, ajoutez `--adapter-way`. Les deux options fonctionnent avec `--cli` et quand BlueCaster [s'exécute en arrière-plan](integration#socket).
+Si votre ordinateur a plusieurs adaptateurs, choisissez-en un avec `-u`. Pour choisir comment BlueCaster utilise l'adaptateur, ajoutez `--adapter-way` ou, dans la fenêtre, modifiez **Adaptateur > Accès à l'adaptateur**. Les deux options de ligne de commande fonctionnent avec `--cli` et quand BlueCaster [s'exécute en arrière-plan](integration#socket).
 
 | Option | Effet |
 |:--|:--|
@@ -524,6 +524,21 @@ macOS peut vous demander les autorisations suivantes :
 
 - **Si vous n'entendez rien dans le casque**, vérifiez dans **Réglages Système > Confidentialité et sécurité** que BlueCaster est autorisé à enregistrer l'audio du système.
 - **Après une mise à jour**, macOS redemande l'accès au trousseau. Cliquez sur **Toujours autoriser**. macOS peut aussi redemander l'autorisation pour l'audio du système et le micro.
+
+### Utiliser le micro du casque {#macos-microphone}
+
+BlueCaster ne peut pas ajouter son propre micro à macOS. Pour utiliser le micro du casque dans vos applications, il vous faut un périphérique audio virtuel doté à la fois d'une sortie et d'une entrée, comme VB-CABLE.
+
+1. Installez le périphérique audio virtuel.
+2. Dans BlueCaster, ouvrez **Périphériques audio** et sélectionnez votre casque.
+3. Sous **Source d'entrée**, choisissez **Auto**, puis le périphérique audio virtuel dans la liste.
+4. Dans votre application, choisissez ce même périphérique audio virtuel comme micro.
+
+- Le micro du casque s'active dès qu'une application enregistre, puis se désactive à la fin de l'enregistrement.
+- Tant que votre casque est connecté, le périphérique audio virtuel est l'entrée par défaut de votre Mac. Quand le casque se déconnecte, BlueCaster rétablit l'entrée par défaut précédente.
+- Ne choisissez pas ce même périphérique audio virtuel comme sortie audio de votre Mac ni comme **Source de sortie** dans BlueCaster. Sinon, les applications risquent d'enregistrer aussi le son en cours de lecture.
+- Pour écouter le son de votre Mac dans le casque, vous n'avez pas besoin de périphérique audio virtuel.
+- L'utilisation du micro du casque n'a pas encore été testée sur un Mac.
 
 ### Si l'adaptateur est déjà utilisé {#macos-adapter}
 

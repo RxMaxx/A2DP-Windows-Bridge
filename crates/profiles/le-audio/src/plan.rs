@@ -97,7 +97,8 @@ pub struct StreamRequest {
     /// game_mic, no [`StreamRequest::duplex_sinks`]) failed to start or
     /// stayed silent: a module that would otherwise keep it (see
     /// `game_vendor_duplex`) steps aside so the LC3 game duplex is tried
-    /// before the microphone is given up. Apart from [`StreamRequest::duplex_refused`],
+    /// before the microphone is given up, and the plan takes no vendor preset
+    /// next to the microphone. Apart from [`StreamRequest::duplex_refused`],
     /// which would also turn off the LC3 duplex sinks.
     pub vendor_duplex_refused: bool,
     /// A stream with a device's two channels over two CIS failed: a device
@@ -234,7 +235,7 @@ fn plan_duplex(
     presets: &PresetTable,
     iso: IsoLimits,
 ) -> Result<StreamPlan, String> {
-    let usual = StreamRequest { duplex_sinks: None, ..request.clone() };
+    let usual = without_refused_vendor(StreamRequest { duplex_sinks: None, ..request.clone() }, presets);
     // Not with another rate chosen for the microphone, nor after a stream
     // with them failed
     let wanted = |d: &&DuplexSinks| {
@@ -282,6 +283,25 @@ fn plan_duplex(
     };
     tracing::info!("LE Audio plan: duplex sink presets {:?} not used: {why}", duplex.presets);
     plan_request(devices, &usual, presets, iso, false)
+}
+
+/// Without the vendor presets once a stream of them with the microphone
+/// failed ([`StreamRequest::vendor_duplex_refused`]): planned again, they
+/// would fail again, or stay silent and be set up again without end. The
+/// sinks then follow the microphone. With no other preset asked for, the
+/// microphone is left out instead.
+fn without_refused_vendor(mut request: StreamRequest, presets: &PresetTable) -> StreamRequest {
+    if !request.conversational || !request.vendor_duplex_refused {
+        return request;
+    }
+    let vendor = |name: &String| presets.find(name).is_some_and(|p| p.vendor.is_some());
+    if !request.preset_order.is_empty() && request.preset_order.iter().all(vendor) {
+        request.conversational = false;
+        return request;
+    }
+    request.sinks_follow_microphone |= request.preset_order.first().is_some_and(vendor);
+    request.preset_order.retain(|name| !vendor(name));
+    request
 }
 
 /// [`plan_stream`] for one request. `sinks_apart`: the sink ASEs keep the
@@ -1272,6 +1292,43 @@ mod tests {
         let p = plan_stream(&[lc3], &request, &table, EMU_ISO).unwrap();
         assert!(p.preset.vendor.is_none() && p.source.is_some());
         assert!(!p.is_vendor_duplex());
+    }
+
+    #[test]
+    fn a_refused_vendor_duplex_is_not_planned_again() {
+        let mut table = with_game_codec();
+        for p in crate::presets::game_mic_presets(0) {
+            table.add(p);
+        }
+        let game_source = [
+            1, 0xFF, 0x0A, 0x00, 0x02, 0x00, 0x0D, 0x03, 0x01, 0x04, 0x00, 0x02, 0x03, 0x01, 0x05, 0x04, 0x14, 0x00,
+            0xF4, 0x01, 0x04, 0x03, 0x01, 0x08, 0x00,
+        ];
+        // Two earbuds: no LC3 game duplex from the GMAP module (one stereo
+        // headset only), the plan alone decides
+        let mut left = with_mic(sink(1, FL, 1, 0x01), FL);
+        left.sink_pacs.extend(vendor_pacs(0x01));
+        left.source_pacs.extend(parse_pac_records(&game_source).unwrap());
+        let mut right = sink(2, FR, 1, 0x01);
+        right.sink_pacs.extend(vendor_pacs(0x01));
+        let devices = [left, right];
+        let mut request = conversational();
+        request.preset_order.insert(0, crate::presets::GAME.into());
+        assert!(plan_stream(&devices, &request, &table, EMU_ISO).unwrap().is_vendor_duplex());
+        // Refused: the usual LC3 stream, still with the microphone
+        let names = |p: &StreamPlan| (p.preset.name.clone(), p.source.as_ref().map(|s| s.preset.name.clone()));
+        let usual = ("32_2_2".to_string(), Some("32_2_2".to_string()));
+        let refused = StreamRequest { vendor_duplex_refused: true, ..request.clone() };
+        assert_eq!(names(&plan_stream(&devices, &refused, &table, EMU_ISO).unwrap()), usual);
+        // Game Mode as the profile's preset for the microphone: the same
+        let chosen = StreamRequest { sinks_follow_microphone: false, ..refused.clone() };
+        assert_eq!(names(&plan_stream(&devices, &chosen, &table, EMU_ISO).unwrap()), usual);
+        // Without the microphone Game Mode plays on
+        let playback = StreamRequest { conversational: false, ..refused.clone() };
+        assert_eq!(names(&plan_stream(&devices, &playback, &table, EMU_ISO).unwrap()), ("game_48_tws".into(), None));
+        // Game Mode alone asked for: it plays, without the microphone
+        let only = StreamRequest { preset_order: vec!["game_48".into()], ..chosen };
+        assert_eq!(names(&plan_stream(&devices, &only, &table, EMU_ISO).unwrap()), ("game_48_tws".into(), None));
     }
 
     const FL: u32 = LOCATION_FRONT_LEFT;

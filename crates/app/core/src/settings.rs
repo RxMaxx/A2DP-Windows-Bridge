@@ -105,6 +105,10 @@ fn default_battery_low() -> u8 {
 fn default_true() -> bool {
     true
 }
+/// The Auracast volume ceiling starts low, as a safety cap
+fn default_auracast_volume_limit() -> Option<u8> {
+    Some(20)
+}
 fn default_afh() -> String {
     "auto".into()
 }
@@ -227,6 +231,8 @@ pub struct Settings {
 
     pub start_with_windows: bool,
     pub start_minimized: bool,
+    /// Prefer Above Normal while streaming and Pro Audio on local A2DP capture.
+    pub audio_protection: bool,
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
     /// A click on the tray icon opens the main window instead of the tray
@@ -538,7 +544,7 @@ pub const LOG_DAY_CAP_MB: u32 = 100;
 /// iso_intr), another padding or queue, and one HCI command sent after
 /// init (bt_chips::mtk_command);
 /// the driver restore handing Windows the LE keys too
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DevDebug {
     /// ISO stays on the bulk pipe, not the interrupt interface
@@ -593,6 +599,12 @@ pub struct DevDebug {
     /// control the PC's player while a broadcast runs; the others' media
     /// commands are ignored then
     pub auracast_control_receivers: Vec<String>,
+    /// Auracast (5.1 on two adapters): the channels ("SUB", "C", ...) with no
+    /// assistant whose speaker is tuned by hand and must be confirmed with
+    /// auracast.confirm_receiver before the front (second) broadcast starts,
+    /// so a "dumb" speaker catches the rear's BIS and not the front's
+    #[serde(default)]
+    pub auracast_wait_channels: Vec<String>,
     /// Auracast: each earbud of a set (one receiver each) has its own
     /// volume; off: the set's earbuds move together
     pub auracast_set_volume_apart: bool,
@@ -601,6 +613,12 @@ pub struct DevDebug {
     /// own level put back (the balance kept); off: they set its own volume
     #[serde(default)]
     pub auracast_sync_master_volume: bool,
+    /// Auracast: a safety ceiling the broadcast's overall volume never
+    /// passes, a percentage (0..=100) in every Auracast mode, whatever the
+    /// slider, Follow Windows or a connecting device asks; None: no ceiling.
+    /// Always in force; starts at 20 %.
+    #[serde(default = "default_auracast_volume_limit")]
+    pub auracast_volume_limit: Option<u8>,
     /// LE Audio jitter buffer: frames buffered over the prefill base
     /// at the start (0..=7); None: the default (3)
     pub le_buffer_margin: Option<u8>,
@@ -657,6 +675,56 @@ pub struct DevDebug {
 fn process_priority<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ipc::ProcessPriority, D::Error> {
     let saved = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value(saved).unwrap_or_default())
+}
+
+impl Default for DevDebug {
+    /// Written out by hand rather than derived so `auracast_volume_limit`
+    /// starts at its safety ceiling (`default_auracast_volume_limit`), not
+    /// `None` ("no ceiling"). `#[derive(Default)]` would give `None`, and the
+    /// container's `#[serde(default)]` fills a missing `dev_debug` object from
+    /// this impl — so a fresh install and a settings file with no `dev_debug`
+    /// would both start uncapped. (A struct literal, not `..Default::default()`,
+    /// so a new field forces this to be updated instead of silently rotting.)
+    fn default() -> Self {
+        DevDebug {
+            mtk_iso_bulk: false,
+            usb_priority_completions_off: false,
+            mtk_iso_pad: 0,
+            mtk_command: String::new(),
+            mtk_iso_queue: 0,
+            mtk_command_before_reset: false,
+            mtk_register: String::new(),
+            le_keys_to_windows: false,
+            process_priority: ipc::ProcessPriority::default(),
+            le_latency_c_to_p_ms: 0,
+            le_latency_p_to_c_ms: 0,
+            le_rtn_c_to_p: None,
+            le_rtn_p_to_c: None,
+            le_interleaved: false,
+            auracast_big_interleaved: false,
+            auracast_keep_big_with_links: false,
+            auracast_check_receivers: false,
+            auracast_control_receivers: Vec::new(),
+            auracast_wait_channels: Vec::new(),
+            auracast_set_volume_apart: false,
+            auracast_sync_master_volume: false,
+            auracast_volume_limit: default_auracast_volume_limit(),
+            le_buffer_margin: None,
+            le_buffer_trim: false,
+            le_send_lead: 0,
+            le_realign_off: false,
+            asha_ce_length: None,
+            asha_latency: None,
+            le_mic_preset: String::new(),
+            le_media_preset: String::new(),
+            le_game_context: false,
+            le_mic_game_any_chip: false,
+            le_mic_retry_same_link: false,
+            le_game_mode: false,
+            le_game_flush_timeout: 0,
+            le_game_presentation_ms: 0,
+        }
+    }
 }
 
 impl DevDebug {
@@ -735,6 +803,7 @@ impl Default for Settings {
             theme: default_theme(),
             start_with_windows: false,
             start_minimized: false,
+            audio_protection: false,
             minimize_to_tray: true,
             tray_click_opens_window: false,
             flyout_with_quick_settings: false,
@@ -899,7 +968,11 @@ impl Settings {
                     s.schema_version,
                     s.other.len()
                 );
-                tracing::trace!("settings: {s:?}");
+                // They name devices, other PCs and hosts, and in the service
+                // any client can read the log
+                if !crate::paths::service_mode() {
+                    tracing::trace!("settings: {s:?}");
+                }
                 s
             }
             Err(e) => {
@@ -1241,6 +1314,24 @@ mod tests {
             let s: Settings = serde_json::from_str(&text).unwrap();
             assert_eq!((s.auto_reconnect, s.dev_debug.process_priority), (false, read), "{saved}");
         }
+    }
+
+    #[test]
+    fn fresh_settings_cap_the_auracast_volume() {
+        // A fresh install must start with the safety ceiling, not uncapped
+        assert_eq!(DevDebug::default().auracast_volume_limit, default_auracast_volume_limit());
+        assert_eq!(DevDebug::default().auracast_volume_limit, Some(20));
+        assert_eq!(Settings::default().dev_debug.auracast_volume_limit, Some(20));
+    }
+
+    #[test]
+    fn a_settings_file_without_dev_debug_caps_the_auracast_volume() {
+        // No dev_debug object at all: the ceiling still applies
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.dev_debug.auracast_volume_limit, Some(20));
+        // An empty dev_debug object: the field default fills it in too
+        let s: Settings = serde_json::from_str(r#"{"dev_debug":{}}"#).unwrap();
+        assert_eq!(s.dev_debug.auracast_volume_limit, Some(20));
     }
 
     #[test]

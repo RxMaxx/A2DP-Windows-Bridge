@@ -80,7 +80,7 @@ mod thread_priority;
 mod tone;
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
 #[cfg(windows)]
@@ -229,8 +229,11 @@ pub enum EndReason {
 #[derive(Debug, Default)]
 pub(crate) struct Shared {
     stop: AtomicBool,
+    protect: AtomicBool,
+    protected: AtomicBool,
     ended: AtomicBool,
     end_reason: OnceLock<EndReason>,
+    wake_on_end: OnceLock<Arc<(Mutex<()>, Condvar)>>,
     frames: AtomicU64,
     silence_frames: AtomicU64,
     discontinuities: AtomicU64,
@@ -253,6 +256,11 @@ impl Shared {
     fn end(&self, reason: EndReason) {
         let _ = self.end_reason.set(reason);
         self.ended.store(true, Ordering::Release);
+        if let Some(tick) = self.wake_on_end.get() {
+            // Pair with the owner's check before sleeping. No lock on the packet path.
+            let _guard = tick.0.lock().unwrap_or_else(|e| e.into_inner());
+            tick.1.notify_all();
+        }
     }
 }
 
@@ -501,6 +509,22 @@ pub struct Running {
 }
 
 impl Running {
+    /// The local WASAPI thread owns its MMCSS registration. Remote and other
+    /// sources leave the acknowledgement clear.
+    pub fn set_audio_protection(&self, enabled: bool) {
+        self.shared.protect.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn protected(&self) -> bool {
+        !self.ended() && self.shared.protected.load(Ordering::Acquire)
+    }
+
+    /// Register the session's wake-up once. Check `ended` under the same mutex
+    /// before sleeping in case the source already disappeared.
+    pub fn wake_on_end(&self, tick: &Arc<(Mutex<()>, Condvar)>) {
+        self.shared.wake_on_end.get_or_init(|| Arc::clone(tick));
+    }
+
     /// Stop and join the capture thread
     pub fn stop(self) {}
 
@@ -591,8 +615,30 @@ impl Drop for Running {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
     use std::time::Duration;
+
+    #[test]
+    fn wake_session_on_device_invalidation() {
+        let state = Arc::new(Shared::default());
+        let tick = Arc::new((Mutex::new(()), Condvar::new()));
+        state.wake_on_end.set(tick.clone()).unwrap();
+        let guard = tick.0.lock().unwrap();
+        let worker = {
+            let state = state.clone();
+            let tick = tick.clone();
+            std::thread::spawn(move || {
+                // Invalidate only once the owner has entered the wait.
+                drop(tick.0.lock().unwrap());
+                state.end(EndReason::DeviceInvalidated);
+            })
+        };
+        let (guard, result) =
+            tick.1.wait_timeout_while(guard, Duration::from_secs(2), |_| !state.ended.load(Ordering::Acquire)).unwrap();
+        drop(guard);
+        worker.join().unwrap();
+        assert!(!result.timed_out());
+        assert_eq!(state.end_reason.get(), Some(&EndReason::DeviceInvalidated));
+    }
 
     #[derive(Default)]
     struct Counts {

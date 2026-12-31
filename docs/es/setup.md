@@ -302,7 +302,7 @@ En Linux no hace falta instalar ningún controlador. BlueCaster puede usar un ad
 Empiece por el controlador del sistema, que funciona con la mayoría de los adaptadores. Si prepara las dos formas, BlueCaster elige según el chip del adaptador:
 
 - **El chip no necesita firmware:** BlueCaster usa el adaptador directamente.
-- **El chip necesita firmware:** BlueCaster usa el controlador del sistema, que ya ha cargado el firmware. Para usar el micrófono de los auriculares con un adaptador de este tipo, añada `--adapter-way direct`.
+- **El chip necesita firmware:** BlueCaster usa el controlador del sistema, que ya ha cargado el firmware. Para usar el micrófono de los auriculares con un adaptador de este tipo, cambie **Adaptador > Acceso al adaptador** a **Directo** o añada `--adapter-way direct`.
 
 Ninguna de las dos formas se ha probado todavía con LE Audio en adaptadores reales.
 
@@ -419,7 +419,7 @@ Mientras BlueCaster se ejecuta en segundo plano, otros programas pueden controla
 
 ### Elegir el adaptador {#linux-choose-adapter}
 
-Si su equipo tiene varios adaptadores, elija uno con `-u`. Para elegir cómo usa BlueCaster el adaptador, añada `--adapter-way`. Ambas opciones funcionan con `--cli` y cuando BlueCaster [se ejecuta en segundo plano](integration#socket).
+Si su equipo tiene varios adaptadores, elija uno con `-u`. Para elegir cómo usa BlueCaster el adaptador, añada `--adapter-way` o, en la ventana, cambie **Adaptador > Acceso al adaptador**. Ambas opciones de línea de comandos funcionan con `--cli` y cuando BlueCaster [se ejecuta en segundo plano](integration#socket).
 
 | Opción | Efecto |
 |:--|:--|
@@ -524,6 +524,21 @@ Es posible que macOS le pida los siguientes permisos:
 
 - **Si no oye nada en los auriculares**, compruebe en **Ajustes del Sistema > Privacidad y seguridad** que BlueCaster tiene permiso para grabar el audio del sistema.
 - **Después de una actualización**, macOS vuelve a pedir acceso al llavero. Haga clic en **Permitir siempre**. Es posible que macOS también vuelva a pedir permiso para el audio del sistema y el micrófono.
+
+### Usar el micrófono de los auriculares {#macos-microphone}
+
+BlueCaster no puede añadir su propio micrófono a macOS. Para usar el micrófono de los auriculares en sus aplicaciones, necesita un dispositivo de audio virtual que tenga tanto salida como entrada, como VB-CABLE.
+
+1. Instale el dispositivo de audio virtual.
+2. En BlueCaster, abra **Dispositivos de audio** y seleccione sus auriculares.
+3. En **Origen de entrada**, elija **Auto** y, después, el dispositivo de audio virtual en la lista.
+4. En su aplicación, elija ese mismo dispositivo de audio virtual como micrófono.
+
+- El micrófono de los auriculares se activa cuando una aplicación empieza a grabar y se desactiva al terminar.
+- Mientras los auriculares están conectados, el dispositivo de audio virtual es la entrada predeterminada del Mac. Cuando se desconectan, BlueCaster restaura la entrada predeterminada anterior.
+- No elija ese mismo dispositivo de audio virtual como salida de sonido del Mac ni como **Origen de salida** en BlueCaster. De lo contrario, las aplicaciones podrían grabar también el sonido que se está reproduciendo.
+- Para escuchar el sonido del Mac en los auriculares no necesita un dispositivo de audio virtual.
+- El uso del micrófono de los auriculares aún no se ha probado en un Mac.
 
 ### Si el adaptador está en uso {#macos-adapter}
 

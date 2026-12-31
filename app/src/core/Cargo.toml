@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = ["le-game-codec"]
+blood-pcm = ["pipeline/blood-pcm", "win-sys/blood-pcm"]
 # Game Mode (vendor codec, experimental): the le-game-codec crate's encoder.
 # On by default; the app offers it only while its Developer setting is on
 # (off by default). --no-default-features builds without it
@@ -93,6 +94,8 @@ png = "0.18"
 # state.rs tests: a stream that no session runs
 [dev-dependencies]
 bluecaster-core = { workspace = true, features = ["test-support"] }
+# classic.rs: waits of a minute on a clock of the test's own
+tokio = { version = "1", features = ["test-util"] }
 
 # os.rs: off Windows the tests run on the stand-in
 [target.'cfg(not(windows))'.dev-dependencies]

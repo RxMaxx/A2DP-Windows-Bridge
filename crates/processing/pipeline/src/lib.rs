@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+mod abr_window;
 pub mod asha;
 #[cfg(test)]
 mod chain_tests;
@@ -453,19 +454,18 @@ fn abr_round(
     queue_before: u32,
     depth: u32,
     sent: u32,
-    abr_last: &mut Instant,
+    window: &mut abr_window::Window,
 ) {
     if !sink.is_streaming() {
-        *abr_last = Instant::now();
+        window.reset(Instant::now(), sink.stats());
         return;
     }
     if per_packet {
         for _ in 0..sent {
             encoder.abr_adjust(queue_before);
         }
-    } else if abr_last.elapsed() >= ABR_INTERVAL {
-        *abr_last = Instant::now();
-        encoder.abr_adjust(depth);
+    } else if let Some(observed) = window.sample(Instant::now(), sink.stats(), queue_before, depth) {
+        encoder.abr_adjust(observed);
     }
 }
 
@@ -609,7 +609,12 @@ fn encode_thread(
         packetizer.resume(c);
         timestamp = c.timestamp;
     }
-    let mut abr_last = Instant::now();
+    let track_loss =
+        abr && kind == CodecKind::Ldac && std::env::var("BLUECASTER_LDAC_ABR_WINDOW").is_ok_and(|v| v == "1");
+    if track_loss {
+        tracing::info!("LDAC: tracking delayed queue losses for ABR");
+    }
+    let mut abr_window = abr_window::Window::new(Instant::now(), sink.stats(), track_loss);
     let mut encode_errors = 0u64;
     let mut overflow_report = Instant::now();
     // The last round that had audio, for the gap between rounds (core's
@@ -668,7 +673,7 @@ fn encode_thread(
                 encoder.abr_reset();
                 publish_live(encoder.as_ref(), &sink, &mut live);
             }
-            abr_last = Instant::now();
+            abr_window.reset(Instant::now(), sink.stats());
         }
         control.report_overflows("encode thread", &mut overflow_report);
         if link_clock && link_clock_checked.elapsed() >= LINK_CLOCK_INTERVAL {
@@ -741,7 +746,7 @@ fn encode_thread(
                 last_round = None;
                 if abr {
                     let depth = sink.depth() + held_packets;
-                    abr_round(encoder.as_mut(), &sink, abr_per_packet, depth, depth, 0, &mut abr_last);
+                    abr_round(encoder.as_mut(), &sink, abr_per_packet, depth, depth, 0, &mut abr_window);
                     publish_live(encoder.as_ref(), &sink, &mut live);
                 }
                 std::thread::park_timeout(HOLD_POLL);
@@ -838,7 +843,6 @@ fn encode_thread(
                         let x = &mut pcm16[from16 + f * 2 + c];
                         *x = x.saturating_add((v * 32_767.0) as i16);
                     };
-                    clicks::apply_wake(rate, first_us, frames, &mut add);
                     clicks::apply(&s, rate, first_us, frames, &mut add);
                 }
                 PcmFormat::I32 => {
@@ -846,7 +850,6 @@ fn encode_thread(
                         let x = &mut pcm32[from32 + f * 2 + c];
                         *x = x.saturating_add((f64::from(v) * 2_147_483_647.0) as i32);
                     };
-                    clicks::apply_wake(rate, first_us, frames, &mut add);
                     clicks::apply(&s, rate, first_us, frames, &mut add);
                 }
             }
@@ -923,7 +926,7 @@ fn encode_thread(
         if abr {
             let held = if hold { rate.packets(ring.slots() / frame_bytes) } else { 0 };
             let depth = sink.depth() + held;
-            abr_round(encoder.as_mut(), &sink, abr_per_packet, queue_before, depth, sent, &mut abr_last);
+            abr_round(encoder.as_mut(), &sink, abr_per_packet, queue_before, depth, sent, &mut abr_window);
             publish_live(encoder.as_ref(), &sink, &mut live);
         } else if reduced {
             // LDAC reports the lowered bit rate only after a frame at it
@@ -1230,7 +1233,7 @@ mod tests {
         let calls = Arc::new(Calls::default());
         let mut enc = Mock(calls.clone());
         let (sink, _consumer, streaming) = media_queue::media::detached_queue(Arc::new(LinkStats::default()));
-        let mut last = Instant::now() - ABR_INTERVAL * 2;
+        let mut last = abr_window::Window::new(Instant::now() - ABR_INTERVAL * 2, sink.stats(), true);
         abr_round(&mut enc, &sink, true, 40, 0, 3, &mut last);
         abr_round(&mut enc, &sink, false, 40, 0, 3, &mut last);
         assert_eq!(calls.adjust.load(Ordering::Relaxed), 0);
@@ -1241,7 +1244,7 @@ mod tests {
         // The interval restarted while not streaming: not yet for the 100 ms one
         abr_round(&mut enc, &sink, false, 0, 0, 3, &mut last);
         assert_eq!(calls.adjust.load(Ordering::Relaxed), 3);
-        last = Instant::now() - ABR_INTERVAL * 2;
+        last.reset(Instant::now() - ABR_INTERVAL * 2, sink.stats());
         abr_round(&mut enc, &sink, false, 0, 0, 3, &mut last);
         assert_eq!(calls.adjust.load(Ordering::Relaxed), 4);
     }

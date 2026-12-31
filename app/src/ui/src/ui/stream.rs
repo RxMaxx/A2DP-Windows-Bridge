@@ -361,6 +361,8 @@ pub struct VolumeControl {
     /// While off: the level (0..127) to start the next stream at; it
     /// follows the stream's while one runs. None: disabled while off.
     preset: Option<u8>,
+    /// The slider was moved here
+    moved: bool,
 }
 
 impl VolumeControl {
@@ -386,7 +388,16 @@ impl VolumeControl {
             }
         })
         .detach();
-        VolumeControl { off, slider, held: None, last_sent: None, pending: None, release: None, preset: None }
+        VolumeControl {
+            off,
+            slider,
+            held: None,
+            last_sent: None,
+            pending: None,
+            release: None,
+            preset: None,
+            moved: false,
+        }
     }
 
     /// Settable while off, starting at `level` (0..127): see [`Self::preset`]
@@ -409,6 +420,38 @@ impl VolumeControl {
         self.preset
     }
 
+    /// The same, only once the slider was moved: for speakers whose own
+    /// volume it sets, where the full level it starts at would be loud
+    pub fn chosen(&self) -> Option<u8> {
+        self.preset.filter(|_| self.moved)
+    }
+
+    /// Bounds the slider's travel to `pct` % (the Auracast volume ceiling),
+    /// so its thumb cannot move past it; 100 is the whole range. The core
+    /// holds the level under the ceiling too, so a drag that would pass it is
+    /// held back whatever the slider shows.
+    pub fn set_max_percent(&mut self, pct: u32, cx: &mut Context<Self>) {
+        let pct = pct.clamp(1, 100);
+        let hi = pct as f32;
+        if self.slider.read(cx).max_value() == hi {
+            return;
+        }
+        self.slider.update(cx, |s, cx| {
+            *s = SliderState::new().min(0.).max(hi).step(1.);
+            cx.notify();
+        });
+        // The ceiling dropped: pull the level the next stream starts at
+        // (`preset`) and the percent the slider is holding (`held`) down to it
+        // too. Otherwise the thumb stops at the ceiling but the label and the
+        // next Start still use the old, louder level, even though the core has
+        // already lowered its own. Raising the ceiling leaves them be, so the
+        // volume never jumps up.
+        let ceiling = percent_to_volume(pct).min(127) as u8;
+        self.preset = self.preset.map(|p| p.min(ceiling));
+        self.held = self.held.map(|h| h.min(pct));
+        cx.notify();
+    }
+
     /// The card's device is (no longer) the one connected
     pub fn set_off(&mut self, off: bool, cx: &mut Context<Self>) {
         if self.off != off {
@@ -418,7 +461,14 @@ impl VolumeControl {
     }
 
     fn volume(&self, cx: &App) -> Option<u8> {
-        if self.off { self.preset } else { app::core(cx).read(cx).snap().and_then(|s| s.stream.volume) }
+        if self.off {
+            self.preset
+        } else {
+            // While a broadcast waits to start (a 5.1 on two adapters holding
+            // the front for its rear), the stream carries no level yet: the
+            // master preset keeps the slider live so the level is settable
+            app::core(cx).read(cx).snap().and_then(|s| s.stream.volume).or(self.preset)
+        }
     }
 
     fn shown(&self, cx: &App) -> u32 {
@@ -426,6 +476,9 @@ impl VolumeControl {
     }
 
     fn send(&mut self, pct: u32, cx: &mut Context<Self>) {
+        self.moved = true;
+        // Unmuting brings back a volume that may be above the limit set since
+        let pct = pct.min(self.slider.read(cx).max_value().round() as u32);
         // Off, with a preset: kept for the next stream, nothing goes out
         if self.off && self.preset.is_some() {
             self.preset = Some(percent_to_volume(pct).min(127) as u8);
