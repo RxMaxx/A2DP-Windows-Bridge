@@ -477,6 +477,8 @@ impl VolumeControl {
 
     fn send(&mut self, pct: u32, cx: &mut Context<Self>) {
         self.moved = true;
+        // Unmuting brings back a volume that may be above the limit set since
+        let pct = pct.min(self.slider.read(cx).max_value().round() as u32);
         // Off, with a preset: kept for the next stream, nothing goes out
         if self.off && self.preset.is_some() {
             self.preset = Some(percent_to_volume(pct).min(127) as u8);

@@ -101,6 +101,27 @@ fn driver_update(h: &mut Harness, cx: &mut TestAppContext, id: &str) {
     h.settle(cx);
 }
 
+/// The volume before a mute can be above a limit set since: unmuting stays
+/// under it, and so does the next start. A raised limit turns nothing up.
+#[gpui_kit::test]
+fn the_volume_stays_under_the_limit(cx: &mut TestAppContext) {
+    let (mut h, w, view) = open(cx, false);
+    let limit = |h: &mut Harness, cx: &mut TestAppContext, pct: Value| {
+        h.edit(cx, |s| s["settings"]["dev_debug"] = json!({"auracast_volume_limit": pct}));
+        h.settle(cx);
+    };
+    let level = |cx: &TestAppContext| cx.read(|cx| view.read(cx).volume.read(cx).preset());
+    limit(&mut h, cx, Value::Null);
+    h.on(cx, w, |_, cx| view.read(cx).volume.clone().update(cx, |v, cx| v.set_preset(127, cx)));
+    h.on(cx, w, |window, cx| window.click("volume-mute", cx));
+    assert_eq!(level(cx), Some(0));
+    limit(&mut h, cx, json!(20));
+    h.on(cx, w, |window, cx| window.click("volume-mute", cx));
+    assert_eq!(level(cx), Some(25));
+    limit(&mut h, cx, Value::Null);
+    assert_eq!(level(cx), Some(25));
+}
+
 #[gpui_kit::test]
 fn an_open_form_follows_its_source_over_a_driver_update(cx: &mut TestAppContext) {
     let (mut h, w, view) = open(cx, false);
