@@ -25,7 +25,7 @@ use std::sync::{Arc, Barrier, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bt_api::{GattClient, Host, LeDeviceId};
+use bt_api::{GattClient, Host, LeDeviceId, Pairing, PairingBackup};
 use le_audio::bass;
 use le_audio::broadcast::{BroadcastGroup, BroadcastLayout};
 use le_audio::plan::ChannelSource;
@@ -1655,6 +1655,39 @@ pub fn with_set_members(jobs: Vec<Job>, group_of: impl Fn(&str) -> Option<Vec<St
     all
 }
 
+/// The LE bond a Re-pair took off a receiver, this adapter's own only (the
+/// other adapters' may still work). It goes back at the end if the receiver
+/// was not paired anew: without a bond its pairing would be lost for good.
+struct OldBond<'a> {
+    host: &'a dyn Pairing,
+    kept: Option<PairingBackup>,
+}
+
+impl OldBond<'_> {
+    /// Takes the bond of `who`: the next connection pairs anew
+    fn take(&mut self, who: &str, out: &dyn Fn(&str)) {
+        let Some(addr) = bt_api::parse_addr(who) else { return };
+        match self.host.take_pairing(addr, false, true) {
+            Some(b) => {
+                // None left (the last Re-pair did not pair it): the one kept stays
+                if !b.is_empty() {
+                    self.kept = Some(b);
+                }
+                out(&format!("Assistant {who}: dropped its bond, pairing anew"));
+            }
+            None => out(&format!("Assistant {who}: its bond could not be dropped")),
+        }
+    }
+}
+
+impl Drop for OldBond<'_> {
+    fn drop(&mut self) {
+        if let Some(b) = self.kept.take() {
+            self.host.restore_pairing(&b);
+        }
+    }
+}
+
 /// The phase of the receiver at `i` now
 fn phase_of(i: At) -> Option<Phase> {
     let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1665,6 +1698,7 @@ fn phase_of(i: At) -> Option<Phase> {
 /// broadcast runs, every [`LATE_RETRY_EVERY`] with [`Job::check`] (not one
 /// without BASS: it never will be) and at once when [`reconnect`] asks.
 /// None: the broadcast stopped first.
+#[allow(clippy::too_many_arguments)]
 fn connect_later(
     host: &dyn Host,
     side: &dyn BroadcastSide,
@@ -1672,6 +1706,7 @@ fn connect_later(
     job: &Job,
     stopped: &dyn Fn() -> bool,
     turn: &Mutex<()>,
+    old_bond: &mut OldBond,
     out: &dyn Fn(&str),
 ) -> Option<Link> {
     let who = job.address.as_str();
@@ -1694,11 +1729,8 @@ fn connect_later(
         let repair = take_repair(i);
         // Dropping the stale bond lets the look that follows pair anew (the
         // dongle changed, say): a plain Reconnect would be refused again
-        if repair
-            && let Some(addr) = bt_api::parse_addr(who)
-            && host.forget_le_bond(addr)
-        {
-            out(&format!("Assistant {who}: dropped its bond, pairing anew"));
+        if repair {
+            old_bond.take(who, out);
         }
         // Asking again would get the same no, holding a link beside the BIG;
         // a repair forgot the bond, so it is worth another try
@@ -1734,6 +1766,7 @@ fn assist(
     out: &dyn Fn(&str),
 ) {
     let who = job.address.as_str();
+    let mut old_bond = OldBond { host, kept: None };
     let first = connect(host, i, who, stopped, turn, out, None);
     let mut own = first.as_ref().map(|l| own_side(i, job, l.locations, out));
     let mut plan = own.as_ref().map(|j| source_of(side, j, stopped));
@@ -1742,7 +1775,7 @@ fn assist(
         Some(l) => l,
         None => {
             // Not reached with the others: joins while the broadcast runs
-            let Some(l) = connect_later(host, side, i, job, stopped, turn, out) else { return };
+            let Some(l) = connect_later(host, side, i, job, stopped, turn, &mut old_bond, out) else { return };
             let j = own_side(i, job, l.locations, out);
             plan = Some(source_of(side, &j, stopped));
             own = Some(j);
@@ -1867,11 +1900,7 @@ fn assist(
             if host.le_connected(id) {
                 host.le_disconnect(id);
             }
-            if let Some(addr) = bt_api::parse_addr(who)
-                && host.forget_le_bond(addr)
-            {
-                out(&format!("Assistant {who}: dropped its bond, pairing anew"));
-            }
+            old_bond.take(who, out);
             // A fresh pairing, not the "unlinked look" (it did not close the
             // link by itself): a normal connect once the bond is gone
             (left, repair_now, unlinked) = (false, true, false);
@@ -2330,6 +2359,70 @@ mod tests {
     use le_audio::broadcast::{PairMode, SingleMode};
 
     use super::*;
+
+    /// One LE bond, by its key's first byte
+    #[derive(Default)]
+    struct Bond(Mutex<Option<u8>>);
+
+    impl Pairing for Bond {
+        fn forget_link_key(&self, _: [u8; 6]) -> bool {
+            unreachable!()
+        }
+        fn take_pairing(&self, addr: [u8; 6], classic: bool, le: bool) -> Option<PairingBackup> {
+            assert!(!classic && le);
+            let le_bonds = self.0.lock().unwrap().take().map(|k| bt_api::ImportedLeBond {
+                identity_addr_type: 0,
+                identity_addr: addr,
+                irk: [0; 16],
+                ltk: [k; 16],
+                key_size: 16,
+                ediv: 0,
+                rand: [0; 8],
+                authenticated: false,
+                secure_connection: true,
+            });
+            Some(PairingBackup { addr, adapter: None, link_key: None, le_bonds: le_bonds.into_iter().collect() })
+        }
+        fn restore_pairing(&self, backup: &PairingBackup) -> Option<usize> {
+            self.0.lock().unwrap().get_or_insert(backup.le_bonds[0].ltk[0]);
+            Some(1)
+        }
+        fn forget_le_bond(&self, _: [u8; 6]) -> bool {
+            panic!("it would drop the other adapters' bonds too")
+        }
+        fn forget_link_key_only(&self, _: [u8; 6]) -> bool {
+            unreachable!()
+        }
+        fn store_link_key(&self, _: [u8; 6], _: [u8; 16], _: i32) -> bool {
+            unreachable!()
+        }
+        fn le_keys(&self, _: [u8; 6]) -> Option<Result<bt_api::LeKeys, bt_api::CtkdOutcome>> {
+            unreachable!()
+        }
+        fn add_le_bond(&self, _: [u8; 6], _: bt_api::ImportedLeBond) -> Option<bt_api::LeBondAdded> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_repair_that_did_not_pair_gives_the_old_bond_back() {
+        let host = Bond(Mutex::new(Some(1)));
+        let who = "AA:BB:CC:DD:EE:01";
+        {
+            let mut old = OldBond { host: &host, kept: None };
+            old.take(who, &|_| {});
+            assert_eq!(*host.0.lock().unwrap(), None);
+            // Asked again with nothing paired: the first one is still kept
+            old.take(who, &|_| {});
+        }
+        assert_eq!(*host.0.lock().unwrap(), Some(1));
+        {
+            let mut old = OldBond { host: &host, kept: None };
+            old.take(who, &|_| {});
+            *host.0.lock().unwrap() = Some(2);
+        }
+        assert_eq!(*host.0.lock().unwrap(), Some(2), "a new pairing stays");
+    }
 
     #[test]
     fn a_volume_step_at_the_end_takes_the_steps_before() {
