@@ -313,7 +313,7 @@ impl Render for ChannelShift {
                 // The frames line is for an LE stream (a classic one shifts
                 // by ms, so it shows none)
                 .child(
-                    div().w(px(120.)).text_color(p.text_2).child(text(v)).children(
+                    div().w(px(144.)).text_color(p.text_2).child(text(v)).children(
                         (!pair_target && !is_classic)
                             .then(|| div().text_size(theme::FS_SMALL).child(frames_text(v, frame))),
                     ),

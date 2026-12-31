@@ -183,6 +183,27 @@ pub fn names(st: &ClassicStatus, snap: Option<&Snapshot>) -> [String; 4] {
     [front(0), front(1), rear(0), rear(1)]
 }
 
+/// A picker's speakers from (address, name) pairs, by name: one entry per
+/// address, with the first name known for it (none: the address)
+pub fn choices<'a>(devices: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (address, name) in devices {
+        let name = name.trim();
+        match out.iter_mut().find(|(a, _)| a.eq_ignore_ascii_case(address)) {
+            Some((_, n)) if n.is_empty() => *n = name.to_string(),
+            Some(_) => {}
+            None => out.push((address.to_string(), name.to_string())),
+        }
+    }
+    for (address, name) in &mut out {
+        if name.is_empty() {
+            name.clone_from(address);
+        }
+    }
+    out.sort_by_key(|(_, n)| n.to_lowercase());
+    out
+}
+
 fn state_text(state: &str) -> String {
     t(match state {
         "playing" => "ui.dev.classic_sp_playing",
@@ -466,5 +487,42 @@ impl gpui_kit::Render for ClassicTray {
             );
         }
         div().flex().flex_col().gap(theme::S3).children(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ipc::{ClassicConfig, ClassicDevice};
+
+    use super::*;
+
+    const A: &str = "00:00:00:00:00:0A";
+    const B: &str = "00:00:00:00:00:0B";
+
+    #[test]
+    fn a_picker_lists_each_speaker_once_with_a_name_when_one_is_known() {
+        let owned = |v: &[(&str, &str)]| v.iter().map(|(a, n)| (a.to_string(), n.to_string())).collect::<Vec<_>>();
+        // Known without a name on one adapter, with one on the other
+        let list = choices([(B, ""), (A, "shelf"), (B, "Desk"), (B, "Other")].into_iter());
+        assert_eq!(list, owned(&[(B, "Desk"), (A, "shelf")]));
+        // No name anywhere: the address; the case of an address does not count
+        let list = choices([(A, " "), ("00:00:00:00:00:0a", "")].into_iter());
+        assert_eq!(list, owned(&[(A, A)]));
+    }
+
+    #[test]
+    fn a_rear_speakers_name_comes_from_either_adapter() {
+        let mut snap = crate::testing::snapshot();
+        snap["devices"] =
+            serde_json::json!([{"address": A, "name": "Main", "saved": true, "audio": true, "rssi": null}]);
+        let snap: Snapshot = serde_json::from_value(snap).expect("a snapshot");
+        let config = ClassicConfig { rear: vec![A.into(), B.into()], ..ClassicConfig::default() };
+        let mut st = ClassicStatus { config, ..ClassicStatus::default() };
+        assert_eq!(names(&st, Some(&snap))[2..], ["Main", B]);
+        let found = |a: &str, n: &str| ClassicDevice { address: a.into(), name: n.into(), ..ClassicDevice::default() };
+        st.rear_found = vec![found(A, ""), found(B, "Found")];
+        assert_eq!(names(&st, Some(&snap))[2..], ["Main", "Found"]);
+        st.rear_devices = vec![found(A, "Rear")];
+        assert_eq!(names(&st, Some(&snap))[2..], ["Rear", "Found"]);
     }
 }
