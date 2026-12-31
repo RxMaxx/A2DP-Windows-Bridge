@@ -58,8 +58,9 @@ fn starts_a_device_broadcast_with_its_id_name_and_follow(cx: &mut TestAppContext
     let start = h.calls("stream.start_broadcast");
     assert_eq!(start.len(), 1);
     assert_eq!(start[0]["source"], "output");
-    // At the level on the slider, set before the broadcast (full at first)
-    assert_eq!(start[0]["volume"], 127);
+    // Held under the Auracast safety ceiling (default 20 %), so the broadcast
+    // starts at the cap (20 % of 127 = 25), not the slider's full level
+    assert_eq!(start[0]["volume"], 25);
     assert_eq!(start[0]["source_id"], SPEAKERS);
     assert_eq!(start[0]["source_name"], "Speakers (Realtek(R) Audio)");
     assert_eq!(start[0]["follow_volume"], true);
@@ -98,6 +99,27 @@ fn driver_update(h: &mut Harness, cx: &mut TestAppContext, id: &str) {
     h.answer("auracast.last_start", last_start(id));
     h.edit(cx, |s| s["audio_endpoints"] = json!(s["audio_endpoints"].as_u64().unwrap_or(0) + 1));
     h.settle(cx);
+}
+
+/// The volume before a mute can be above a limit set since: unmuting stays
+/// under it, and so does the next start. A raised limit turns nothing up.
+#[gpui_kit::test]
+fn the_volume_stays_under_the_limit(cx: &mut TestAppContext) {
+    let (mut h, w, view) = open(cx, false);
+    let limit = |h: &mut Harness, cx: &mut TestAppContext, pct: Value| {
+        h.edit(cx, |s| s["settings"]["dev_debug"] = json!({"auracast_volume_limit": pct}));
+        h.settle(cx);
+    };
+    let level = |cx: &TestAppContext| cx.read(|cx| view.read(cx).volume.read(cx).preset());
+    limit(&mut h, cx, Value::Null);
+    h.on(cx, w, |_, cx| view.read(cx).volume.clone().update(cx, |v, cx| v.set_preset(127, cx)));
+    h.on(cx, w, |window, cx| window.click("volume-mute", cx));
+    assert_eq!(level(cx), Some(0));
+    limit(&mut h, cx, json!(20));
+    h.on(cx, w, |window, cx| window.click("volume-mute", cx));
+    assert_eq!(level(cx), Some(25));
+    limit(&mut h, cx, Value::Null);
+    assert_eq!(level(cx), Some(25));
 }
 
 #[gpui_kit::test]

@@ -832,6 +832,12 @@ impl Render for Auracast {
         let sync = snap.settings.dev_debug.auracast_sync_master_volume;
         let wait = snap.settings.dev_debug.auracast_wait_channels.clone();
         let waiting = self.waiting.clone();
+        // Hold the master slider within the Auracast ceiling, so its thumb
+        // cannot move past the limit (not in classic mode, where the slider
+        // is the classic speakers' volume, not the broadcast's)
+        let limit_pct =
+            if classic_on { 100 } else { u32::from(snap.settings.dev_debug.auracast_volume_limit.unwrap_or(100)) };
+        self.volume.update(cx, |v, cx| v.set_max_percent(limit_pct, cx));
         self.rx_list.update(cx, |l, cx| {
             l.set_apart(apart, cx);
             l.set_sync(sync, cx);
@@ -1213,7 +1219,31 @@ impl Render for Auracast {
                         ))
                     })
                     .when(!classic_on, |d| {
+                        // A safety ceiling for the overall Auracast volume,
+                        // by the master slider; always in force, every mode
+                        let limit = snap.settings.dev_debug.auracast_volume_limit.unwrap_or(100);
+                        let limit_choices: Vec<_> =
+                            (0..=10).rev().map(|i| Choice::new((i * 10) as u8, format!("{}%", i * 10))).collect();
                         d.child(ui::cell(
+                            t("ui.dev.auracast_volume_limit"),
+                            None,
+                            div().child(ui::select_wide(
+                                "auracast-volume-limit-sel",
+                                t("ui.dev.auracast_volume_limit"),
+                                &limit,
+                                limit_choices,
+                                false,
+                                |v: &u8, _, cx| {
+                                    let v = *v;
+                                    app::save_settings(
+                                        move |s| s.dev_debug.auracast_volume_limit = (v < 100).then_some(v),
+                                        cx,
+                                    );
+                                },
+                            )),
+                            cx,
+                        ))
+                        .child(ui::cell(
                             t("ui.dev.auracast_sync_master_volume"),
                             None,
                             div()

@@ -93,6 +93,12 @@ auracast_set_volume_apart: boolean,
  */
 auracast_sync_master_volume: boolean, 
 /**
+ * Auracast: a safety ceiling the broadcast's overall volume never
+ * passes (a percentage, 0..=100), every Auracast mode; None: no
+ * ceiling. Always in force; starts at 20 %.
+ */
+auracast_volume_limit?: number | null, 
+/**
  * LE Audio jitter buffer: frames over the prefill base at the
  * start (0..=7); None: the default (3)
  */

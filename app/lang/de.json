@@ -859,6 +859,7 @@
   "ui.dev.auracast_set_volume_together": "Lautstärke der Ohrhörer eines Sets gemeinsam",
   "ui.dev.auracast_sync_master_volume": "Mit dem Hauptlautsprecher koppeln",
   "ui.dev.auracast_sync_master_volume_hint": "Die Lautstärketasten eines Lautsprechers mit Steuerrecht ändern diese Lautstärke; sein eigener Pegel bleibt.",
+  "ui.dev.auracast_volume_limit": "Lautstärkebegrenzung",
   "ui.dev.classic": "Klassisches A2DP 4.0",
   "ui.dev.classic_on": "Klassisches A2DP 4.0",
   "ui.dev.classic_hint": "4.0-Surround auf A2DP-Lautsprechern. Das hintere Paar braucht einen zweiten Adapter, außer es ist ein Stereogerät.",

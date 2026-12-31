@@ -859,6 +859,7 @@
   "ui.dev.auracast_set_volume_together": "Bir setin kulaklık sesi birlikte",
   "ui.dev.auracast_sync_master_volume": "Ana hoparlörle eşitle",
   "ui.dev.auracast_sync_master_volume_hint": "Oynatıcıyı kontrol eden bir hoparlörün ses düğmeleri bu ses düzeyini değiştirir. Hoparlörün kendi ses düzeyi değişmez.",
+  "ui.dev.auracast_volume_limit": "Ses düzeyi sınırı",
   "ui.dev.classic": "Klasik A2DP 4.0",
   "ui.dev.classic_on": "Klasik A2DP 4.0",
   "ui.dev.classic_hint": "A2DP hoparlörlerde 4.0 surround çalar. Arka çift tek bir stereo cihaz değilse ikinci bir bağdaştırıcı gerekir.",

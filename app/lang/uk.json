@@ -859,6 +859,7 @@
   "ui.dev.auracast_set_volume_together": "Гучність навушників набору разом",
   "ui.dev.auracast_sync_master_volume": "Синхронізувати з головною колонкою",
   "ui.dev.auracast_sync_master_volume_hint": "Кнопки гучності колонки з правом керування змінюють цю гучність; її власний рівень не змінюється.",
+  "ui.dev.auracast_volume_limit": "Обмеження гучності",
   "ui.dev.classic": "Класичне A2DP 4.0",
   "ui.dev.classic_on": "Класичне A2DP 4.0",
   "ui.dev.classic_hint": "Об'ємний звук 4.0 на колонках A2DP. Для тилової пари потрібен другий адаптер, якщо це не один стереопристрій.",

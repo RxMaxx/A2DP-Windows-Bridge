@@ -517,7 +517,11 @@ struct ClassicSource {
 /// main speaker's buttons move the others (one at 0 or 100 % could not step
 /// that way any more; all of them, so that their levels stay alike)
 fn classic_in_range(volume: u8, main: bool) -> u8 {
-    if main { volume.clamp(CLASSIC_VOLUME_LOW, CLASSIC_VOLUME_HIGH) } else { volume }
+    // An explicit 0 (muted) passes through; only a non-zero level is held
+    // inside 1..99 % so a main speaker (or Windows while carried) can still
+    // step it either way. Raising a 0 to 1 would leave the speakers faintly
+    // audible while the UI shows them muted, and make the poll re-send it.
+    if main && volume != 0 { volume.clamp(CLASSIC_VOLUME_LOW, CLASSIC_VOLUME_HIGH) } else { volume }
 }
 
 /// 1 % and 99 % as AVRCP volumes
@@ -1084,6 +1088,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             auracast_wait_channels: s.dev_debug.auracast_wait_channels.clone(),
             auracast_set_volume_apart: s.dev_debug.auracast_set_volume_apart,
             auracast_sync_master_volume: s.dev_debug.auracast_sync_master_volume,
+            auracast_volume_limit: s.dev_debug.auracast_volume_limit,
             le_buffer_margin: s.dev_debug.le_buffer_margin,
             le_buffer_trim: s.dev_debug.le_buffer_trim,
             le_send_lead: s.dev_debug.le_send_lead,
@@ -1201,6 +1206,7 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.auracast_wait_channels = b.auracast_wait_channels.clone();
     d.auracast_set_volume_apart = b.auracast_set_volume_apart;
     d.auracast_sync_master_volume = b.auracast_sync_master_volume;
+    d.auracast_volume_limit = b.auracast_volume_limit;
     d.le_buffer_margin = b.le_buffer_margin;
     d.le_buffer_trim = b.le_buffer_trim;
     d.le_send_lead = b.le_send_lead;
@@ -1418,6 +1424,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         auracast_wait_channels: s.dev_debug.auracast_wait_channels.clone(),
         auracast_set_volume_apart: s.dev_debug.auracast_set_volume_apart,
         auracast_sync_master_volume: s.dev_debug.auracast_sync_master_volume,
+        auracast_volume_limit: s.dev_debug.auracast_volume_limit.map(|p| p.min(100)),
         le_buffer_margin: s.dev_debug.le_buffer_margin.map(|m| m.min(7)),
         le_buffer_trim: s.dev_debug.le_buffer_trim,
         le_send_lead: s.dev_debug.le_send_lead.min(bt_api::tuning::SEND_LEAD_MAX),
@@ -6949,8 +6956,10 @@ impl CoreState {
             self.remember_broadcast_volume();
             // Before it streams (the front held for its rear) there is no
             // volume loop to report it: show the new level at once so the
-            // slider follows the drag during the wait.
+            // slider follows the drag during the wait (as taken: the volume
+            // limit may hold it lower).
             if !bluecaster_core::broadcast_volume::live() {
+                let volume = bluecaster_core::broadcast_volume::level();
                 let mut stream = self.with_snapshot(|s| s.stream.clone());
                 if stream.volume != Some(volume) {
                     stream.volume = Some(volume);
@@ -8806,10 +8815,11 @@ impl CoreState {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(pcm.as_bytes())
                     .map_err(|_| bad("pcm: not base64".into()))?;
-                let samples: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+                let mut samples: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
                 if !(8000..=48000).contains(&rate) || samples.len() > rate as usize * 10 {
                     return Err(bad("pcm: 8-48 kHz, 10 s at most".into()));
                 }
+                bluecaster_core::broadcast_volume::hold_under_limit(&mut samples);
                 let (_, s) = self.snapshot();
                 let streaming = s.stream.broadcast.is_some() && s.stream.state == StreamState::Streaming;
                 // On this adapter's broadcast while it streams. On the other
@@ -13697,7 +13707,10 @@ mod tests {
 
     #[test]
     fn with_a_main_speaker_the_volumes_stay_within_1_to_99_percent() {
-        assert_eq!(classic_in_range(0, true), 1);
+        // An explicit 0 (muted) is left alone; a non-zero level is kept inside
+        // 1..99 % so the speakers never sit stuck at 0 or 100 %
+        assert_eq!(classic_in_range(0, true), 0);
+        assert_eq!(classic_in_range(1, true), 1);
         assert_eq!(classic_in_range(127, true), 126);
         assert_eq!(classic_in_range(64, true), 64);
         assert_eq!(classic_in_range(0, false), 0);

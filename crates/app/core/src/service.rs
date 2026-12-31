@@ -3185,6 +3185,8 @@ fn apply_dev_overrides(settings: &Settings) {
     // At once: the broadcast running takes the receivers let to control it
     crate::auracast_assist::apply_control(&debug.auracast_control_receivers);
     crate::auracast_assist::set_sync_master_volume(debug.auracast_sync_master_volume);
+    // The Auracast volume ceiling: always in force, every broadcast mode
+    crate::broadcast_volume::set_limit(debug.auracast_volume_limit);
     hci_transport::iso_intr::set_config(hci_transport::iso_intr::IsoInterfaceConfig {
         bulk: debug.mtk_iso_bulk,
         pad_to: debug.mtk_iso_pad.into(),
