@@ -56,7 +56,7 @@ pub use bt_api::HeadsetMic;
 /// How much of a call waits before it is played (the prefills), so that
 /// packets may come late
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CallBuffer {
+pub(crate) struct CallBuffer {
     /// The microphone's (HFP and LE Audio alike: the renderer's drift control
     /// absorbs the headset's clock around it)
     microphone_ms: u32,
@@ -75,12 +75,16 @@ impl CallBuffer {
         }
     }
 
-    /// As developer mode has it now
-    fn now() -> CallBuffer {
+    /// As developer mode has it now. For a whole call: what opens again
+    /// during it gets the same one.
+    pub(crate) fn now() -> CallBuffer {
         CallBuffer::new(codec::dev::overrides().short_call_buffer)
     }
 }
 
+/// What waits in BlueCaster's own cable. The shorter call buffer does not
+/// apply there: nobody has tried less.
+const OWN_CABLE_MS: u32 = 40;
 /// The uplink queue (capture to encoder)
 const UPLINK_CAPACITY_MS: u32 = 200;
 /// How long headset mode waits for the HFP service level connection, which
@@ -738,7 +742,7 @@ fn open_own_cable(device_id: &str, rate: u32) -> Option<VoiceOutput> {
     if !OWN_CABLE.load(Ordering::Relaxed) {
         return None;
     }
-    match voice_link::Renderer::open_cable(device_id, rate, CallBuffer::now().microphone_ms)? {
+    match voice_link::Renderer::open_cable(device_id, rate, OWN_CABLE_MS)? {
         Ok(renderer) => Some(renderer.into()),
         Err(e) => {
             tracing::info!("voice: the microphone is played to BlueCaster's cable, not written into it: {e}");
@@ -750,7 +754,8 @@ fn open_own_cable(device_id: &str, rate: u32) -> Option<VoiceOutput> {
 /// The open microphone output: mono 16-bit PCM at the voice rate pushed
 /// through its [`PcmProducer`]
 pub enum MicOutput {
-    /// Rendered (the prefill of [`CallBuffer`], drift control)
+    /// Rendered (the prefill of [`CallBuffer`], drift control), or written
+    /// into BlueCaster's own cable
     Device(VoiceOutput),
     Wav(VoiceOutput),
     /// Nowhere ([`MicTarget::Test`]): the queue is never read
@@ -758,15 +763,14 @@ pub enum MicOutput {
 }
 
 impl MicOutput {
-    /// Opens `target` for PCM at `rate` Hz
-    pub fn open(target: &MicTarget, rate: u32) -> Result<MicOutput, String> {
+    /// Opens `target` for PCM at `rate` Hz, with the call's `buffer`
+    pub(crate) fn open(target: &MicTarget, rate: u32, buffer: CallBuffer) -> Result<MicOutput, String> {
         match target {
             MicTarget::Device { id, .. } => {
                 if let Some(output) = open_own_cable(id, rate) {
                     return Ok(MicOutput::Device(output));
                 }
-                let target =
-                    RenderTarget::Endpoint { device_id: id.clone(), prefill_ms: CallBuffer::now().microphone_ms };
+                let target = RenderTarget::Endpoint { device_id: id.clone(), prefill_ms: buffer.microphone_ms };
                 session_host::render::open_voice(&target, rate).map(MicOutput::Device)
             }
             MicTarget::Wav(path) => {
@@ -819,6 +823,8 @@ struct VoiceLink {
     asked: Instant,
     /// Since Established
     codec: Option<(VoiceCodec, Instant)>,
+    /// As it was then: another output or source does not change it
+    buffer: CallBuffer,
     output: Option<MicOutput>,
     capture: Option<Running>,
     /// The process the uplink captures (an application source)
@@ -866,6 +872,7 @@ impl VoiceLink {
             target,
             asked: now,
             codec: None,
+            buffer: CallBuffer::now(),
             output: None,
             capture: None,
             uplink_pid: None,
@@ -889,7 +896,8 @@ impl VoiceLink {
     /// the output cannot be opened (the message for the user).
     fn arm(&mut self, codec: VoiceCodec, source: &SourceRequest) -> Result<(), Msg> {
         let rate = codec.rate();
-        let mut output = MicOutput::open(&self.target, rate).map_err(|e| {
+        self.buffer = CallBuffer::now();
+        let mut output = MicOutput::open(&self.target, rate, self.buffer).map_err(|e| {
             tracing::warn!("voice: cannot open the microphone output {}: {e}", self.target);
             Msg::new("status.headset_mic_output_failed")
         })?;
@@ -945,7 +953,7 @@ impl VoiceLink {
         self.counted = UplinkStats::default();
         self.uplink_pid = None;
         self.app_checked = Instant::now();
-        let (sink, mut consumer) = UplinkSink::with_prefill(rate, UPLINK_CAPACITY_MS, CallBuffer::now().uplink_ms);
+        let (sink, mut consumer) = UplinkSink::with_prefill(rate, UPLINK_CAPACITY_MS, self.buffer.uplink_ms);
         consumer.set_tap(self.tap.clone());
         // The playback EQ on what the headphones play during the call, as
         // A2DP's and LE Audio's encode threads have it (the device's, or the
@@ -1070,7 +1078,7 @@ impl VoiceLink {
     fn change_output(&mut self, target: MicTarget) -> Result<(), Msg> {
         self.target = target;
         let Some((codec, _)) = self.codec else { return Ok(()) };
-        let mut output = MicOutput::open(&self.target, codec.rate()).map_err(|e| {
+        let mut output = MicOutput::open(&self.target, codec.rate(), self.buffer).map_err(|e| {
             tracing::warn!("voice: cannot open the microphone output {}: {e}", self.target);
             Msg::new("status.headset_mic_output_failed")
         })?;
@@ -2170,5 +2178,28 @@ mod tests {
     fn a_call_waits_less_only_on_request() {
         assert_eq!(CallBuffer::new(false), CallBuffer { microphone_ms: 40, uplink_ms: 30 });
         assert_eq!(CallBuffer::new(true), CallBuffer { microphone_ms: 30, uplink_ms: 25 });
+    }
+
+    #[test]
+    fn a_call_keeps_its_buffer_until_the_next_one() {
+        let short = |on| {
+            codec::dev::set_overrides(codec::dev::DevOverrides { short_call_buffer: on, ..codec::dev::overrides() });
+        };
+        let (mut link, _tx, _rx) =
+            VoiceLink::new(MicTarget::Test, MicTap::new(), MicDsp::new(), Arc::default(), Arc::default());
+        let uplink = |link: &VoiceLink| link.tx.lock().unwrap().as_ref().unwrap().uplink.prefill_ms();
+        for on in [false, true] {
+            let buffer = CallBuffer::new(on);
+            short(on);
+            link.arm(VoiceCodec::Msbc, &SourceRequest::TestTone).unwrap();
+            assert_eq!((link.buffer, uplink(&link)), (buffer, buffer.uplink_ms));
+            // Switched during the call, and then both sides open again
+            short(!on);
+            link.change_source(&SourceRequest::TestTone);
+            link.change_output(MicTarget::Test).unwrap();
+            assert_eq!((link.buffer, uplink(&link)), (buffer, buffer.uplink_ms));
+            link.disarm();
+        }
+        short(false);
     }
 }
