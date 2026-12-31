@@ -597,7 +597,11 @@ impl Auracast {
         if self.classic_on || !self.session.read(cx).s.live(&st) {
             return;
         }
-        let method = if self.restart_both { Method::AuracastRestartBoth } else { Method::AuracastRestart };
+        let method = if self.restart_both && self.session.read(cx).choices.two_halves() {
+            Method::AuracastRestartBoth
+        } else {
+            Method::AuracastRestart
+        };
         let task = app::run(app::request::<bool>(method, cx), cx);
         cx.spawn(async move |_, _cx: &mut AsyncApp| {
             let _ = task.await;
@@ -869,21 +873,21 @@ impl Render for Auracast {
                         .tooltip(t("ui.dev.auracast_restart_hint"))
                         .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
                 )
-                .child(
-                    div()
-                        .id("auracast-restart-both-wrap")
-                        .tooltip(crate::ui::stream::tip(t("ui.dev.auracast_restart_both_hint")))
-                        .child(ui::check(
-                            "auracast-restart-both",
-                            t("ui.dev.auracast_restart_both"),
-                            both,
-                            s.asking || waiting_front,
-                            move |v: &bool, _, cx| {
-                                let v = *v;
-                                let _ = this.update(cx, |this, _| this.restart_both = v);
-                            },
-                        )),
-                )
+                .children(c.two_halves().then(|| {
+                    ui::check(
+                        "auracast-restart-both",
+                        t("ui.dev.auracast_restart_both"),
+                        both,
+                        s.asking || waiting_front,
+                        move |v: &bool, _, cx| {
+                            let v = *v;
+                            let _ = this.update(cx, |this, cx| {
+                                this.restart_both = v;
+                                cx.notify();
+                            });
+                        },
+                    )
+                }))
         });
         let action = div().flex().items_center().gap(theme::S2).children(restart).child(start);
 

@@ -369,7 +369,7 @@ impl Render for ReceiverList {
             };
             let repair = square(format!("{id}-repair-{ix}"), IconName::Bluetooth, false, true)
                 .disabled(!live || busy || none)
-                .accessibility_label(t("ui.dev.auracast_rx_repair"))
+                .accessibility_label(t("ui.device.repair"))
                 .tooltip(t("ui.dev.auracast_rx_repair_hint"))
                 .on_click(repair)
                 .into_any_element();
