@@ -2500,6 +2500,10 @@ pub struct DevOverrides {
     /// that lose packets. Applies to the next stream
     #[serde(default)]
     pub leave_bad_channels: bool,
+    /// Less of a call waits before it is played, in both directions. Applies
+    /// to the next call
+    #[serde(default)]
+    pub short_call_buffer: bool,
 }
 
 /// le_mode "both": one device's choices (Settings.device_modes)

@@ -53,9 +53,38 @@ use crate::stream::{SourceRequest, StreamState};
 
 pub use bt_api::HeadsetMic;
 
-/// The microphone render's prefill (HFP and LE Audio alike: the renderer's
-/// drift control absorbs the headset's clock around it)
-const RENDER_PREFILL_MS: u32 = 40;
+/// How much of a call waits before it is played (the prefills), so that
+/// packets may come late
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CallBuffer {
+    /// The microphone's (HFP and LE Audio alike: the renderer's drift control
+    /// absorbs the headset's clock around it)
+    microphone_ms: u32,
+    /// What the headphones play over a voice link
+    uplink_ms: u32,
+}
+
+impl CallBuffer {
+    /// Both hold when packets are up to 15 ms late, the short one only once a
+    /// call has run for a second. With some 30 ms late, only the usual one does.
+    fn new(short: bool) -> CallBuffer {
+        if short {
+            CallBuffer { microphone_ms: 30, uplink_ms: 25 }
+        } else {
+            CallBuffer { microphone_ms: 40, uplink_ms: voice_link::UPLINK_PREFILL_MS }
+        }
+    }
+
+    /// As developer mode has it now. For a whole call: what opens again
+    /// during it gets the same one.
+    pub(crate) fn now() -> CallBuffer {
+        CallBuffer::new(codec::dev::overrides().short_call_buffer)
+    }
+}
+
+/// What waits in BlueCaster's own cable. The shorter call buffer does not
+/// apply there: nobody has tried less.
+const OWN_CABLE_MS: u32 = 40;
 /// The uplink queue (capture to encoder)
 const UPLINK_CAPACITY_MS: u32 = 200;
 /// How long headset mode waits for the HFP service level connection, which
@@ -540,6 +569,19 @@ struct RxParts {
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
 
+/// The counters of [`TxParts`] after the last packet. The session reads them
+/// here while a call runs: a packet that finds the parts themselves locked is
+/// sent as zeros, which is heard.
+type TxCounts = Slot<(voice_link::EncoderStats, UplinkStats)>;
+
+/// Changes the parts, and forgets the counts of the ones before
+fn replace_uplink(slot: &Slot<TxParts>, counts: &TxCounts, change: impl FnOnce(&mut Option<TxParts>)) {
+    let mut parts = slot.lock().unwrap_or_else(|e| e.into_inner());
+    change(&mut parts);
+    // No packet comes in between: it needs the parts first
+    *counts.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// Where the frames of mSBC and LC3-SWB sit in the byte stream of a voice
 /// link, for its last log line (#86)
 #[derive(Debug, Default)]
@@ -573,11 +615,12 @@ struct ShellTx {
     /// Zeros are going out up to a frame boundary
     padding: bool,
     phase: Arc<TxPhase>,
+    counts: TxCounts,
 }
 
 impl ShellTx {
     fn new(parts: Slot<TxParts>, stats: Arc<LinkStats>, phase: Arc<TxPhase>) -> ShellTx {
-        ShellTx { parts, stats, sent: 0, padding: false, phase }
+        ShellTx { parts, stats, sent: 0, padding: false, phase, counts: Arc::default() }
     }
 }
 
@@ -606,6 +649,10 @@ impl VoiceTx for ShellTx {
                     if start < out.len() {
                         p.encoder.fill(&mut p.uplink, &mut out[start..]);
                     }
+                    // Being read right now: the next packet's will do
+                    if let Ok(mut counts) = self.counts.try_lock() {
+                        *counts = Some((p.encoder.stats(), p.uplink.stats()));
+                    }
                     self.stats.packets_sent.fetch_add(1, Ordering::Relaxed);
                     self.stats.bytes_sent.fetch_add(out.len() as u64, Ordering::Relaxed);
                 }
@@ -630,21 +677,31 @@ impl VoiceTx for ShellTx {
 
 /// The [`VoiceRx`] bt-host holds: drops packets until armed; counts what
 /// arrives while armed ([`LinkStats::voice_rx_packets`])
-struct ShellRx(Slot<RxParts>, Arc<LinkStats>);
+struct ShellRx {
+    parts: Slot<RxParts>,
+    stats: Arc<LinkStats>,
+    /// The decoder's counters after the last packet, for the log line during a
+    /// call: a packet that finds the parts locked is lost
+    counts: Slot<voice_link::DecoderStats>,
+}
 
 impl VoiceRx for ShellRx {
     fn packet(&mut self, payload: &[u8], status: u8) {
-        if let Ok(mut parts) = self.0.try_lock()
+        if let Ok(mut parts) = self.parts.try_lock()
             && let Some(p) = parts.as_mut()
         {
             let concealed = p.decoder.stats().concealed;
             p.decoder.decode(payload, status, &mut p.out);
-            let s = &self.1;
+            let s = &self.stats;
             s.voice_rx_packets.fetch_add(1, Ordering::Relaxed);
             if status != 0 {
                 s.voice_rx_bad.fetch_add(1, Ordering::Relaxed);
             }
-            s.voice_rx_concealed.fetch_add(p.decoder.stats().concealed.saturating_sub(concealed), Ordering::Relaxed);
+            let now = p.decoder.stats();
+            s.voice_rx_concealed.fetch_add(now.concealed.saturating_sub(concealed), Ordering::Relaxed);
+            if let Ok(mut counts) = self.counts.try_lock() {
+                *counts = Some(now);
+            }
         }
     }
 }
@@ -685,7 +742,7 @@ fn open_own_cable(device_id: &str, rate: u32) -> Option<VoiceOutput> {
     if !OWN_CABLE.load(Ordering::Relaxed) {
         return None;
     }
-    match voice_link::Renderer::open_cable(device_id, rate, RENDER_PREFILL_MS)? {
+    match voice_link::Renderer::open_cable(device_id, rate, OWN_CABLE_MS)? {
         Ok(renderer) => Some(renderer.into()),
         Err(e) => {
             tracing::info!("voice: the microphone is played to BlueCaster's cable, not written into it: {e}");
@@ -697,7 +754,8 @@ fn open_own_cable(device_id: &str, rate: u32) -> Option<VoiceOutput> {
 /// The open microphone output: mono 16-bit PCM at the voice rate pushed
 /// through its [`PcmProducer`]
 pub enum MicOutput {
-    /// Rendered (40 ms prefill, drift control)
+    /// Rendered (the prefill of [`CallBuffer`], drift control), or written
+    /// into BlueCaster's own cable
     Device(VoiceOutput),
     Wav(VoiceOutput),
     /// Nowhere ([`MicTarget::Test`]): the queue is never read
@@ -705,14 +763,14 @@ pub enum MicOutput {
 }
 
 impl MicOutput {
-    /// Opens `target` for PCM at `rate` Hz
-    pub fn open(target: &MicTarget, rate: u32) -> Result<MicOutput, String> {
+    /// Opens `target` for PCM at `rate` Hz, with the call's `buffer`
+    pub(crate) fn open(target: &MicTarget, rate: u32, buffer: CallBuffer) -> Result<MicOutput, String> {
         match target {
             MicTarget::Device { id, .. } => {
                 if let Some(output) = open_own_cable(id, rate) {
                     return Ok(MicOutput::Device(output));
                 }
-                let target = RenderTarget::Endpoint { device_id: id.clone(), prefill_ms: RENDER_PREFILL_MS };
+                let target = RenderTarget::Endpoint { device_id: id.clone(), prefill_ms: buffer.microphone_ms };
                 session_host::render::open_voice(&target, rate).map(MicOutput::Device)
             }
             MicTarget::Wav(path) => {
@@ -765,6 +823,8 @@ struct VoiceLink {
     asked: Instant,
     /// Since Established
     codec: Option<(VoiceCodec, Instant)>,
+    /// As it was then: another output or source does not change it
+    buffer: CallBuffer,
     output: Option<MicOutput>,
     capture: Option<Running>,
     /// The process the uplink captures (an application source)
@@ -787,6 +847,10 @@ struct VoiceLink {
     counted: UplinkStats,
     /// Where the frames sat in the byte stream (the [`ShellTx`] writes it)
     phase: Arc<TxPhase>,
+    /// The [`ShellTx`]'s counters
+    tx_counts: TxCounts,
+    /// The [`ShellRx`]'s
+    rx_counts: Slot<voice_link::DecoderStats>,
 }
 
 impl VoiceLink {
@@ -799,12 +863,16 @@ impl VoiceLink {
     ) -> (VoiceLink, Box<dyn VoiceTx>, Box<dyn VoiceRx>) {
         let (tx, rx): (Slot<TxParts>, Slot<RxParts>) = Default::default();
         let now = Instant::now();
+        let phase: Arc<TxPhase> = Arc::default();
+        let shell = ShellTx::new(tx.clone(), stats.clone(), phase.clone());
+        let shell_rx = ShellRx { parts: rx.clone(), stats: stats.clone(), counts: Arc::default() };
         let link = VoiceLink {
-            tx: tx.clone(),
-            rx: rx.clone(),
+            tx,
+            rx,
             target,
             asked: now,
             codec: None,
+            buffer: CallBuffer::now(),
             output: None,
             capture: None,
             uplink_pid: None,
@@ -814,12 +882,13 @@ impl VoiceLink {
             tap,
             dsp,
             remote,
-            stats: stats.clone(),
+            stats,
             counted: UplinkStats::default(),
-            phase: Arc::default(),
+            phase,
+            tx_counts: shell.counts.clone(),
+            rx_counts: shell_rx.counts.clone(),
         };
-        let shell = ShellTx::new(tx, stats.clone(), link.phase.clone());
-        (link, Box::new(shell), Box::new(ShellRx(rx, stats)))
+        (link, Box::new(shell), Box::new(shell_rx))
     }
 
     /// The audio connection is up with `codec`: the microphone output at its
@@ -827,7 +896,8 @@ impl VoiceLink {
     /// the output cannot be opened (the message for the user).
     fn arm(&mut self, codec: VoiceCodec, source: &SourceRequest) -> Result<(), Msg> {
         let rate = codec.rate();
-        let mut output = MicOutput::open(&self.target, rate).map_err(|e| {
+        self.buffer = CallBuffer::now();
+        let mut output = MicOutput::open(&self.target, rate, self.buffer).map_err(|e| {
             tracing::warn!("voice: cannot open the microphone output {}: {e}", self.target);
             Msg::new("status.headset_mic_output_failed")
         })?;
@@ -838,8 +908,9 @@ impl VoiceLink {
         // Tools > Measurements sees (and pre-gains) the microphone
         voice_link::set_decoded_tap(pipeline::mic_monitor::tap);
         *self.rx.lock().unwrap_or_else(|e| e.into_inner()) = Some(RxParts { decoder: VoiceDecoder::new(codec), out });
-        *self.tx.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(TxParts { encoder: VoiceEncoder::new(codec), uplink });
+        replace_uplink(&self.tx, &self.tx_counts, |parts| {
+            *parts = Some(TxParts { encoder: VoiceEncoder::new(codec), uplink });
+        });
         self.output = Some(output);
         let now = Instant::now();
         self.codec = Some((codec, now));
@@ -882,7 +953,7 @@ impl VoiceLink {
         self.counted = UplinkStats::default();
         self.uplink_pid = None;
         self.app_checked = Instant::now();
-        let (sink, mut consumer) = UplinkSink::new(rate, UPLINK_CAPACITY_MS);
+        let (sink, mut consumer) = UplinkSink::with_prefill(rate, UPLINK_CAPACITY_MS, self.buffer.uplink_ms);
         consumer.set_tap(self.tap.clone());
         // The playback EQ on what the headphones play during the call, as
         // A2DP's and LE Audio's encode threads have it (the device's, or the
@@ -956,9 +1027,11 @@ impl VoiceLink {
     fn change_source(&mut self, source: &SourceRequest) {
         let Some((codec, _)) = self.codec else { return };
         let uplink = self.start_uplink(codec.rate(), source);
-        if let Some(parts) = self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            parts.uplink = uplink;
-        }
+        replace_uplink(&self.tx, &self.tx_counts, |parts| {
+            if let Some(parts) = parts {
+                parts.uplink = uplink;
+            }
+        });
     }
 
     /// An application source the uplink does not capture (not running when
@@ -1005,7 +1078,7 @@ impl VoiceLink {
     fn change_output(&mut self, target: MicTarget) -> Result<(), Msg> {
         self.target = target;
         let Some((codec, _)) = self.codec else { return Ok(()) };
-        let mut output = MicOutput::open(&self.target, codec.rate()).map_err(|e| {
+        let mut output = MicOutput::open(&self.target, codec.rate(), self.buffer).map_err(|e| {
             tracing::warn!("voice: cannot open the microphone output {}: {e}", self.target);
             Msg::new("status.headset_mic_output_failed")
         })?;
@@ -1026,9 +1099,7 @@ impl VoiceLink {
     /// frames lost for want of room. Not the ones left out at the start,
     /// which nobody misses.
     fn count_uplink(&mut self) {
-        let Some(now) = self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| p.uplink.stats()) else {
-            return;
-        };
+        let Some((_, now)) = *self.tx_counts.lock().unwrap_or_else(|e| e.into_inner()) else { return };
         let was = self.counted;
         let s = &self.stats;
         let add = |c: &std::sync::atomic::AtomicU64, now: u64, was: u64| {
@@ -1058,9 +1129,8 @@ impl VoiceLink {
             return;
         }
         self.summary_at = now + SUMMARY_EVERY;
-        let up =
-            self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| (p.encoder.stats(), p.uplink.stats()));
-        let down = self.rx.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| p.decoder.stats());
+        let up = *self.tx_counts.lock().unwrap_or_else(|e| e.into_inner());
+        let down = *self.rx_counts.lock().unwrap_or_else(|e| e.into_inner());
         let render = self.output.as_ref().map_or_else(|| "no output".into(), MicOutput::describe);
         tracing::debug!(
             "voice: {} up {} s; uplink {:?}; downlink {:?}; {render}; capture {}",
@@ -1076,7 +1146,8 @@ impl VoiceLink {
     /// send silence and drop packets
     fn disarm(&mut self) {
         self.count_uplink();
-        let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let mut tx = None;
+        replace_uplink(&self.tx, &self.tx_counts, |parts| tx = parts.take());
         let rx = self.rx.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(r) = self.capture.take() {
             r.stop();
@@ -1921,6 +1992,60 @@ mod tests {
         assert_eq!(phase.aligned.load(Ordering::Relaxed), 2);
     }
 
+    /// What the session does on its ticks needs nothing that a packet locks:
+    /// a packet that finds it locked goes out as zeros
+    #[test]
+    fn the_session_counts_and_logs_while_a_packet_has_the_parts() {
+        let stats = Arc::<LinkStats>::default();
+        let (mut link, mut tx, _rx) =
+            VoiceLink::new(MicTarget::Test, MicTap::new(), MicDsp::new(), stats.clone(), Arc::default());
+        link.arm(VoiceCodec::Cvsd, &SourceRequest::TestTone).unwrap();
+        tx.fill(&mut [0u8; 60]);
+        let (sent, received) = (link.tx.clone(), link.rx.clone());
+        let (held, holds) = std::sync::mpsc::channel();
+        let (done, is_done) = std::sync::mpsc::channel::<()>();
+        // Lets go by itself in the end, for the test to fail and not to hang
+        let packet = std::thread::spawn(move || {
+            let _parts = (sent.lock().unwrap(), received.lock().unwrap());
+            held.send(()).unwrap();
+            is_done.recv_timeout(Duration::from_secs(20)).is_ok()
+        });
+        holds.recv().unwrap();
+        link.count_uplink();
+        link.summary_at = Instant::now();
+        link.summary();
+        let _ = done.send(());
+        assert!(packet.join().unwrap(), "the session waited for the parts");
+        // It counted: zeros went out before the prefill
+        assert!(stats.silence_frames.load(Ordering::Relaxed) >= 30);
+    }
+
+    /// The session counts and logs during a call. It once held the parts for
+    /// that, and a packet of zeros went out now and then.
+    #[test]
+    fn counting_never_holds_the_parts() {
+        let slot: Slot<TxParts> = Default::default();
+        let mut tx = ShellTx::new(slot.clone(), Arc::new(LinkStats::default()), Arc::default());
+        let counts = tx.counts.clone();
+        let read = || counts.lock().unwrap().map(|(e, _)| e.bytes);
+        armed(&slot, VoiceCodec::Cvsd);
+        assert_eq!(read(), None);
+        sent(&mut tx, 60, 3);
+        assert_eq!(read(), Some(180));
+        // Being read, a packet goes out as ever
+        {
+            let _reading = counts.lock().unwrap();
+            sent(&mut tx, 60, 1);
+        }
+        sent(&mut tx, 60, 1);
+        assert_eq!(read(), Some(300));
+        // Another uplink counts from 0, and none has none
+        replace_uplink(&slot, &counts, |parts| *parts = None);
+        assert_eq!(read(), None);
+        sent(&mut tx, 60, 1);
+        assert_eq!(read(), None);
+    }
+
     #[test]
     fn cvsd_has_no_frames_to_place() {
         let slot: Slot<TxParts> = Default::default();
@@ -2046,5 +2171,35 @@ mod tests {
         assert_eq!(stats.voice_rx_packets.load(Ordering::Relaxed), 2);
         assert_eq!(stats.voice_rx_bad.load(Ordering::Relaxed), 1);
         link.disarm();
+    }
+
+    /// The defaults stay what they were: less only in developer mode
+    #[test]
+    fn a_call_waits_less_only_on_request() {
+        assert_eq!(CallBuffer::new(false), CallBuffer { microphone_ms: 40, uplink_ms: 30 });
+        assert_eq!(CallBuffer::new(true), CallBuffer { microphone_ms: 30, uplink_ms: 25 });
+    }
+
+    #[test]
+    fn a_call_keeps_its_buffer_until_the_next_one() {
+        let short = |on| {
+            codec::dev::set_overrides(codec::dev::DevOverrides { short_call_buffer: on, ..codec::dev::overrides() });
+        };
+        let (mut link, _tx, _rx) =
+            VoiceLink::new(MicTarget::Test, MicTap::new(), MicDsp::new(), Arc::default(), Arc::default());
+        let uplink = |link: &VoiceLink| link.tx.lock().unwrap().as_ref().unwrap().uplink.prefill_ms();
+        for on in [false, true] {
+            let buffer = CallBuffer::new(on);
+            short(on);
+            link.arm(VoiceCodec::Msbc, &SourceRequest::TestTone).unwrap();
+            assert_eq!((link.buffer, uplink(&link)), (buffer, buffer.uplink_ms));
+            // Switched during the call, and then both sides open again
+            short(!on);
+            link.change_source(&SourceRequest::TestTone);
+            link.change_output(MicTarget::Test).unwrap();
+            assert_eq!((link.buffer, uplink(&link)), (buffer, buffer.uplink_ms));
+            link.disarm();
+        }
+        short(false);
     }
 }

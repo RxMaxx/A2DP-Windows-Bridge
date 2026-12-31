@@ -80,4 +80,9 @@ low_latency_capture: boolean,
  * BlueCaster's own Bluetooth stack takes busy streams off the channels
  * that lose packets. Applies to the next stream
  */
-leave_bad_channels: boolean, };
+leave_bad_channels: boolean, 
+/**
+ * Less of a call waits before it is played, in both directions. Applies
+ * to the next call
+ */
+short_call_buffer: boolean, };

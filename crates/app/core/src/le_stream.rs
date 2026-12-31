@@ -50,7 +50,7 @@ use crate::service::Inner;
 use crate::stream::{
     DefaultDeviceGuard, DiscontinuityLog, SourceRequest, StreamInfo, StreamRequest, StreamState, VolumeSync,
 };
-use crate::voice::{MicOutput, MicTarget, mic_conflict, resolve_mic_output};
+use crate::voice::{CallBuffer, MicOutput, MicTarget, mic_conflict, resolve_mic_output};
 
 /// Waits for the LE core after BTstack started (v1: 50 x 100 ms)
 const READY_WAIT: Duration = Duration::from_secs(5);
@@ -489,7 +489,7 @@ impl LeMicPath {
         let rate = rx.sample_rate;
         let frame_us = rx.frame_us;
         let codec = if rx.vendor.is_some() { "le" } else { "lc3" };
-        let mut output = MicOutput::open(target, rate)?;
+        let mut output = MicOutput::open(target, rate, CallBuffer::now())?;
         let mut producer = output.producer().ok_or("the microphone output has no producer")?;
         producer.set_processing(voice_link::mic_processing(dsp, rate));
         let out = ProducerOut { out: producer, remote: remote.map(|r| (r, rate)) };

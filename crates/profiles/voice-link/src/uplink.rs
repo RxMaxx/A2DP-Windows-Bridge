@@ -14,7 +14,7 @@ use audio_render::{PcmProducer, RenderCounters, VoiceFeed, pcm_channel};
 
 /// Queued before the first samples go out, and again after an underrun:
 /// a 10 ms capture packet, a 7.5 ms SCO pull and scheduling jitter
-pub(crate) const PREFILL_MS: u32 = 30;
+pub const PREFILL_MS: u32 = 30;
 /// How far the queue may stray from the prefill while the source follows the
 /// headphones' clock itself
 pub(crate) const TOLERANCE_MS: u32 = 10;
@@ -59,6 +59,7 @@ pub struct UplinkSink {
 /// The encoder's side of an uplink
 pub struct UplinkConsumer {
     rate: u32,
+    prefill_ms: u32,
     feed: VoiceFeed,
     counters: RenderCounters,
     captured: Arc<AtomicU64>,
@@ -79,17 +80,17 @@ pub type SourceClock = Box<dyn Fn(i32) -> bool + Send>;
 /// played as they come, neither faster nor slower
 struct Pace {
     source: SourceClock,
+    /// Where [`VoiceFeed`] likes the queue, too: it looks at the level just
+    /// before a capture packet comes, this at the average
+    target_us: u32,
     control: Control,
     start: Instant,
 }
 
 impl Pace {
-    /// Where [`VoiceFeed`] likes the queue, too: it looks at the level just
-    /// before a capture packet comes, this at the average
-    const TARGET_US: u32 = (PREFILL_MS + TOLERANCE_MS) * 1000;
-
-    fn new(source: SourceClock) -> Pace {
-        Pace { source, control: Control::new(Self::TARGET_US), start: Instant::now() }
+    fn new(source: SourceClock, prefill_ms: u32) -> Pace {
+        let target_us = (prefill_ms + TOLERANCE_MS) * 1000;
+        Pace { source, target_us, control: Control::new(target_us), start: Instant::now() }
     }
 
     /// `queued_us`: how much audio waits, `now_us` after the start. With a new
@@ -99,7 +100,7 @@ impl Pace {
         let follows = (self.source)(ppb / 1000);
         if !follows {
             // The speed does it, and leaves the queue where it likes
-            self.control = Control::new(Self::TARGET_US);
+            self.control = Control::new(self.target_us);
         }
         Some(follows)
     }
@@ -117,11 +118,17 @@ impl UplinkSink {
     /// An uplink at `rate` Hz whose queue holds `capacity_ms` (at least
     /// 60 ms, so the prefill and a capture packet fit)
     pub fn new(rate: u32, capacity_ms: u32) -> (UplinkSink, UplinkConsumer) {
+        UplinkSink::with_prefill(rate, capacity_ms, PREFILL_MS)
+    }
+
+    /// Like [`UplinkSink::new`], with another wait than [`PREFILL_MS`] before
+    /// the first samples go out
+    pub fn with_prefill(rate: u32, capacity_ms: u32, prefill_ms: u32) -> (UplinkSink, UplinkConsumer) {
         assert!(rate > 0);
         let capacity = (rate as usize * capacity_ms.max(60) as usize / 1000).max(1);
         let (producer, consumer) = pcm_channel(capacity);
         let captured = Arc::new(AtomicU64::new(0));
-        let prefill = (rate * PREFILL_MS / 1000) as usize;
+        let prefill = (rate * prefill_ms / 1000) as usize;
         let sink = UplinkSink {
             rate,
             producer,
@@ -133,6 +140,7 @@ impl UplinkSink {
         };
         let consumer = UplinkConsumer {
             rate,
+            prefill_ms,
             counters: consumer.counters(),
             // The headphones' clock against the PC's
             feed: VoiceFeed::new(consumer, rate, prefill, rate),
@@ -213,7 +221,7 @@ impl UplinkConsumer {
     /// Fills `out` with mono samples, or with zeros where the queue is short.
     /// Never blocks.
     ///
-    /// Zeros also come until the queue holds the prefill (30 ms), at the start
+    /// Zeros also come until the queue holds the prefill, at the start
     /// and after an underrun. The capture runs on another clock than the
     /// Bluetooth link, so the samples are played a little faster or slower to
     /// keep the queue near the prefill ([`VoiceFeed`]).
@@ -254,7 +262,7 @@ impl UplinkConsumer {
 
     /// The source's clock follows the headphones' as far as `source` can
     pub fn set_source_clock(&mut self, source: SourceClock) {
-        self.pace = Some(Pace::new(source));
+        self.pace = Some(Pace::new(source, self.prefill_ms));
     }
 
     /// `watch` sees every pop's samples as they go to the encoder
@@ -266,6 +274,11 @@ impl UplinkConsumer {
     /// the capture
     pub fn set_tap(&mut self, tap: crate::MicTap) {
         self.tap = Some(tap);
+    }
+
+    /// How much waits before it plays
+    pub fn prefill_ms(&self) -> u32 {
+        self.prefill_ms
     }
 
     /// Samples waiting in the queue
@@ -524,6 +537,50 @@ mod tests {
                     let bend = |w: &[i16]| (f64::from(w[0]) - 2.0 * f64::from(w[1]) + f64::from(w[2])).abs();
                     let clicks = heard[first..].windows(3).filter(|w| bend(w) > most).count();
                     assert_eq!(clicks, 0, "{what}");
+                }
+            }
+        }
+    }
+
+    /// The prefill of a call, and the one of the shorter call buffer: capture
+    /// packets of 10 ms, each up to `late` ms late, and the headphones' 7.5 ms,
+    /// taken up to 5 ms late. The shorter one may be too short until the
+    /// queue has found its level. In a minute, clocks 300 ppm apart are 18 ms
+    /// apart, more than is to spare.
+    #[test]
+    fn packets_that_come_late_leave_no_gap() {
+        const RATE: usize = 16_000;
+        for prefill_ms in [25, PREFILL_MS] {
+            for ppm in [0.0, 300.0, -300.0, 2000.0, -2000.0] {
+                for late in [0.0, 15.0] {
+                    let (mut sink, mut cons) = UplinkSink::with_prefill(RATE as u32, 200, prefill_ms);
+                    let mut seed = 0x0123_4567u32;
+                    let mut random = || {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 17;
+                        seed ^= seed << 5;
+                        f64::from(seed) / 4_294_967_296.0
+                    };
+                    let packet = bytes(&[1000; RATE / 100]);
+                    let (mut sent, mut next, mut at_first) = (0, 0.0f64, 0);
+                    let mut out = [0i16; 120];
+                    for pop in 0..60 * 1000 * 2 / 15 {
+                        let now = f64::from(pop) * 7.5 * (1.0 - ppm * 1e-6) + random() * 5.0;
+                        while next <= now {
+                            sink.audio(&packet, RATE / 100, mono(RATE as u32));
+                            sent += 1;
+                            next = next.max(f64::from(sent) * 10.0 + random() * late);
+                        }
+                        cons.pop(&mut out);
+                        if now < 2000.0 {
+                            at_first = cons.stats().underruns;
+                        }
+                    }
+                    let s = cons.stats();
+                    let what = format!("{prefill_ms} ms, {ppm:+} ppm, {late} ms late: {at_first} at first");
+                    assert_eq!((s.underruns, s.overflow), (at_first, 0), "{what}");
+                    let most = if prefill_ms < PREFILL_MS && late > 10.0 { 2 } else { 0 };
+                    assert!(at_first <= most, "{what}");
                 }
             }
         }

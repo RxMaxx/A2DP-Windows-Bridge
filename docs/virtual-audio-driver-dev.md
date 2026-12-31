@@ -263,7 +263,8 @@ microphone to the cable's speaker, as it does with every other device.
 - **When a stall loses audio:** the correction stays steady only if the delayed audio still
   arrives. If the audio is lost, the correction slows the microphone down, by up to 1000 ppm,
   because the cable's buffer would otherwise run empty.
-- **Delay:** 40 ms, the same as with other output devices. Shorter values are untested.
+- **Delay:** 40 ms, which is also the default for other output devices. Shorter values are
+  untested, so "Use a shorter buffer for calls" does not change this delay.
 - **When it is used:** the microphone's output device is one of our cables, the cable is
   turned on in developer mode, and BlueCaster runs as a service or as administrator.
   Otherwise, and after any error at the start, BlueCaster plays to the cable's speaker.

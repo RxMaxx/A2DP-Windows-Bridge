@@ -765,6 +765,7 @@ crossing! {
         media_flush_off => Crosses::Yes,
         low_latency_capture => Crosses::Yes,
         leave_bad_channels => Crosses::Yes,
+        short_call_buffer => Crosses::Yes,
     }
 }
 

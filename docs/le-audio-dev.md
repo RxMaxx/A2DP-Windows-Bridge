@@ -565,9 +565,11 @@ Decoding runs in `pipeline::le_rx` ("le-decode" thread, polled every 2 ms):
 In core `le_stream.rs`, the `PcmOut` pushes into one of these:
 
 - **Renderer**: the queue of audio-render's `Renderer`, for the render endpoint
-  the request names. It is opened at the source rate with 40 ms prefill. Its
-  drift control absorbs the headset's clock difference, since the decode
-  thread has no clock.
+  the request names. It is opened at the source rate with 40 ms prefill, or
+  30 ms if "Use a shorter buffer for calls" was on when the stream started.
+  The prefill is always 40 ms for audio written straight into BlueCaster's own
+  cable. The renderer's drift control absorbs the headset's clock difference,
+  since the decode thread has no clock.
 - **WAV file**: `WavSink` (`--mic-output x.wav`). A stream set up again
   writes `x-2.wav`, ...
 

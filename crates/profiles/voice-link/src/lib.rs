@@ -41,7 +41,7 @@ mod resample;
 mod uplink;
 
 pub use codec::{DecoderStats, EncoderStats, FirstSound, VoiceCodec, VoiceDecoder, VoiceEncoder, set_decoded_tap};
-pub use uplink::{SourceClock, UplinkConsumer, UplinkSink, UplinkStats, Watch};
+pub use uplink::{PREFILL_MS as UPLINK_PREFILL_MS, SourceClock, UplinkConsumer, UplinkSink, UplinkStats, Watch};
 
 /// The processing `settings` ask for, for PCM at `rate` Hz
 /// ([`PcmProducer::set_processing`]). The settings may change at any time;
