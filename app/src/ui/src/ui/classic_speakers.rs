@@ -175,9 +175,14 @@ pub fn names(st: &ClassicStatus, snap: Option<&Snapshot>) -> [String; 4] {
     };
     let rear = |i: usize| {
         let a = st.config.rear.get(i).cloned().unwrap_or_default();
-        // The rear's core knows it (saved or found there), else the main
-        // adapter's list (the picker names it the same way), else the address
-        let name = if st.config.rear_here() { here(&a) } else { there(&a).or_else(|| here(&a)) };
+        // The name saved on the main adapter, else the rear's core's (saved or
+        // found there), else one a scan found here (the picker names it the
+        // same way), else the address
+        let saved = snap
+            .and_then(|s| s.devices.iter().find(|d| d.saved && !d.le_audio && d.address.eq_ignore_ascii_case(&a)))
+            .map(|d| d.name.clone())
+            .filter(|n| !n.trim().is_empty());
+        let name = if st.config.rear_here() { here(&a) } else { saved.or_else(|| there(&a)).or_else(|| here(&a)) };
         name.unwrap_or(a)
     };
     [front(0), front(1), rear(0), rear(1)]
@@ -512,17 +517,22 @@ mod tests {
 
     #[test]
     fn a_rear_speakers_name_comes_from_either_adapter() {
-        let mut snap = crate::testing::snapshot();
-        snap["devices"] =
-            serde_json::json!([{"address": A, "name": "Main", "saved": true, "audio": true, "rssi": null}]);
-        let snap: Snapshot = serde_json::from_value(snap).expect("a snapshot");
+        let snap = |saved: bool| -> Snapshot {
+            let mut snap = crate::testing::snapshot();
+            snap["devices"] = serde_json::json!([
+                {"address": A, "name": "Main", "saved": saved, "audio": true, "rssi": -50}
+            ]);
+            serde_json::from_value(snap).expect("a snapshot")
+        };
         let config = ClassicConfig { rear: vec![A.into(), B.into()], ..ClassicConfig::default() };
         let mut st = ClassicStatus { config, ..ClassicStatus::default() };
-        assert_eq!(names(&st, Some(&snap))[2..], ["Main", B]);
+        assert_eq!(names(&st, Some(&snap(false)))[2..], ["Main", B]);
         let found = |a: &str, n: &str| ClassicDevice { address: a.into(), name: n.into(), ..ClassicDevice::default() };
         st.rear_found = vec![found(A, ""), found(B, "Found")];
-        assert_eq!(names(&st, Some(&snap))[2..], ["Main", "Found"]);
+        assert_eq!(names(&st, Some(&snap(false)))[2..], ["Main", "Found"]);
+        // Saved on the main adapter: that name; only found there: the rear's
         st.rear_devices = vec![found(A, "Rear")];
-        assert_eq!(names(&st, Some(&snap))[2..], ["Rear", "Found"]);
+        assert_eq!(names(&st, Some(&snap(true)))[2..], ["Main", "Found"]);
+        assert_eq!(names(&st, Some(&snap(false)))[2..], ["Rear", "Found"]);
     }
 }

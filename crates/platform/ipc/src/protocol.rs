@@ -235,6 +235,16 @@ pub struct AdapterInfo {
     #[ts(optional = nullable)]
     #[serde(default)]
     pub way: Option<AdapterWay>,
+    /// The way that Automatic picks for it (Settings::adapter_way "auto"),
+    /// also while another one is chosen; None as for `way`
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub way_auto: Option<AdapterWay>,
+    /// BlueCaster could open the adapter itself if the user chose that way:
+    /// only then a headset microphone can work with it. False on a system
+    /// with one way, and from a core that does not tell.
+    #[serde(default)]
+    pub direct_possible: bool,
 }
 
 /// "0BDA:A729": an adapter's USB ID as every text shows it. None for an
@@ -574,6 +584,12 @@ pub struct AdapterState {
     /// or keyboard: Home suggests moving the adapter while the link is poor
     #[serde(default)]
     pub near_receiver: Vec<String>,
+    /// The way to the adapters that the command line set in place of
+    /// Settings::adapter_way ("auto", "direct" or "system"), until the core
+    /// ends; None: the setting counts
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub way_forced: Option<String>,
 }
 
 /// Where the shared radio is (AdapterState::shared_radio)
@@ -1126,8 +1142,12 @@ pub struct SourceInfo {
     /// Nothing to capture for now: an application capture's application is
     /// not running (the stream sends silence until it starts), or another
     /// app holds the device exclusively and the device has no recording side
-    /// to capture instead
+    /// to capture instead, or the device cannot be opened (`unavailable`)
     pub waiting: bool,
+    /// With `waiting`: the device cannot be opened, and not because another app
+    /// holds it exclusively. BlueCaster keeps trying.
+    #[serde(default)]
+    pub unavailable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
@@ -1722,14 +1742,6 @@ pub struct AuracastReceivers {
     pub live: Vec<AuracastReceiverStatus>,
 }
 
-/// Classic surround's background tone: its default and range
-pub const CLASSIC_WAKE_HZ: u32 = 40;
-pub const CLASSIC_WAKE_HZ_MIN: u32 = 20;
-pub const CLASSIC_WAKE_HZ_MAX: u32 = 200;
-pub const CLASSIC_WAKE_DB: i16 = -30;
-pub const CLASSIC_WAKE_DB_MIN: i16 = -60;
-pub const CLASSIC_WAKE_DB_MAX: i16 = -10;
-
 /// Classic surround (developer mode): 4.0 over A2DP, the front TWS pair on
 /// this core's adapter and the rear one on the Auracast assistant's, each
 /// pair's left speaker the stream's device and its right one the TWS
@@ -1772,15 +1784,15 @@ pub struct ClassicConfig {
     /// adapter); only with `rear_stereo`
     #[serde(default)]
     pub rear_here: bool,
-    /// The measurement's background tone, which keeps speakers that sleep
-    /// in silence awake: its pitch (Hz; 0: 40) and level (dBFS; 0: -30);
-    /// `wake_off`: none
+    /// Auto calibration sets only the delays, not the speakers' volumes (for
+    /// speakers already matched by ear): the measurement is the same
     #[serde(default)]
-    pub wake_hz: u32,
+    pub calib_delay_only: bool,
+    /// The main volume does NOT follow the Windows volume (off by default:
+    /// the four together follow it, FL as the one that carries it). The
+    /// speakers' own volumes stay independent either way.
     #[serde(default)]
-    pub wake_db: i16,
-    #[serde(default)]
-    pub wake_off: bool,
+    pub master_windows_off: bool,
 }
 
 impl ClassicConfig {
@@ -1793,22 +1805,6 @@ impl ClassicConfig {
             "rr" => Some(3),
             _ => None,
         }
-    }
-
-    /// The rear plays from this adapter (one stereo device)
-    /// The background tone's pitch (Hz) and level (dBFS); none: off
-    pub fn wake(&self) -> Option<(u32, i16)> {
-        let hz = if self.wake_hz == 0 {
-            CLASSIC_WAKE_HZ
-        } else {
-            self.wake_hz.clamp(CLASSIC_WAKE_HZ_MIN, CLASSIC_WAKE_HZ_MAX)
-        };
-        let db = if self.wake_db == 0 {
-            CLASSIC_WAKE_DB
-        } else {
-            self.wake_db.clamp(CLASSIC_WAKE_DB_MIN, CLASSIC_WAKE_DB_MAX)
-        };
-        (!self.wake_off).then_some((hz, db))
     }
 
     pub fn rear_here(&self) -> bool {
@@ -5175,6 +5171,11 @@ pub enum Method {
         #[ts(optional = nullable)]
         #[serde(default)]
         source_name: Option<String>,
+        /// The master volume slider's level (0..127) at start: the four
+        /// speakers and Windows are set to it, then they stay in sync
+        #[ts(optional = nullable)]
+        #[serde(default)]
+        volume: Option<u8>,
     },
     #[serde(rename = "classic.stop")]
     ClassicStop,
@@ -5245,11 +5246,6 @@ pub enum Method {
         epoch_us: Option<String>,
         left: u32,
         right: u32,
-        /// The background tone under them (Hz; 0: none) and its level (dBFS)
-        #[serde(default)]
-        wake_hz: u32,
-        #[serde(default)]
-        wake_db: i16,
     },
     /// For tools: the headset mode of the profile `name` (absent: the one
     /// streaming, else the active one), saved as the window's mode buttons

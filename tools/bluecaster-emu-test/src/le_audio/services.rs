@@ -12,6 +12,8 @@ pub enum Media {
     Read,
     /// It played, paused and changed the track
     Control,
+    /// It fast forwarded and rewound
+    Seek,
     /// It asked for what BlueCaster does not do
     Unsupported,
     /// The title changed while it read it
@@ -38,12 +40,14 @@ const SERVER_FEATURES: u16 = 0x2B3A;
 const PLAYER: &str = "BlueCaster test player";
 /// Of the simulated track, in 10 ms
 const TRACK_LENGTH: i32 = 18000;
-/// Play, Pause, Stop, Move Relative, Previous Track and Next Track
-const OPERATIONS: u32 = 0x1833;
+/// Play, Pause, Fast Rewind, Fast Forward, Stop, Move Relative, Previous
+/// Track and Next Track
+const OPERATIONS: u32 = 0x183F;
 /// BlueCaster's number for the media player
 const CONTENT: u8 = 1;
 const PLAYING: u8 = 1;
 const PAUSED: u8 = 2;
+const SEEKING: u8 = 3;
 const SUCCESS: u8 = 1;
 const NOT_SUPPORTED: u8 = 2;
 const CANNOT_COMPLETE: u8 = 4;
@@ -226,6 +230,35 @@ fn check_control(log: &str, lines: &[Line]) -> Vec<String> {
     failures
 }
 
+/// Fast forward, then back, then Play: each speed told, and none at the end
+fn check_seek(log: &str, lines: &[Line]) -> Vec<String> {
+    use media::*;
+    let mut failures = Vec::new();
+    let wanted = [&[0x01][..], &[0x04], &[0x03], &[0x01]].map(|value| (value, Some(SUCCESS)));
+    let results = results(lines);
+    if results != wanted {
+        failures.push(format!("the player answered {results:02x?}, expected {wanted:02x?}"));
+    }
+    let commands = commands(log);
+    if commands != ["PLAY", "FAST_FORWARD", "FAST_REWIND", "PLAY"] {
+        failures.push(format!("commands in BlueCaster's log: {commands:?}"));
+    }
+    for (uuid, name, wanted) in [
+        (SEEKING_SPEED, "Seeking Speed", vec![[2], [0xFE], [0]]),
+        (STATE, "Media State", vec![[PLAYING], [SEEKING], [PLAYING]]),
+    ] {
+        let told = told(lines, uuid);
+        if told != wanted {
+            failures.push(format!("{name} told as {told:02x?}, expected {wanted:02x?}"));
+        }
+        let last = reads(lines, uuid).last().copied();
+        if last != wanted.last().map(|v| &v[..]) {
+            failures.push(format!("{name} is {last:02x?} at the end"));
+        }
+    }
+    failures
+}
+
 fn check_unsupported(log: &str, lines: &[Line]) -> Vec<String> {
     let mut failures = Vec::new();
     let early = Line::Wrote(media::CONTROL_POINT, vec![0x01], "done".into());
@@ -239,7 +272,7 @@ fn check_unsupported(log: &str, lines: &[Line]) -> Vec<String> {
         failures.push("BlueCaster did not carry out the Play written before asking for notifications".into());
     }
     let wanted = [
-        (&[0x03][..], Some(NOT_SUPPORTED)),
+        (&[0x20][..], Some(NOT_SUPPORTED)),
         (&[0x22], Some(NOT_SUPPORTED)),
         (&[0x77], Some(NOT_SUPPORTED)),
         (&[0x34], Some(NOT_SUPPORTED)),
@@ -312,7 +345,7 @@ pub(super) fn check_media(did: &[Media], left: &Left) -> Vec<String> {
     }
     failures.extend(check_content(left));
     let lines = lines(&left.sinks[0], 1);
-    let whole = [Media::Read, Media::Control, Media::Unsupported, Media::LongRead];
+    let whole = [Media::Read, Media::Control, Media::Seek, Media::Unsupported, Media::LongRead];
     if did.iter().any(|what| whole.contains(what)) {
         failures.extend(unfinished(&lines));
         if !lines.contains(&Line::Subscribed) {
@@ -323,6 +356,7 @@ pub(super) fn check_media(did: &[Media], left: &Left) -> Vec<String> {
         failures.extend(match what {
             Media::Read => check_read(&lines),
             Media::Control => check_control(log, &lines),
+            Media::Seek => check_seek(log, &lines),
             Media::Unsupported => check_unsupported(log, &lines),
             Media::LongRead => {
                 let mut failures = Vec::new();
@@ -558,6 +592,40 @@ mod tests {
     }
 
     #[test]
+    fn a_player_that_seeks_at_no_speed_fails() {
+        let log = "MCP: GMCS on the PC (CCID 1), dry run\nEnable metadata: contexts 0x0004, CCID list 1\n\
+                   MCP: dry run: PLAY (nothing sent to Windows)\nMCP: dry run: FAST_FORWARD (nothing sent to Windows)\n\
+                   MCP: dry run: FAST_REWIND (nothing sent to Windows)\nMCP: dry run: PLAY (nothing sent to Windows)\n";
+        let steps = [
+            "subscribed",
+            "asked 2ba4 01 -> 0101",
+            "told 2ba3 01",
+            "asked 2ba4 04 -> 0401",
+            "told 2ba3 03",
+            "told 2b9b 02",
+            "asked 2ba4 03 -> 0301",
+            "told 2b9b fe",
+            "asked 2ba4 01 -> 0101",
+            "told 2ba3 01",
+            "told 2b9b 00",
+            "read 2ba3 -> 01",
+            "read 2b9b -> 00",
+            "done",
+        ];
+        let sink = steps.map(|step| format!("x: client 1: {step}\n")).concat() + "x: ASE 1 metadata 03020400020501\n";
+        let seek = |sink: &str| media(&[Media::Seek], log, sink);
+        assert_eq!(seek(&sink), Vec::<String>::new());
+        for (from, to) in [
+            ("told 2b9b fe", "told 2b9b 02"),
+            ("told 2ba3 03", "told 2ba3 01"),
+            ("read 2b9b -> 00", "read 2b9b -> fe"),
+            ("-> 0301", "-> 0302"),
+        ] {
+            assert_eq!(seek(&sink.replace(from, to)).len(), 1, "{from}");
+        }
+    }
+
+    #[test]
     fn the_values_of_the_player_are_compared() {
         let features = format!("{MEDIA}x: client 1: read 2b3a -> 00\n");
         let sink = format!("{features}x: client 1: database hash 01, computed 01\n");
@@ -567,7 +635,7 @@ mod tests {
         for (from, to) in [
             ("computed 01", "computed 02"),
             ("read 2b98 -> 50460000", "read 2b98 -> ffffffff"),
-            ("read 2ba5 -> 33180000", "read 2ba5 -> 13180000"),
+            ("read 2ba5 -> 3f180000", "read 2ba5 -> 33180000"),
             ("read 2bba -> 01", "read 2bba -> error 0e"),
             ("read 2b3a -> 00", "read 2b3b -> 00"),
             ("found 2b96", "found 2b95"),
@@ -579,7 +647,7 @@ mod tests {
 
     #[test]
     fn no_case_of_the_player_passes_for_another() {
-        for did in [Media::Read, Media::Unsupported, Media::LongRead, Media::Resume, Media::Agent] {
+        for did in [Media::Read, Media::Seek, Media::Unsupported, Media::LongRead, Media::Resume, Media::Agent] {
             assert!(!media(&[did], &media_log(), MEDIA).is_empty(), "{did:?}");
         }
         let race = "x: client 1: subscribed\nx: client 1: read on 2b97 -> error 80\nx: client 1: done\n\

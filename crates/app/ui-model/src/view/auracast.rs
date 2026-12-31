@@ -1848,7 +1848,7 @@ mod tests {
     }
 
     fn info(kind: &str, name: &str) -> SourceInfo {
-        SourceInfo { kind: kind.into(), name: name.into(), waiting: false }
+        SourceInfo { kind: kind.into(), name: name.into(), waiting: false, unavailable: false }
     }
 
     fn params(source: &str, id: Option<&str>, name: Option<&str>) -> SourceParams {
@@ -2007,6 +2007,8 @@ mod tests {
             health: None,
             driver_packages: None,
             way: None,
+            way_auto: None,
+            direct_possible: false,
             firmware_source: None,
         }
     }

@@ -244,7 +244,7 @@ enum Message {
     /// More headphones, whether their AVRCP is wanted, and their queue
     AddOutput(BdAddr, bool, Box<media::Media>),
     RemoveOutput(BdAddr),
-    Request(BdAddr, Request, Reply),
+    Request(BdAddr, Request, Duration, Reply),
     Cancel,
     Probe(Sender<()>),
     /// Opcode and parameters
@@ -430,9 +430,14 @@ impl Stack {
     }
 
     fn ask(&self, addr: BdAddr, request: Request) -> Result<Answer, Error> {
+        let within = run::limit(&request);
+        self.ask_within(addr, request, within)
+    }
+
+    fn ask_within(&self, addr: BdAddr, request: Request, within: Duration) -> Result<Answer, Error> {
         let (reply, answer) = mpsc::channel();
         let gone = || Error::Stopped("it has ended".into());
-        self.messages.send(Message::Request(addr, request, reply)).map_err(|_| gone())?;
+        self.messages.send(Message::Request(addr, request, within, reply)).map_err(|_| gone())?;
         // A cancel before this call did not see the request
         if self.cancelled.load(Ordering::Acquire) {
             let _ = self.messages.send(Message::Cancel);
@@ -445,6 +450,12 @@ impl Stack {
     /// make another is the caller's to say.
     pub fn connect(&self, addr: BdAddr) -> Result<Vec<RemoteEndpoint>, Error> {
         self.ask(addr, Request::Connect).map(|a| a.endpoints)
+    }
+
+    /// [`connect`](Self::connect), given up with its link after `within`:
+    /// [`Error::Timeout`]
+    pub fn connect_within(&self, addr: BdAddr, within: Duration) -> Result<Vec<RemoteEndpoint>, Error> {
+        self.ask_within(addr, Request::Connect, within).map(|a| a.endpoints)
     }
 
     /// Configures and opens a stream, in place of one there is. Gives the

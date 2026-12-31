@@ -9,7 +9,10 @@ use crate::bringup::sim::{self, SimController, command_complete, command_status,
 use crate::bringup::{ChipLoader, ControlData, ControlRequest, FileReader};
 use crate::firmware_pick::plain_check;
 use crate::realtek_common::image::{self, build};
-use crate::{atheros, broadcom, intel, mediatek, mtk_command, probe, qualcomm, realtek_btnic, realtek_common, script};
+use crate::{
+    atheros, broadcom, broadcom_hcd, intel, mediatek, mtk_command, probe, qualcomm, realtek_btnic, realtek_common,
+    script,
+};
 
 /// One file each vendor's loader takes, or nearly
 fn whole_files() -> Vec<Vec<u8>> {
@@ -269,7 +272,7 @@ proptest! {
                 prop_assert!(image.commands.iter().map(Vec::len).sum::<usize>() < 4 * f.len());
             }
         }
-        let _ = (intel::parse_ddc(&f), intel::parse_bseq(&f), broadcom::parse_hex(&f));
+        let _ = (intel::parse_ddc(&f), intel::parse_bseq(&f), broadcom::parse_hex(&f), broadcom_hcd::parse(&f));
         for (_, data) in mediatek::driver_container_entries(&f) {
             prop_assert!(data.len() <= f.len());
         }

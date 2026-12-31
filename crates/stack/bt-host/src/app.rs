@@ -2334,7 +2334,7 @@ impl HostApp {
             "broadcom: looking for PatchRAM in the firmware folder for adapters {:04X?}",
             self.setup.broadcom_ids
         );
-        match find_bcm_hcd(&self.setup.firmware_dir, &self.setup.broadcom_ids) {
+        match bt_chips::broadcom_hcd::find(&self.setup.firmware_dir, &self.setup.broadcom_ids) {
             Some(path) => {
                 tracing::info!("Broadcom PatchRAM {}", crate::driver_files::file_name(&path));
                 stack.set_chipset_bcm(&path.to_string_lossy());
@@ -3077,7 +3077,10 @@ impl HostApp {
         // Loopback capture gets no audio while nothing plays: audio arriving
         // means playing, none for a while means paused
         let frames = self.stats.capture_frames.load(Ordering::Relaxed);
-        let audio = frames != self.playback_prev_frames;
+        // A measurement feeds the stream its own test signal (clicks and a
+        // tone) while Windows plays nothing, so the capture is silent though
+        // the speakers must stay awake to be heard: count it as audio
+        let audio = frames != self.playback_prev_frames || self.stats.measuring.load(Ordering::Relaxed);
         self.playback_prev_frames = frames;
         self.playback_idle_ticks = if audio { 0 } else { self.playback_idle_ticks + 1 };
         if Instant::now() < self.playback_hold_until {
@@ -3650,36 +3653,6 @@ fn remove_alias(dir: &Path, stem: &str) {
             Err(e) => tracing::warn!("could not delete {stem}: {}", e.kind()),
         }
     }
-}
-
-/// A Broadcom .hcd from the firmware folder: linux-firmware brcm/ names them
-/// <chip>-<vid>-<pid>.hcd; prefer the one for a present adapter, take a lone
-/// .hcd as meant for it
-pub(crate) fn find_bcm_hcd(dir: &Path, adapters: &[(u16, u16)]) -> Option<PathBuf> {
-    let files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("hcd")))
-        .collect();
-    tracing::debug!(
-        "broadcom: .hcd files {:?}",
-        files.iter().map(|f| crate::driver_files::file_name(f)).collect::<Vec<_>>()
-    );
-    for (vid, pid) in adapters {
-        let tag = format!("-{vid:04x}-{pid:04x}.");
-        if let Some(f) =
-            files.iter().find(|f| f.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&tag)))
-        {
-            return Some(f.clone());
-        }
-    }
-    if files.len() == 1 {
-        return Some(files[0].clone());
-    }
-    if !files.is_empty() {
-        tracing::info!("{} .hcd files but none named for the adapter's VID:PID - skipping PatchRAM", files.len());
-    }
-    None
 }
 
 /// The button of an AVRCP pass-through operation; None for one that has

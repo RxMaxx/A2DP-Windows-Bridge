@@ -146,6 +146,7 @@ impl LeUnicast for StackHost {
         }
         le.stream_lost.store(false, Ordering::Release);
         le.duplex_failed.store(false, Ordering::Release);
+        le.vendor_duplex_failed.store(false, Ordering::Release);
         le.split_failed.store(false, Ordering::Release);
         le.short_frames_failed.store(false, Ordering::Release);
         le.set_members_missing.store(0, Ordering::Release);
@@ -183,6 +184,7 @@ impl LeUnicast for StackHost {
         };
 
         let duplex = request.planned_duplex(&plan);
+        let vendor_duplex = !duplex && plan.is_vendor_duplex();
         let short_frames = request.short_frames_first && plan.preset.frame_us == 7500;
         // Two CIS to one device: would one do? (asked now, as a failed
         // start may take the link with it)
@@ -259,6 +261,7 @@ impl LeUnicast for StackHost {
             let reason = self.le_why(&why);
             tracing::error!("LE Audio: stream setup failed: {reason}");
             le.duplex_failed.store(duplex, Ordering::Release);
+            le.vendor_duplex_failed.store(vendor_duplex, Ordering::Release);
             le.split_failed.store(split, Ordering::Release);
             le.short_frames_failed.store(short_frames, Ordering::Release);
             self.le_stop_stream();
@@ -290,6 +293,10 @@ impl LeUnicast for StackHost {
 
     fn le_duplex_failed(&self) -> bool {
         self.le_flag(|s| &s.duplex_failed)
+    }
+
+    fn le_vendor_duplex_failed(&self) -> bool {
+        self.le_flag(|s| &s.vendor_duplex_failed)
     }
 
     fn le_split_failed(&self) -> bool {

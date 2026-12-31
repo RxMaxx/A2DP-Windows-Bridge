@@ -405,6 +405,7 @@ No Linux, há estas diferenças em relação ao Windows:
 - **Atualizações:** O BlueCaster avisa quando há uma nova versão, mas não consegue instalá-la. Baixe os novos pacotes na página da versão ou, se não houver pacotes para o seu sistema, compile-os. Depois, [instale os pacotes](setup#linux-package).
 - **Pasta de configurações:** O BlueCaster guarda suas configurações em `~/.config/bluecaster`.
 - **Drivers:** O Linux não precisa de driver. Por isso, o BlueCaster não mostra os botões de driver nem consegue importar pareamentos do Windows.
+- **Acesso ao adaptador:** Em **Adaptadores**, escolha se o BlueCaster usa o adaptador diretamente ou pelo driver do sistema. **Automático** mostra a escolha entre parênteses. A página [Instalação](setup#linux) compara as duas maneiras.
 - **Microfone:** Escolha **BlueCaster Microphone** como microfone no seu aplicativo. O microfone dos fones de ouvido só fica ativado enquanto um aplicativo está gravando. O BlueCaster precisa de [acesso direto ao adaptador](setup#linux-microphone).
 - **Atalhos de teclado:** O ambiente de trabalho precisa permitir que os aplicativos registrem atalhos, como fazem as versões atuais do GNOME e do KDE Plasma. Em outros ambientes, as **Configurações** não têm a guia **Atalhos**. Use Super em vez de Win. O ambiente de trabalho pode pedir que você confirme os atalhos. Você também pode alterá-los nas configurações do ambiente de trabalho.
 
@@ -647,7 +648,7 @@ A **Sincronização de volume do Windows** (em **Dispositivos de áudio**; ativa
 Os botões de reproduzir/pausar, próxima, anterior e parar dos fones controlam a reprodução no PC durante a transmissão. O BlueCaster repassa esses botões ao Windows como teclas de mídia, que vão para o aplicativo exibido nos controles de mídia do Windows.
 
 - Reproduzir e pausar funcionam como a tecla Reproduzir/Pausar do Windows.
-- Avançar e retroceder não têm tecla de mídia no Windows e são ignorados.
+- Avançar e retroceder não têm tecla de mídia no Windows. Só funcionam com fones de ouvido LE Audio, em aplicativos compatíveis.
 - Para desativar os botões, por exemplo se outro programa também responde às teclas de mídia, use **Dispositivos de áudio > Controlar a reprodução pelos botões do dispositivo de áudio**.
 - Os botões requerem o AVRCP, que quase todos os fones têm.
 

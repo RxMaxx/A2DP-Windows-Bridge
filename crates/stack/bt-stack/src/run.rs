@@ -38,7 +38,7 @@ use crate::{Answer, Error, Inbox, KeyStore, Message, Observer, Reply, Request, S
 
 /// Beyond every limit of the engine's own for the same: only so that no
 /// call can wait for ever
-fn limit(request: &Request) -> Duration {
+pub(crate) fn limit(request: &Request) -> Duration {
     Duration::from_secs(match request {
         // Page, crossed page, pairing and discovery
         Request::Connect => 120,
@@ -479,8 +479,8 @@ impl Runner {
                 self.outputs.push((addr, *media));
             }
             Message::RemoveOutput(addr) => self.remove_output(addr),
-            Message::Request(addr, request, reply) => {
-                self.waiters.push(Waiter { addr, request: request.clone(), reply, deadline: now + limit(&request) });
+            Message::Request(addr, request, within, reply) => {
+                self.waiters.push(Waiter { addr, request: request.clone(), reply, deadline: now + within });
                 self.on_request(now, addr, request);
             }
             Message::Cancel => self.cancel(now),

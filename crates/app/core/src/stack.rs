@@ -23,7 +23,7 @@ use bt_api::{FirmwareFailure, Host, InitFailure};
 use bt_chips::chips::ChipVendor;
 use bt_chips::probe::ProbeReport;
 use bt_chips::tool::Tool;
-use bt_chips::{broadcom, chips, firmware_pick, realtek_btnic, realtek_common};
+use bt_chips::{broadcom, broadcom_hcd, chips, firmware_pick, realtek_btnic, realtek_common};
 use bt_config::HostConfig;
 use bt_config::afh::ControllerHistory;
 use bt_hci::{Controller, UsbNeeds};
@@ -187,6 +187,13 @@ fn chip_firmware(host: &HostConfig) -> Option<ChipFirmware> {
     }
     if let Some(files) = realtek_files(host) {
         return Some(ChipFirmware::Realtek(files));
+    }
+    // The user's own patch goes first, also for an adapter that Broadcom's
+    // driver has none for
+    if !host.broadcom_ids.is_empty()
+        && let Some(file) = broadcom_hcd::find(&firmware_dir(host), &host.broadcom_ids)
+    {
+        return Some(ChipFirmware::BroadcomHcd(file));
     }
     let patched = host.broadcom_ids.iter().any(|&(vid, pid)| broadcom::patch_files(vid, pid).is_some());
     patched.then(|| ChipFirmware::Broadcom { marks: host.broadcom_marks.clone() })
@@ -445,8 +452,25 @@ mod tests {
         let mut host = HostConfig::new(crate::a2dp_stack::setup());
         assert!(firmware(&host, &usb).is_none(), "a chip that needs none");
         // A Broadcom adapter Broadcom's driver has no patch for
+        let folder = std::env::temp_dir().join(format!("bluecaster-own-hcd-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        host.firmware_dir = Some(folder.clone());
         host.broadcom_ids = vec![(0x1234, 0x5678)];
         assert!(chip_firmware(&host).is_none());
+        // The user's own .hcd goes before the driver's patch, and to an
+        // adapter without one
+        let patched = vec![(0x0B05, 0x17CB)];
+        host.broadcom_ids = patched.clone();
+        assert!(matches!(chip_firmware(&host), Some(ChipFirmware::Broadcom { .. })));
+        std::fs::write(folder.join("BCM20702A1-0b05-17cb.hcd"), []).unwrap();
+        for ids in [patched, vec![(0x1234, 0x5678)]] {
+            host.broadcom_ids = ids;
+            assert!(matches!(chip_firmware(&host), Some(ChipFirmware::BroadcomHcd(_))));
+        }
+        host.broadcom_ids = Vec::new();
+        assert!(chip_firmware(&host).is_none(), "no Broadcom adapter");
+        std::fs::remove_dir_all(&folder).unwrap();
+        host.firmware_dir = None;
         // Realtek: named by a table, by its vendor ID alone, by its files
         let realtek = |host: &HostConfig| match chip_firmware(host) {
             Some(ChipFirmware::Realtek(files)) => files,

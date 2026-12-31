@@ -634,13 +634,21 @@ pub const CASES: &[(&str, LeAudioCase)] = &[
     ("mcp-read", MEDIA_READ),
     ("mcp-control", MEDIA_CONTROL),
     (
+        "mcp-seek",
+        LeAudioCase {
+            sink: &["--mcp-client", "--mcp-ops", "play,fast-forward,fast-rewind,play"],
+            special: &[Special::Media(&[Media::Seek])],
+            ..MEDIA_CONTROL
+        },
+    ),
+    (
         "mcp-unsupported",
         LeAudioCase {
             sink: &[
                 "--mcp-client",
                 "--mcp-unsubscribed-write",
                 "--mcp-ops",
-                "fast-rewind,first-segment,0x77,goto-track,raw:0101",
+                "prev-segment,first-segment,0x77,goto-track,raw:0101",
             ],
             seconds: Some(7),
             special: &[Special::Media(&[Media::Unsupported])],

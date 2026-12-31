@@ -361,6 +361,8 @@ pub struct VolumeControl {
     /// While off: the level (0..127) to start the next stream at; it
     /// follows the stream's while one runs. None: disabled while off.
     preset: Option<u8>,
+    /// The slider was moved here
+    moved: bool,
 }
 
 impl VolumeControl {
@@ -386,7 +388,16 @@ impl VolumeControl {
             }
         })
         .detach();
-        VolumeControl { off, slider, held: None, last_sent: None, pending: None, release: None, preset: None }
+        VolumeControl {
+            off,
+            slider,
+            held: None,
+            last_sent: None,
+            pending: None,
+            release: None,
+            preset: None,
+            moved: false,
+        }
     }
 
     /// Settable while off, starting at `level` (0..127): see [`Self::preset`]
@@ -409,6 +420,12 @@ impl VolumeControl {
         self.preset
     }
 
+    /// The same, only once the slider was moved: for speakers whose own
+    /// volume it sets, where the full level it starts at would be loud
+    pub fn chosen(&self) -> Option<u8> {
+        self.preset.filter(|_| self.moved)
+    }
+
     /// The card's device is (no longer) the one connected
     pub fn set_off(&mut self, off: bool, cx: &mut Context<Self>) {
         if self.off != off {
@@ -426,6 +443,7 @@ impl VolumeControl {
     }
 
     fn send(&mut self, pct: u32, cx: &mut Context<Self>) {
+        self.moved = true;
         // Off, with a preset: kept for the next stream, nothing goes out
         if self.off && self.preset.is_some() {
             self.preset = Some(percent_to_volume(pct).min(127) as u8);

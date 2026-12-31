@@ -214,7 +214,12 @@ fn a_makers_app_that_may_hide_the_codec_is_named_in_the_tooltip() {
 #[test]
 fn source_text_names_what_a_stream_captures() {
     let p = Profile { app_exe: "Spotify.exe".into(), app_name: "Spotify".into(), ..sample_profile() };
-    let src = |kind: &str, name: &str, waiting: bool| SourceInfo { kind: kind.into(), name: name.into(), waiting };
+    let src = |kind: &str, name: &str, waiting: bool| SourceInfo {
+        kind: kind.into(),
+        name: name.into(),
+        waiting,
+        unavailable: false,
+    };
     assert_eq!(source_text(&src("tone", "", false), None).text, "Test tone");
     assert_eq!(source_text(&src("loopback", "", false), None).text, "Default device");
     assert_eq!(source_text(&src("virtual", "CABLE Input", false), None).text, "CABLE Input");
@@ -230,6 +235,18 @@ fn source_text_names_what_a_stream_captures() {
     assert!(held.waiting);
     assert_eq!(held.text, "Another app has exclusive control of the default device");
     assert!(!source_text(&src("tone", "", true), None).waiting);
+    // One that cannot be opened for another reason
+    let gone = |kind, name| source_text(&SourceInfo { unavailable: true, ..src(kind, name, true) }, None);
+    for (kind, name, text) in [
+        ("virtual", "CABLE Input", "Could not open CABLE Input"),
+        ("output", "Speakers", "Could not open Speakers"),
+        ("input", "Line In", "Could not open Line In"),
+        ("cable", "", "Could not open BlueCaster cable"),
+        ("loopback", "", "Could not open the default device"),
+    ] {
+        let shown = gone(kind, name);
+        assert_eq!((shown.waiting, shown.text.as_str()), (true, text));
+    }
 }
 
 fn msg(key: &str, args: &[&str]) -> Msg {

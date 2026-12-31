@@ -6,7 +6,8 @@
 //!   host stack carries out on the raw transport. [`bringup::sim`] is a
 //!   simulated controller for the tests.
 //! - The loaders: [`intel`], [`mediatek`], [`qualcomm`], [`atheros`],
-//!   [`broadcom`], [`realtek_common`] (most Realtek chips),
+//!   [`broadcom`], [`broadcom_hcd`] (a user's own patch),
+//!   [`realtek_common`] (most Realtek chips),
 //!   [`realtek_btnic`] (Realtek chips in their Windows driver's own
 //!   sequence), and [`mtk_debug_steps`] (Adapters > Developer
 //!   steps around the MediaTek loader).
@@ -43,6 +44,7 @@
 pub mod atheros;
 pub mod bringup;
 pub mod broadcom;
+pub mod broadcom_hcd;
 pub mod broadcom_voice;
 pub mod chips;
 mod compressed;

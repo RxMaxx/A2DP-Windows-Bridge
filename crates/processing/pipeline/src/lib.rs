@@ -838,7 +838,6 @@ fn encode_thread(
                         let x = &mut pcm16[from16 + f * 2 + c];
                         *x = x.saturating_add((v * 32_767.0) as i16);
                     };
-                    clicks::apply_wake(rate, first_us, frames, &mut add);
                     clicks::apply(&s, rate, first_us, frames, &mut add);
                 }
                 PcmFormat::I32 => {
@@ -846,7 +845,6 @@ fn encode_thread(
                         let x = &mut pcm32[from32 + f * 2 + c];
                         *x = x.saturating_add((f64::from(v) * 2_147_483_647.0) as i32);
                     };
-                    clicks::apply_wake(rate, first_us, frames, &mut add);
                     clicks::apply(&s, rate, first_us, frames, &mut add);
                 }
             }
