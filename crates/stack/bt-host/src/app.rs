@@ -3077,7 +3077,10 @@ impl HostApp {
         // Loopback capture gets no audio while nothing plays: audio arriving
         // means playing, none for a while means paused
         let frames = self.stats.capture_frames.load(Ordering::Relaxed);
-        let audio = frames != self.playback_prev_frames;
+        // A measurement feeds the stream its own test signal (clicks and a
+        // tone) while Windows plays nothing, so the capture is silent though
+        // the speakers must stay awake to be heard: count it as audio
+        let audio = frames != self.playback_prev_frames || self.stats.measuring.load(Ordering::Relaxed);
         self.playback_prev_frames = frames;
         self.playback_idle_ticks = if audio { 0 } else { self.playback_idle_ticks + 1 };
         if Instant::now() < self.playback_hold_until {

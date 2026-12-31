@@ -38,6 +38,11 @@ pub struct LinkStats {
     pub capture_lost_frames: AtomicU64,
     /// Silence frames inserted while nothing played
     pub silence_frames: AtomicU64,
+    /// A measurement is running (classic calibration's clicks and tone): the
+    /// stream carries the test signal even while Windows plays nothing, so the
+    /// AVRCP playback status is held "playing" and the speakers do not sleep
+    /// on the capture's silence. Core sets it around a measurement.
+    pub measuring: AtomicBool,
     /// Instantaneous send queue fill (packets)
     pub queue_depth: AtomicU32,
     /// How long the oldest packet in the send queue has waited (ms)
