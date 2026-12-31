@@ -58,8 +58,9 @@ fn starts_a_device_broadcast_with_its_id_name_and_follow(cx: &mut TestAppContext
     let start = h.calls("stream.start_broadcast");
     assert_eq!(start.len(), 1);
     assert_eq!(start[0]["source"], "output");
-    // At the level on the slider, set before the broadcast (full at first)
-    assert_eq!(start[0]["volume"], 127);
+    // Held under the Auracast safety ceiling (default 20 %), so the broadcast
+    // starts at the cap (20 % of 127 = 25), not the slider's full level
+    assert_eq!(start[0]["volume"], 25);
     assert_eq!(start[0]["source_id"], SPEAKERS);
     assert_eq!(start[0]["source_name"], "Speakers (Realtek(R) Audio)");
     assert_eq!(start[0]["follow_volume"], true);
