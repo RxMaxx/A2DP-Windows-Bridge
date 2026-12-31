@@ -3138,7 +3138,7 @@ impl HostApp {
         if packet == crate::debug_command::ISO_SETUP {
             tracing::info!("MediaTek controller: ISO setup command (FD98 56 01) sent: 0x{status:02X}");
         } else {
-            tracing::info!("debug command {packet:02X?} sent (MediaTek controller): 0x{status:02X}");
+            tracing::info!("{}: 0x{status:02X}", crate::debug_command::sent(&packet));
         }
         if status == ERROR_CODE_SUCCESS {
             self.debug_command_sent = Some(opcode);

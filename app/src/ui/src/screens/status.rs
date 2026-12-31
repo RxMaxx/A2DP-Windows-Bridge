@@ -443,7 +443,11 @@ pub fn app_notices(cx: &App) -> impl IntoElement + use<> {
     let hid = core.read(cx).snap().is_some_and(|s| hid_on(Some(&s.settings)));
     let home = app::state(cx).read(cx).route.name == app::RouteName::Home;
     let hid = hid.then(|| crate::screens::hid_host::hid_notice(home, cx).into_any_element());
-    let notices: Vec<AnyElement> = [hid, set_aside_notice(cx), crash_notice(cx)].into_iter().flatten().collect();
+    let notices: Vec<AnyElement> =
+        [super::service_addon::error_notice(cx), hid, set_aside_notice(cx), crash_notice(cx)]
+            .into_iter()
+            .flatten()
+            .collect();
     update_notice(cx);
     div().when(!notices.is_empty(), |d| {
         d.flex()

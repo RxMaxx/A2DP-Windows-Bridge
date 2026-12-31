@@ -495,6 +495,15 @@ pub(crate) fn run_with(args: &[String], running: Option<Running>) -> i32 {
             .expect("spawning the tray action thread");
     }
     crate::running::watch(&state, rx);
+    #[cfg(windows)]
+    if service_mode {
+        let weak = Arc::downgrade(&state);
+        crate::os::follow_up_firmware(move || {
+            if let Some(s) = weak.upgrade() {
+                s.refresh_adapters();
+            }
+        });
+    }
     // Service mode: when the user's agent connects (below)
     if !service_mode {
         state.resume_last_session();

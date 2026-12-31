@@ -318,7 +318,8 @@ fn aside_names(dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
 }
 
 /// What was ever moved aside from `dir` and is still beside it. Any user can
-/// make something with such a name: it may not even be a folder.
+/// make something with such a name: it may not even be a folder. What
+/// administrators or the system own comes first.
 pub fn aside_of(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let prefix = aside_prefix(dir).to_lowercase();
     let mut found = Vec::new();
@@ -330,7 +331,8 @@ pub fn aside_of(dir: &Path) -> io::Result<Vec<PathBuf>> {
             found.push(entry.path());
         }
     }
-    found.sort();
+    let admins = |p: &Path| access(p).is_ok_and(|a| [SYSTEM_SID, ADMINISTRATORS_SID].contains(&a.owner.as_str()));
+    found.sort_by_cached_key(|p| (!admins(p), p.clone()));
     Ok(found)
 }
 
@@ -404,6 +406,17 @@ pub fn create_read_only_dir(dir: &Path) -> io::Result<()> {
     if create_dir_with(dir, &sd)? { Ok(()) } else { Err(io::Error::from(io::ErrorKind::AlreadyExists)) }
 }
 
+/// [`create_read_only_dir`] for files that no other user may read either:
+/// only SYSTEM, the Administrators and this process's account have access.
+/// Programs of that account at a lower integrity level (a browser's sandbox)
+/// can neither read nor write.
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let own = crate::pipe::current_user_sid()?;
+    let sd =
+        Descriptor::from_sddl(&format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{own})S:(ML;OICI;NWNR;;;ME)"))?;
+    if create_dir_with(dir, &sd)? { Ok(()) } else { Err(io::Error::from(io::ErrorKind::AlreadyExists)) }
+}
+
 /// Creates `dir` with the owner and DACL of `sd`; false: something has that
 /// name already
 fn create_dir_with(dir: &Path, sd: &Descriptor) -> io::Result<bool> {
@@ -421,6 +434,11 @@ fn create_dir_with(dir: &Path, sd: &Descriptor) -> io::Result<bool> {
         Err(e) if e.code() == ERROR_ALREADY_EXISTS.to_hresult() => Ok(false),
         Err(e) => Err(io::Error::other(e)),
     }
+}
+
+/// The SID of the owner of a file or folder
+pub fn owner_sid(path: &Path) -> io::Result<String> {
+    access(path).map(|a| a.owner)
 }
 
 /// The DACL of a file or folder as SDDL ("D:P(A;OICI;FA;;;SY)...")
@@ -482,6 +500,61 @@ mod tests {
         let d = std::env::temp_dir().join(format!("bluecaster-acl-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// Runs `f` as this account at the low integrity level
+    fn at_low_integrity<R>(f: impl FnOnce() -> R) -> R {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Security::{
+            CreateWellKnownSid, DuplicateTokenEx, ImpersonateLoggedOnUser, RevertToSelf, SID_AND_ATTRIBUTES,
+            SecurityImpersonation, SetTokenInformation, TOKEN_ALL_ACCESS, TOKEN_MANDATORY_LABEL, TokenImpersonation,
+            TokenIntegrityLevel, WinLowLabelSid,
+        };
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        const SE_GROUP_INTEGRITY: u32 = 0x20;
+        // SAFETY: handles opened here and closed at the end; the SID's buffer
+        // is large enough for any and lives until the token has it. Only this
+        // thread impersonates, and stops before the function returns.
+        unsafe {
+            let (mut own, mut low) = (HANDLE::default(), HANDLE::default());
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own).unwrap();
+            DuplicateTokenEx(own, TOKEN_ALL_ACCESS, None, SecurityImpersonation, TokenImpersonation, &mut low).unwrap();
+            let mut sid = [0u32; 17];
+            let mut len = size_of_val(&sid) as u32;
+            let sid = PSID(sid.as_mut_ptr().cast());
+            CreateWellKnownSid(WinLowLabelSid, None, Some(sid), &mut len).unwrap();
+            let label =
+                TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: sid, Attributes: SE_GROUP_INTEGRITY } };
+            let size = size_of::<TOKEN_MANDATORY_LABEL>() as u32 + len;
+            SetTokenInformation(low, TokenIntegrityLevel, (&raw const label).cast(), size).unwrap();
+            ImpersonateLoggedOnUser(low).unwrap();
+            let r = f();
+            RevertToSelf().unwrap();
+            let _ = (CloseHandle(own), CloseHandle(low));
+            r
+        }
+    }
+
+    #[test]
+    fn a_sandboxed_program_has_no_access_to_a_private_folder() {
+        let base = temp("low");
+        std::fs::create_dir_all(&base).unwrap();
+        let (private, plain) = (base.join("private"), base.join("plain"));
+        create_private_dir(&private).unwrap();
+        create_read_only_dir(&plain).unwrap();
+        for d in [&private, &plain] {
+            std::fs::write(d.join("result"), "x").unwrap();
+        }
+        let access = |d: &Path| {
+            let file = d.join("result");
+            let write = std::fs::File::options().append(true).open(&file).is_ok();
+            (std::fs::read(&file).is_ok(), write, std::fs::write(d.join("new"), "").is_ok())
+        };
+        assert_eq!(at_low_integrity(|| access(&private)), (false, false, false));
+        // It is the label that does it
+        assert_eq!(at_low_integrity(|| access(&plain)), (true, false, false));
+        assert_eq!(access(&private), (true, true, true));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

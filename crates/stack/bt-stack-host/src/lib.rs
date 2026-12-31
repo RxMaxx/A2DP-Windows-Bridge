@@ -193,7 +193,7 @@ fn prepare_mediatek(stack: &Stack, le_audio: bool) {
     if is_iso_setup {
         tracing::info!("MediaTek controller: ISO setup command (FD98 56 01) sent");
     } else {
-        tracing::info!("debug command {packet:02X?} sent (MediaTek controller)");
+        tracing::info!("{}", mtk_command::sent(&packet));
     }
     send_packet(stack, &packet);
 }

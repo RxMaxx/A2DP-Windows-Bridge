@@ -8,6 +8,7 @@
 //! WinUSB, and those outside the driver store may stay after the package
 //! itself was removed (issue #86). Callers check the content themselves.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -17,8 +18,9 @@ use crate::inf::{self, Inf};
 /// core's diagnostics and verbose logging match on bt_host targets)
 const LOG_TARGET: &str = "bt_host::driver_files";
 
-/// Reads a driver's file; None: it is not to be used
-type Read = fn(&Path) -> Option<Vec<u8>>;
+/// Reads a driver's file; None: it is not to be used, as if it is too large
+/// (`FileTooLarge`). Another error is no answer: the same file may be fine later.
+type Read = fn(&Path) -> io::Result<Option<Vec<u8>>>;
 
 static READ: OnceLock<Read> = OnceLock::new();
 
@@ -33,26 +35,79 @@ pub fn use_only(read: Read) {
 
 /// The content of a driver's file, if it is to be used ([`use_only`])
 pub(crate) fn read(path: &Path) -> Option<Vec<u8>> {
+    try_read(path).ok().flatten()
+}
+
+/// [`read`], for who keeps the answer: an error is not one to keep
+pub(crate) fn try_read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     read_with(path, READ.get().copied())
 }
 
-fn read_with(path: &Path, read: Option<Read>) -> Option<Vec<u8>> {
-    let Some(read) = read else { return std::fs::read(path).ok() };
-    let data = read(path);
+/// Files that something was said about in the log: once each, as the screens
+/// ask often
+struct Told(Mutex<Vec<PathBuf>>);
+
+impl Told {
+    const fn new() -> Told {
+        Told(Mutex::new(Vec::new()))
+    }
+
+    /// The first time for `path`: how many files it is about by now
+    fn first(&self, path: &Path) -> Option<usize> {
+        let mut told = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if told.iter().any(|p| p == path) {
+            return None;
+        }
+        told.push(path.to_path_buf());
+        Some(told.len())
+    }
+
+    /// `path` is fine now: said again when it is not
+    fn over(&self, path: &Path) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != path);
+    }
+}
+
+fn read_with(path: &Path, read: Option<Read>) -> io::Result<Option<Vec<u8>>> {
+    let Some(read) = read else { return std::fs::read(path).map(Some) };
+    static FAILED: Told = Told::new();
+    let data = match read(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
+            static TOO_LARGE: Told = Told::new();
+            if let Some(so_far) = TOO_LARGE.first(path) {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    "driver files: one not used, as it is too large for a driver's file ({so_far} so far)"
+                );
+            }
+            return Ok(None);
+        }
+        Err(e) => {
+            if e.kind() != io::ErrorKind::NotFound
+                && let Some(so_far) = FAILED.first(path)
+            {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    "driver files: whether one is to be used cannot be checked now ({}, {:?}; {so_far} so far)",
+                    e.kind(),
+                    e.raw_os_error()
+                );
+            }
+            return Err(e);
+        }
+    };
+    FAILED.over(path);
     if data.is_none() && path.is_file() {
-        // Said once per file: the screens ask often
-        static SKIPPED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-        let mut skipped = SKIPPED.lock().unwrap_or_else(|e| e.into_inner());
-        if !skipped.iter().any(|p| p == path) {
-            skipped.push(path.to_path_buf());
+        static SKIPPED: Told = Told::new();
+        if let Some(so_far) = SKIPPED.first(path) {
             tracing::warn!(
                 target: LOG_TARGET,
-                "driver files: one not used, as no signed driver package lists its content ({} so far)",
-                skipped.len()
+                "driver files: one not used, as no signed driver package lists its content ({so_far} so far)"
             );
         }
     }
-    data
+    Ok(data)
 }
 
 /// The file at `path` for a reader that takes a path only (BTstack's Realtek
@@ -67,7 +122,7 @@ fn path_with(path: &Path, dir: &Path, read: Option<Read>) -> Option<PathBuf> {
     if read.is_none() || path.starts_with(dir) {
         return Some(path.to_path_buf());
     }
-    let data = read_with(path, read)?;
+    let data = read_with(path, read).ok()??;
     let copy = dir.join("driver-copy").join(path.file_name()?);
     let written = std::fs::create_dir_all(copy.parent()?).and_then(|()| std::fs::write(&copy, data));
     if let Err(e) = written {
@@ -169,7 +224,7 @@ pub fn package_version(file: &Path) -> Option<String> {
         .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("inf")))
         .collect();
     infs.sort();
-    infs.iter().find_map(|p| std::fs::read(p).ok().and_then(|data| Inf::parse(&inf::text(&data)).driver_ver()))
+    infs.iter().find_map(|p| inf::read(p).ok().and_then(|data| Inf::parse(&inf::text(&data)).driver_ver()))
 }
 
 /// The INF file name of the driver store package a driver file sits in
@@ -388,10 +443,10 @@ mod tests {
         std::fs::write(&good, b"signed").unwrap();
         std::fs::write(&bad, b"planted").unwrap();
         std::fs::write(&own, b"the user's").unwrap();
-        let only: Read = |p| std::fs::read(p).ok().filter(|d| d == b"signed");
-        assert_eq!(read_with(&bad, None).as_deref(), Some(&b"planted"[..]));
-        assert_eq!(read_with(&good, Some(only)).as_deref(), Some(&b"signed"[..]));
-        assert_eq!(read_with(&bad, Some(only)), None);
+        let only: Read = |p| std::fs::read(p).map(|d| Some(d).filter(|d| d == b"signed"));
+        assert_eq!(read_with(&bad, None).unwrap().as_deref(), Some(&b"planted"[..]));
+        assert_eq!(read_with(&good, Some(only)).unwrap().as_deref(), Some(&b"signed"[..]));
+        assert_eq!(read_with(&bad, Some(only)).unwrap(), None);
 
         // A reader of paths gets the checked content, not the file
         assert_eq!(path_with(&bad, &dir, None).as_ref(), Some(&bad));
@@ -404,11 +459,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// The screens ask for every file every few seconds
+    #[test]
+    fn a_file_that_cannot_be_checked_is_said_once() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tracing::span;
+        struct Count(Arc<AtomicUsize>);
+        impl tracing::Subscriber for Count {
+            fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
+                *m.level() <= tracing::Level::WARN
+            }
+            fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+                span::Id::from_u64(1)
+            }
+            fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+            fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+            fn event(&self, _: &tracing::Event<'_>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+            fn enter(&self, _: &span::Id) {}
+            fn exit(&self, _: &span::Id) {}
+        }
+        let said = Arc::new(AtomicUsize::new(0));
+        static OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        let check: Read = |p| match p.file_name().and_then(|n| n.to_str()) {
+            Some("bad.dat") if OUT.load(Ordering::Relaxed) => Err(io::Error::other("no answer")),
+            Some("large.dat") => Err(io::ErrorKind::FileTooLarge.into()),
+            _ => Ok(Some(vec![1])),
+        };
+        let base = std::env::temp_dir().join(format!("bc-driver-said-{}", std::process::id()));
+        tracing::subscriber::with_default(Count(said.clone()), || {
+            for _ in 0..100 {
+                // Another file that is fine does not start it again
+                assert!(read_with(&base.join("bad.dat"), Some(check)).is_err());
+                assert!(read_with(&base.join("good.dat"), Some(check)).is_ok());
+            }
+            assert_eq!(said.load(Ordering::Relaxed), 1);
+            // Checked after all, then not any more: said again
+            OUT.store(false, Ordering::Relaxed);
+            assert!(read_with(&base.join("bad.dat"), Some(check)).is_ok());
+            OUT.store(true, Ordering::Relaxed);
+            for _ in 0..3 {
+                assert!(read_with(&base.join("bad.dat"), Some(check)).is_err());
+            }
+            assert_eq!(said.load(Ordering::Relaxed), 2);
+            // Too large is an answer, with its own reason
+            for _ in 0..3 {
+                assert_eq!(read_with(&base.join("large.dat"), Some(check)).unwrap(), None);
+            }
+            assert_eq!(said.load(Ordering::Relaxed), 3);
+        });
+    }
+
     #[test]
     fn driver_ver_is_read_from_the_version_section() {
         let inf = "; a comment\r\n[Version]\r\nSignature=\"$WINDOWS NT$\"\r\nClass = Bluetooth\r\n\
                    DriverVer = 08/21/2025, 26.40.3.69 ; build\r\n\r\n[Strings]\r\nDriverVer=01/01/2000,1.0\r\n";
         assert_eq!(Inf::parse(inf).driver_ver().as_deref(), Some("26.40.3.69"));
+    }
+
+    #[cfg(windows)]
+    fn make_sparse(path: &Path) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut fsutil = std::process::Command::new("fsutil");
+        let out = fsutil.args(["sparse", "setflag"]).arg(path).creation_flags(CREATE_NO_WINDOW).output();
+        assert!(out.unwrap().status.success());
     }
 
     #[test]
@@ -426,6 +543,23 @@ mod tests {
         std::fs::write(other.join("fw.dat"), b"x").unwrap();
         let in_store = package_version(&package.join("fw.dat"));
         let outside = package_version(&other.join("fw.dat"));
+        // One that anyone added, before the package's own by name: 8 GB,
+        // which NTFS and others keep without writing them
+        let huge = package.join("a.inf");
+        let file = std::fs::File::create(&huge).unwrap();
+        #[cfg(windows)]
+        make_sparse(&huge);
+        file.set_len(8 << 30).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(package_version(&package.join("fw.dat")).as_deref(), Some("3.1.0.2"));
+        let index = crate::driver_package::Index::of_folders(std::slice::from_ref(&package));
+        assert_eq!(index.unread.iter().map(|u| u.inf.as_str()).collect::<Vec<_>>(), ["a.inf"]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        file.set_len(inf::MAX_FILE).unwrap();
+        assert_eq!(inf::read(&huge).unwrap().len() as u64, inf::MAX_FILE);
+        file.set_len(inf::MAX_FILE + 1).unwrap();
+        assert_eq!(inf::read(&huge).unwrap_err().kind(), io::ErrorKind::FileTooLarge);
+        drop(file);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(in_store.as_deref(), Some("3.1.0.2"));
         assert_eq!(outside, None);

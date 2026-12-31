@@ -57,6 +57,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use win_sys::authenticode::{Policy, Signature};
+use win_sys::handle_path::final_path;
 use win_sys::service::InstallConfig;
 
 /// The argument that runs the tool
@@ -95,6 +96,8 @@ pub const EXIT_WRONG_FOLDER: i32 = 25;
 /// recorded adapter went back to Windows. Their records stay, also with
 /// `--remove-data`.
 pub const EXIT_ADAPTERS_LEFT: i32 = 26;
+/// `remove --remove-data`: the service was removed, but not all of its data
+pub const EXIT_DATA_LEFT: i32 = service_trust::EXIT_DATA_LEFT;
 
 /// The programs the service side runs from its own folder: the core (the
 /// service, the agent, the input helper, the elevated helper) and the
@@ -113,6 +116,7 @@ pub const SERVICE_DIRS: &[&str] = &["licenses", "driver"];
 const STOP_WAIT: Duration = Duration::from_secs(30);
 /// How long a file still in use (the agent or the helper ending) is tried
 const IN_USE_WAIT: Duration = Duration::from_secs(10);
+const IN_USE_AGAIN: Duration = Duration::from_millis(250);
 
 /// What to do
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,7 +339,7 @@ fn retry_in_use<T>(wait: Duration, mut f: impl FnMut() -> io::Result<T>) -> io::
     loop {
         match f() {
             Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(250))
+                std::thread::sleep(IN_USE_AGAIN)
             }
             r => return r,
         }
@@ -509,9 +513,14 @@ fn undo_commit(
 /// symbolic links or junctions). A `dir` that is itself a link is
 /// refused. Ok(false): there was nothing.
 pub fn delete_tree(dir: &Path) -> Result<bool, Failure> {
+    delete_tree_within(dir, IN_USE_WAIT)
+}
+
+/// [`delete_tree`], trying for up to `wait` while something in it is in use
+fn delete_tree_within(dir: &Path, wait: Duration) -> Result<bool, Failure> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) if is_reparse(&m) || !m.is_dir() => Err(fail(EXIT_TARGET_UNSAFE, "the folder is a link")),
-        Ok(_) => retry_in_use(IN_USE_WAIT, || std::fs::remove_dir_all(dir))
+        Ok(_) => retry_in_use(wait, || std::fs::remove_dir_all(dir))
             .map(|()| true)
             .map_err(|e| fail(EXIT_FAILED, io_kind(&e))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -520,7 +529,8 @@ pub fn delete_tree(dir: &Path) -> Result<bool, Failure> {
 }
 
 /// Opens the folder `dir` so that nobody can move, delete or replace it, or
-/// a folder above it, while the handle is open. A link is an error.
+/// a folder above it, while the handle is open. A link is an error. An empty
+/// folder can still be made a link in its place.
 fn hold_folder(dir: &Path) -> io::Result<File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const FILE_LIST_DIRECTORY: u32 = 0x1;
@@ -537,16 +547,41 @@ fn hold_folder(dir: &Path) -> io::Result<File> {
     // Of the handle, not of whatever has the name by now
     let meta = folder.metadata()?;
     if is_reparse(&meta) || meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY == 0 {
-        return Err(io::Error::other("the folder is a link"));
+        return Err(io::Error::new(io::ErrorKind::NotADirectory, "the folder is a link"));
     }
     Ok(folder)
 }
 
 /// Empties `dir` but for the folder `keep` inside it, which stays with its
-/// protected access rules. Links are removed, never followed: each folder is
-/// held open while its entries go (std's remove_dir_all goes by handles).
+/// protected access rules. Links are removed, never followed.
+///
+/// An open handle keeps a folder in its place, but an empty folder can still
+/// become a link there. One with something in it cannot, and `keep`, held
+/// open, cannot leave: so every folder from `dir` down to it stays what it
+/// is. All other folders are removed by std's remove_dir_all, which goes by
+/// handles.
 fn delete_all_but(dir: &Path, keep: &Path) -> io::Result<()> {
-    let _held = hold_folder(dir)?;
+    let held = hold_folder(dir)?;
+    let kept = match hold_folder(keep) {
+        Ok(kept) => kept,
+        // Nothing to keep: not there, or a link
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+            drop(held);
+            return std::fs::remove_dir_all(dir);
+        }
+        Err(e) => return Err(e),
+    };
+    let inside = keep.strip_prefix(dir).map_err(io::Error::other)?;
+    // Not one that a link led to
+    let (is, wanted) = (final_path(&kept)?, final_path(&held)?.join(inside));
+    if !is.as_os_str().eq_ignore_ascii_case(wanted.as_os_str()) {
+        return Err(io::Error::from(io::ErrorKind::NotADirectory));
+    }
+    delete_beside(dir, keep)
+}
+
+/// Deletes all of `dir` that is not on the way to `keep`, which is held
+fn delete_beside(dir: &Path, keep: &Path) -> io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         let meta = std::fs::symlink_metadata(&path)?;
@@ -558,7 +593,7 @@ fn delete_all_but(dir: &Path, keep: &Path) -> io::Result<()> {
         };
         match (folder, is_reparse(&meta)) {
             (true, false) if path == keep => {}
-            (true, false) if keep.starts_with(&path) => delete_all_but(&path, keep)?,
+            (true, false) if keep.starts_with(&path) => delete_beside(&path, keep)?,
             (true, false) => std::fs::remove_dir_all(&path)?,
             (true, true) => std::fs::remove_dir(&path)?,
             (false, _) => std::fs::remove_file(&path)?,
@@ -927,20 +962,46 @@ impl Setup<'_> {
 
     /// Deletes the folders that data was moved aside to: pairing keys can be
     /// in them. Any user can make something with such a name: a link or a
-    /// file stays, and is not followed. False: some folder is left.
+    /// file stays, and is not followed. False: some folder is left, also one
+    /// that could not be opened.
     fn delete_set_aside(&self, data: &Path) -> bool {
-        let folders: Vec<PathBuf> = match win_sys::acl::aside_of(data) {
-            Ok(all) => all.into_iter().filter(|p| hold_folder(p).is_ok()).collect(),
+        let mut left = match win_sys::acl::aside_of(data) {
+            Ok(all) => all,
             Err(e) => {
                 (self.say)(&format!("the data that was moved aside was not found: {}", io_kind(&e)));
                 return false;
             }
         };
-        let deleted = folders.iter().filter(|p| delete_tree(p).is_ok()).count();
-        if !folders.is_empty() {
-            (self.say)(&format!("{deleted} of {} folders with data that was moved aside were deleted", folders.len()));
+        // One deadline for all of them, however many a user made. The
+        // administrators' own come first, and each has its try before any is
+        // tried again. The deletion of one folder is not cut short: std's
+        // remove_dir_all, which follows no link, cannot be interrupted.
+        let until = Instant::now() + self.in_use;
+        let mut deleted = 0;
+        loop {
+            left.retain(|p| {
+                if Instant::now() >= until {
+                    return true;
+                }
+                match delete_tree_within(p, Duration::ZERO) {
+                    Ok(there) => {
+                        deleted += usize::from(there);
+                        false
+                    }
+                    // Only what is known to be a link or a file is left out
+                    Err(f) => f.code != EXIT_TARGET_UNSAFE,
+                }
+            });
+            if left.is_empty() || Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(IN_USE_AGAIN);
         }
-        deleted == folders.len()
+        let found = deleted + left.len();
+        if found > 0 {
+            (self.say)(&format!("{deleted} of {found} folders with data that was moved aside were deleted"));
+        }
+        left.is_empty()
     }
 
     pub fn remove(&self, adapters: bool, data: bool) -> Result<(), Failure> {
@@ -978,35 +1039,36 @@ impl Setup<'_> {
         if delete_tree(&self.target)? {
             (self.say)("the service folder was deleted");
         }
+        let mut data_gone = !data || secured.is_ok();
         if data
             && let Some(d) = &self.data
             && secured.is_ok()
         {
             if restored {
-                if delete_tree(d)? {
-                    (self.say)("the service's data was deleted");
+                match delete_tree(d) {
+                    Ok(true) => (self.say)("the service's data was deleted"),
+                    Ok(false) => {}
+                    Err(f) => {
+                        (self.say)(&format!("the service's data was not deleted: {}", f.what));
+                        data_gone = false;
+                    }
                 }
             } else if d.is_dir() {
                 // What the adapters' drivers were is needed to restore them
                 // later
                 let records = bluecaster_core::paths::driver_records_dir(d);
-                retry_in_use(IN_USE_WAIT, || delete_all_but(d, &records))
-                    .map_err(|e| fail(EXIT_FAILED, io_kind(&e)))?;
-                (self.say)("the service's data was deleted, except the adapters' driver records");
+                match retry_in_use(IN_USE_WAIT, || delete_all_but(d, &records)) {
+                    Ok(()) => (self.say)("the service's data was deleted, except the adapters' driver records"),
+                    Err(e) => (self.say)(&format!("the service's data was not deleted: {}", io_kind(&e))),
+                }
             }
+            data_gone &= self.delete_set_aside(d);
         }
-        let set_aside_gone = match &self.data {
-            Some(d) if data && secured.is_ok() => self.delete_set_aside(d),
-            _ => true,
-        };
         if !restored {
             return Err(fail(EXIT_ADAPTERS_LEFT, "the service was removed, but not every adapter was given back"));
         }
-        if data && let Err(f) = secured {
-            return Err(fail(f.code, "the service was removed, but its data was not deleted"));
-        }
-        if !set_aside_gone {
-            return Err(fail(EXIT_FAILED, "the service was removed, but data that was moved aside is left"));
+        if !data_gone {
+            return Err(fail(EXIT_DATA_LEFT, "the service was removed, but some of its data is left"));
         }
         Ok(())
     }
@@ -1306,7 +1368,7 @@ mod tests {
             // Nothing is deleted in a folder that others may still change
             if untrusted.0.is_none() {
                 assert_eq!(read(d.data().join("settings.json")), "{}");
-                assert_eq!(s.remove(false, true).unwrap_err().code, EXIT_TARGET_UNSAFE);
+                assert_eq!(s.remove(false, true).unwrap_err().code, EXIT_DATA_LEFT);
                 assert_eq!(read(d.data().join("settings.json")), "{}");
             }
             let installed = s.install();
@@ -1345,11 +1407,86 @@ mod tests {
         // Only when the data is to go
         setup(&d, &scm, &v, Policy::Unchecked).remove(false, false).unwrap();
         assert!(beside("1").is_dir());
-        setup(&d, &scm, &v, Policy::Unchecked).remove(false, true).unwrap();
+        let mut s = setup(&d, &scm, &v, Policy::Unchecked);
+        s.in_use = Duration::from_secs(10);
+        s.remove(false, true).unwrap();
         assert!(!beside("1").exists() && !beside("27").exists());
         assert!(beside("mine").is_dir() && beside("4").is_file());
         assert_eq!(read(elsewhere.join("theirs")), "x");
         let _ = std::fs::remove_dir(beside("3"));
+    }
+
+    /// Many folders with something open in them do not add up their waits,
+    /// and the others go meanwhile
+    #[test]
+    fn folders_moved_aside_share_one_deadline() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = Dirs::new("set-aside-in-use");
+        let beside = |n: usize| d.root.join(format!("ProgramData-BlueCaster.untrusted-{n}"));
+        let mut open = Vec::new();
+        for n in 1..=6 {
+            std::fs::create_dir_all(beside(n)).unwrap();
+            let file = beside(n).join("link_keys.txt");
+            std::fs::write(&file, "x").unwrap();
+            if n < 6 {
+                // Nobody can delete it meanwhile
+                open.push(std::fs::OpenOptions::new().read(true).share_mode(1).open(file).unwrap());
+            }
+        }
+        let (scm, v) = (FakeScm::default(), FakeVerifier(Signature::Unsigned));
+        let mut s = setup(&d, &scm, &v, Policy::Unchecked);
+        s.in_use = Duration::from_secs(1);
+        let started = Instant::now();
+        assert_eq!(s.remove(false, true).unwrap_err().code, EXIT_DATA_LEFT);
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        assert!(beside(1).is_dir() && !beside(6).exists());
+        drop(open);
+        s.remove(false, true).unwrap();
+        assert!((1..=6).all(|n| !beside(n).exists()));
+    }
+
+    /// Once the time is over, no other folder is begun
+    #[test]
+    fn no_folder_is_begun_after_the_deadline() {
+        let d = Dirs::new("set-aside-late");
+        let folder = d.root.join("ProgramData-BlueCaster.untrusted-1");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (scm, v) = (FakeScm::default(), FakeVerifier(Signature::Unsigned));
+        let mut s = setup(&d, &scm, &v, Policy::Unchecked);
+        s.in_use = Duration::ZERO;
+        assert_eq!(s.remove(false, true).unwrap_err().code, EXIT_DATA_LEFT);
+        assert!(folder.is_dir());
+    }
+
+    /// A folder that cannot be opened may have pairing keys in it: it counts
+    /// as left, and the exit code says so
+    #[test]
+    fn a_folder_moved_aside_that_cannot_be_opened_is_left() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let d = Dirs::new("set-aside-closed");
+        let folder = d.root.join("ProgramData-BlueCaster.untrusted-1");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("link_keys.txt"), "x").unwrap();
+        // Shared with nobody
+        let open = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&folder)
+            .unwrap();
+        assert!(hold_folder(&folder).is_err());
+        let said = RefCell::new(Vec::new());
+        let say = |s: &str| said.borrow_mut().push(s.to_string());
+        let (scm, v) = (FakeScm::default(), FakeVerifier(Signature::Unsigned));
+        let mut s = setup(&d, &scm, &v, Policy::Unchecked);
+        s.in_use = Duration::from_millis(500);
+        s.say = &say;
+        assert_eq!(s.remove(false, true).unwrap_err().code, EXIT_DATA_LEFT);
+        assert!(said.borrow().iter().any(|l| l.starts_with("0 of 1 folders")), "{:?}", said.borrow());
+        drop(open);
+        s.remove(false, true).unwrap();
+        assert!(!folder.exists());
     }
 
     /// The data folder is there, with its access rules, before the files are
@@ -1401,6 +1538,49 @@ mod tests {
         std::fs::write(d.data().join("file"), "x").unwrap();
         assert!(hold_folder(&d.data().join("file")).is_err());
         assert!(hold_folder(&inner).is_err());
+    }
+
+    /// The kept folder and what is in it stay, everything else goes, and no
+    /// link is followed
+    #[test]
+    fn all_but_the_kept_folder_is_deleted() {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let d = Dirs::new("all-but");
+        let (dir, elsewhere) = (d.data(), d.root.join("elsewhere"));
+        let link = |at: &Path, to: &Path| {
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([at, to])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .unwrap();
+            assert!(made.status.success());
+        };
+        let keep = dir.join("adapters").join("driver");
+        for folder in [&keep, &dir.join("logs").join("old"), &elsewhere.join("driver")] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("record.json"), "x").unwrap();
+        }
+        std::fs::write(dir.join("settings.json"), "x").unwrap();
+        std::fs::write(dir.join("adapters").join("other"), "x").unwrap();
+        link(&dir.join("adapters").join("link"), &elsewhere);
+        delete_all_but(&dir, &keep).unwrap();
+        assert_eq!(read(keep.join("record.json")), "x");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(dir.join("adapters")).unwrap().count(), 1);
+        assert_eq!(read(elsewhere.join("driver").join("record.json")), "x");
+        // A link on the way to it: nothing is deleted
+        std::fs::remove_dir_all(dir.join("adapters")).unwrap();
+        link(&dir.join("adapters"), &elsewhere);
+        std::fs::write(dir.join("settings.json"), "x").unwrap();
+        assert!(delete_all_but(&dir, &keep).is_err());
+        assert!(dir.join("settings.json").is_file());
+        assert_eq!(read(elsewhere.join("driver").join("record.json")), "x");
+        // Nothing to keep: all of it goes
+        std::fs::remove_dir(dir.join("adapters")).unwrap();
+        delete_all_but(&dir, &keep).unwrap();
+        assert!(!dir.exists());
+        assert!(elsewhere.join("driver").is_dir());
     }
 
     /// No test here changes a driver
@@ -1714,7 +1894,7 @@ mod tests {
         assert_eq!(read(elsewhere.join("keep.txt")), "keep");
         // A data folder that is a junction is refused as a whole
         assert!(junction(&d.data(), &elsewhere));
-        assert_eq!(setup(&d, &scm, &v, Policy::Unchecked).remove(false, true).unwrap_err().code, EXIT_TARGET_UNSAFE);
+        assert_eq!(setup(&d, &scm, &v, Policy::Unchecked).remove(false, true).unwrap_err().code, EXIT_DATA_LEFT);
         assert_eq!(read(elsewhere.join("keep.txt")), "keep");
         std::fs::remove_dir(d.data()).unwrap();
         // A source program that is a junction (folder) is refused

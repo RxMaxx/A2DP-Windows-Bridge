@@ -67,6 +67,11 @@ fn err(code: &str) -> ErrorInfo {
 }
 
 impl Fake {
+    /// The state it serves
+    pub fn snapshot(&self) -> Value {
+        self.lock().snapshot.clone()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }

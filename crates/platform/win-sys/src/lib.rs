@@ -29,6 +29,7 @@ pub mod elevation;
 pub mod environment;
 pub mod file_dialog;
 pub mod handle_notify;
+pub mod handle_path;
 pub mod hid_guard;
 pub mod hotkey;
 pub mod input_desktop;

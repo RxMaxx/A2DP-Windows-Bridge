@@ -454,6 +454,16 @@ static CHECKED: Mutex<Option<HashMap<Stamp, Checked>>> = Mutex::new(None);
 /// The firmware entries of a file with their check results: those in a driver
 /// file, else the one of its own name
 fn checked_entries(path: &Path, src: &Source, place: Place) -> Checked {
+    checked_entries_with(path, src, place, driver_files::try_read)
+}
+
+/// [`checked_entries`], with what reads a driver's file
+fn checked_entries_with(
+    path: &Path,
+    src: &Source,
+    place: Place,
+    read_driver: impl Fn(&Path) -> std::io::Result<Option<Vec<u8>>>,
+) -> Checked {
     let meta = std::fs::metadata(path).ok();
     let key = (
         path.to_path_buf(),
@@ -468,7 +478,11 @@ fn checked_entries(path: &Path, src: &Source, place: Place) -> Checked {
     let read = match place {
         Place::System => read_system(path),
         Place::Folder => std::fs::read(path).ok().map(Ok),
-        Place::Driver => driver_files::read(path).map(Ok),
+        Place::Driver => match read_driver(path) {
+            Ok(data) => data.map(Ok),
+            // Not known: asked again the next time
+            Err(_) => return Vec::new(),
+        },
     };
     let found: Checked = match read {
         Some(Ok(data)) if place == Place::Driver => (src.entries)(&file.to_ascii_lowercase(), &data)
@@ -664,6 +678,29 @@ mod tests {
         // Intel HEX text (Broadcom) and binary files pass
         assert_eq!(plain_check(b":020000040000FA\n"), Ok(()));
         assert_eq!(plain_check(&[0x06, 0, 0, 0, 1]), Ok(()));
+    }
+
+    /// Whether a driver's file is to be used could not be checked: that is
+    /// not kept as "it is not"
+    #[test]
+    fn a_failed_check_is_not_kept() {
+        let root = temp("failed-check");
+        let file = root.join("a.fw");
+        std::fs::write(&file, b"FW 1").unwrap();
+        let entries = |read: fn(&Path) -> std::io::Result<Option<Vec<u8>>>| {
+            checked_entries_with(&file, &SRC, Place::Driver, read).len()
+        };
+        assert_eq!(entries(|_| Err(std::io::Error::other("no service"))), 0);
+        assert_eq!(entries(|p| std::fs::read(p).map(Some)), 1);
+        // An answer is kept
+        assert_eq!(entries(|_| Err(std::io::Error::other("no service"))), 1);
+        let other = root.join("b.fw");
+        std::fs::write(&other, b"FW 1").unwrap();
+        for _ in 0..2 {
+            assert!(checked_entries_with(&other, &SRC, Place::Driver, |_| Ok(None)).is_empty());
+        }
+        assert!(checked_entries_with(&other, &SRC, Place::Driver, |_| panic!("asked again")).is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
