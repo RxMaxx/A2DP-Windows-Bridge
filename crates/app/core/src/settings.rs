@@ -227,6 +227,8 @@ pub struct Settings {
 
     pub start_with_windows: bool,
     pub start_minimized: bool,
+    /// Prefer Above Normal while streaming and Pro Audio on local A2DP capture.
+    pub audio_protection: bool,
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
     /// A click on the tray icon opens the main window instead of the tray
@@ -730,6 +732,7 @@ impl Default for Settings {
             theme: default_theme(),
             start_with_windows: false,
             start_minimized: false,
+            audio_protection: false,
             minimize_to_tray: true,
             tray_click_opens_window: false,
             flyout_with_quick_settings: false,

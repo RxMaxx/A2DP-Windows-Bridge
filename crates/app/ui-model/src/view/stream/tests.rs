@@ -219,6 +219,7 @@ fn source_text_names_what_a_stream_captures() {
         name: name.into(),
         waiting,
         unavailable: false,
+        pro_audio: false,
     };
     assert_eq!(source_text(&src("tone", "", false), None).text, "Test tone");
     assert_eq!(source_text(&src("loopback", "", false), None).text, "Default device");

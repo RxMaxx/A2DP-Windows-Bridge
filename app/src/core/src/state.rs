@@ -201,10 +201,23 @@ fn boost_of(p: ipc::ProcessPriority) -> Option<Boost> {
     }
 }
 
+fn playback_boost(settings: &CoreSettings, streaming: bool) -> Option<Boost> {
+    let explicit = boost_of(settings.process_priority());
+    #[cfg(windows)]
+    if explicit.is_none() && settings.audio_protection && streaming {
+        return Some(Boost::AboveNormal);
+    }
+    #[cfg(not(windows))]
+    let _ = streaming;
+    explicit
+}
+
 fn apply_saved_priority(priority: &mut PriorityBoost, settings: &mut CoreSettings, service: &Service) {
-    if let Err(e) = priority.set(boost_of(settings.process_priority())) {
+    if let Err(e) = priority.set(playback_boost(settings, service.state() == CoreStreamState::Streaming)) {
         tracing::warn!("core: applying saved scheduling priority: {e}");
         settings.dev_debug.process_priority = match priority.boost() {
+            #[cfg(windows)]
+            Some(Boost::AboveNormal) => ipc::ProcessPriority::Normal,
             None => ipc::ProcessPriority::Normal,
             Some(Boost::High) => ipc::ProcessPriority::High,
             Some(Boost::Realtime) => ipc::ProcessPriority::Realtime,
@@ -956,6 +969,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         theme: s.theme.clone(),
         start_with_windows: s.start_with_windows,
         start_minimized: s.start_minimized,
+        audio_protection: s.audio_protection,
         minimize_to_tray: s.minimize_to_tray,
         tray_click_opens_window: s.tray_click_opens_window,
         flyout_with_quick_settings: s.flyout_with_quick_settings,
@@ -1277,6 +1291,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.theme = s.theme.clone();
     c.start_with_windows = s.start_with_windows;
     c.start_minimized = s.start_minimized;
+    c.audio_protection = s.audio_protection;
     c.minimize_to_tray = s.minimize_to_tray;
     c.tray_click_opens_window = s.tray_click_opens_window;
     c.flyout_with_quick_settings = s.flyout_with_quick_settings;
@@ -2523,7 +2538,13 @@ fn convert<T: serde::Serialize, U: serde::de::DeserializeOwned>(v: &T) -> Option
 }
 
 fn to_ipc_source(s: &bluecaster_core::SourceInfo) -> SourceInfo {
-    SourceInfo { kind: s.kind.to_string(), name: s.name.clone(), waiting: s.waiting, unavailable: s.unavailable }
+    SourceInfo {
+        kind: s.kind.to_string(),
+        name: s.name.clone(),
+        waiting: s.waiting,
+        unavailable: s.unavailable,
+        pro_audio: s.pro_audio,
+    }
 }
 
 /// How long a stop waits for the receivers to be told (one still looking
@@ -4196,6 +4217,7 @@ impl CoreState {
     /// a cable that came is taken into use, and the UI reads its lists again
     pub fn audio_endpoints_changed(&self) {
         let _ = self.look_at_outputs();
+        self.service.audio_endpoints_changed();
         let n = self.with_snapshot(|s| s.audio_endpoints).wrapping_add(1);
         self.publish(Event::AudioEndpoints(n));
     }
@@ -5110,6 +5132,32 @@ impl CoreState {
         }
     }
 
+    /// Check the actual Windows class, including changes made outside the
+    /// core. Keep the work on the service event thread, away from audio.
+    #[cfg(windows)]
+    pub(crate) fn refresh_audio_priority(&self) {
+        if !self.with_snapshot(|s| s.settings.audio_protection)
+            && self.priority.lock().unwrap_or_else(|e| e.into_inner()).boost() != Some(Boost::AboveNormal)
+        {
+            return;
+        }
+        let _tx = self.service.settings_tx();
+        let settings = self.service.settings();
+        let wanted = playback_boost(&settings, self.service.state() == CoreStreamState::Streaming);
+        let mut priority = self.priority.lock().unwrap_or_else(|e| e.into_inner());
+        if wanted != Some(Boost::AboveNormal) && priority.boost() != Some(Boost::AboveNormal) {
+            return;
+        }
+        if let Err(e) = priority.set(wanted) {
+            tracing::warn!("audio protection: process priority: {e}");
+        }
+        drop(priority);
+        let actual = crate::system::process::priority_class();
+        if self.with_snapshot(|s| s.settings.core_priority != actual) {
+            self.publish(Event::Settings(Box::new(to_ipc_settings(&settings))));
+        }
+    }
+
     /// The profile whose session runs, whatever state it is in. The status
     /// names none while a session waits for headphones that were turned off
     /// (it shows Idle).
@@ -5149,7 +5197,7 @@ impl CoreState {
     fn save_settings(&self, s: CoreSettings) -> Result<(), ErrorInfo> {
         let mut priority = self.priority.lock().unwrap_or_else(|e| e.into_inner());
         let previous = priority.boost();
-        priority.set(boost_of(s.process_priority())).map_err(|e| {
+        priority.set(playback_boost(&s, self.service.state() == CoreStreamState::Streaming)).map_err(|e| {
             tracing::warn!("core: changing scheduling priority: {e}");
             err("settings.priority_failed", "error.core_priority")
         })?;
@@ -10984,6 +11032,24 @@ mod tests {
         ] {
             assert!(!custom_qos_fits(&bad), "{bad:?}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn protection_is_opt_in_scoped_to_streaming_and_respects_developer_priority() {
+        crate::os::install();
+        let defaults = CoreSettings::default();
+        assert_eq!(playback_boost(&defaults, true), None);
+        let mut ui = to_ipc_settings(&defaults);
+        ui.audio_protection = true;
+        let mut saved = merge_settings(&defaults, &ui);
+        assert!(to_ipc_settings(&saved).audio_protection);
+        assert_eq!(playback_boost(&saved, false), None);
+        assert_eq!(playback_boost(&saved, true), Some(Boost::AboveNormal));
+        saved.debug_mode = true;
+        saved.dev_debug.process_priority = ipc::ProcessPriority::High;
+        assert_eq!(playback_boost(&saved, true), Some(Boost::High));
+        assert_eq!(playback_boost(&saved, false), Some(Boost::High));
     }
 
     #[test]

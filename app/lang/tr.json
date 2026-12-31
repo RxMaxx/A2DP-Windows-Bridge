@@ -1864,6 +1864,8 @@
   "ui.update.unsigned": "Bu derleme otomatik olarak güncelleştirilemez. Yeni sürümü sürüm sayfasından alın.",
   "ui.update.from_source": "Güncelleştirmek için yeni sürümü kaynak koddan derleyin.",
   "ui.update.open_releases": "Sürüm sayfasını aç",
+  "ui.settings.audio_protection": "Artırılmış ses önceliği",
+  "ui.settings.audio_protection_hint": "Bilgisayar yoğun yük altındayken ses kesintilerini azaltabilir.",
   "ui.settings.advanced": "Gelişmiş",
   "ui.settings.developer_mode": "Geliştirici modu",
   "ui.settings.developer_mode_hint": "Test ve sorun giderme içindir. Araçlar ve Geliştirici ekranlarını ekler ve günlüğü daha ayrıntılı hale getirir.",

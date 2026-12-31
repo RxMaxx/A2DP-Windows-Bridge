@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub use audio_capture::request::{SourceInfo, SourceRequest};
-use audio_capture::supervise::{AppHost, AppSource, DeviceSource, open_or_recording_side};
+use audio_capture::supervise::{AppHost, AppSource, DeviceSource};
 use audio_capture::{Capture, CaptureError, CaptureOptions, Format, Running, SampleFormat, Sink, Source};
 use bt_api::{
     A2dpSource, Adapter, BusyStart, ConfigureError, ConnectFailure, HeadsetMic, Host, Links, ReconnectError, Sdp,
@@ -711,11 +711,12 @@ impl ActiveSource {
         }
     }
 
-    /// Says so in `info`; whether that is new
+    /// Says so in `info`, and whether the capture has Pro Audio priority;
+    /// whether that is new
     fn show_waiting(&self, info: &mut SourceInfo) -> bool {
-        let now = self.waits();
-        let new = now != (info.waiting, info.unavailable);
-        (info.waiting, info.unavailable) = now;
+        let ((waiting, unavailable), pro_audio) = (self.waits(), self.running().is_some_and(Running::protected));
+        let new = (waiting, unavailable, pro_audio) != (info.waiting, info.unavailable, info.pro_audio);
+        (info.waiting, info.unavailable, info.pro_audio) = (waiting, unavailable, pro_audio);
         new
     }
 
@@ -776,8 +777,8 @@ const NO_OUTPUT_DEVICE: &str = if cfg!(target_os = "linux") {
 /// what ends the session.
 fn open_source(request: &SourceRequest, rate: u32) -> Result<Option<(DeviceSource, Capture)>, Msg> {
     let Some((source, options)) = device_source(request, rate)? else { return Ok(None) };
-    match open_or_recording_side(&source, &options) {
-        Ok((c, side)) => Ok(Some((DeviceSource::new(source, options, side), c))),
+    match DeviceSource::open(source, options, session_host::devices::default_render_device) {
+        Ok(opened) => Ok(Some(opened)),
         Err(e) => {
             tracing::error!("audio capture: {e}");
             let key = if matches!(e, CaptureError::NoAudioServer) {
@@ -820,11 +821,12 @@ fn needs_the_user(m: &Msg) -> bool {
 }
 
 /// `request`'s source while it does not open: the session's loop tries it
-/// again ([`DeviceSource::reopen`]), and nothing is sent until then. None:
+/// again ([`DeviceSource::replacement`]), and nothing is sent until then. None:
 /// nothing that could open later (nothing chosen, or no support for it).
 fn waiting_source(request: &SourceRequest, rate: u32) -> Option<ActiveSource> {
     let (source, options) = device_source(request, rate).ok().flatten()?;
-    Some(ActiveSource::Capture(DeviceSource::new(source, options, false)))
+    let default = session_host::devices::default_render_device;
+    Some(ActiveSource::Capture(DeviceSource::following(source, options, default)))
 }
 
 /// What a source is to the capture, and its options at the stream's rate; None
@@ -2672,6 +2674,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     host.set_restore_volume(restore);
 
     // ---- connect ----
+    let connect_start = Instant::now();
     inner.notify(StreamState::Connecting, Msg::new("status.connecting_device"));
     let connect = |h: &dyn Host| {
         let t = Instant::now();
@@ -2709,6 +2712,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
         Err(f) => return inner.notify(StreamState::Error, rom_or(&*host, connect_error(Some(f)))),
     };
+    let caps_ready = Instant::now();
     // However the session ends, the next one starts on a new stack
     let _streamed = StreamedMark(inner, req.device);
     let connect_again = || {
@@ -3407,11 +3411,11 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         };
     }
 
+    let stream_ready = Instant::now();
     tracing::debug!("stream: started {} ms after the request", session_start.elapsed().as_millis());
     // Asked for though not listed: taken as listed from now on (Home's list,
     // Auto) once it has played for a while, not on START
     let mut assumed_once = AssumedOnce::new(forced.filter(|&k| k == kind), Instant::now());
-    inner.notify(StreamState::Streaming, fallback_text.clone().unwrap_or_else(|| Msg::new("status.connected")));
     let mut info = StreamInfo {
         codec: kind.name().into(),
         bitrate_kbps: bitrate,
@@ -3454,6 +3458,17 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         return inner.notify(StreamState::Error, Msg::new("error.audio_capture_start"));
     };
     active.show_waiting(&mut info.source);
+    let ready = Instant::now();
+    tracing::info!(
+        "A2DP startup (ms): stack {}, connect and capabilities {}, setup to START {}, pipeline and source {}, total {}, waiting for source {}",
+        (connect_start - session_start).as_millis(),
+        (caps_ready - connect_start).as_millis(),
+        (stream_ready - caps_ready).as_millis(),
+        (ready - stream_ready).as_millis(),
+        (ready - session_start).as_millis(),
+        info.source.waiting
+    );
+    inner.notify(StreamState::Streaming, fallback_text.clone().unwrap_or_else(|| Msg::new("status.connected")));
     inner.stream_info(info.clone());
 
     // AirPods: each bud's battery and noise control over their own channel,
@@ -3560,8 +3575,6 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // by Windows)
     let mut input_format = format;
     let mut input_mask = mask;
-    let mut reopen_ticks = 0u32;
-    let mut side_ticks = 0u32;
     let mut lost_for_good = false;
     let mut discontinuities = DiscontinuityLog::default();
     // The bit rate test (developer mode, issue #897): the setup it plans
@@ -3617,7 +3630,11 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let mut beside_after = Instant::now();
     while !stopped() {
         let suspended = idle.as_ref().is_some_and(|i| i.suspended());
-        inner.wait_tick(Duration::from_millis(if suspended { 20 } else { 200 }));
+        let watched = match &active {
+            ActiveSource::Capture(dev) if !headset.active() => dev.running(),
+            _ => None,
+        };
+        inner.wait_capture_tick(Duration::from_millis(if suspended { 20 } else { 200 }), watched);
         if stopped() {
             break;
         }
@@ -3726,7 +3743,6 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 lost_for_good = true;
                 break;
             };
-            reopen_ticks = 0;
             active = started;
             let choice = crate::volume_sync::EndpointChoice::for_stream(&req.volume_sync, &next);
             if choice != volume_choice {
@@ -3813,72 +3829,52 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 app.attach(&input);
             }
         }
-        // Device capture that Windows ended (device removed, disabled, its
-        // format changed or taken in exclusive mode) is opened again: at
-        // once, every second for ten tries, then every ten seconds (every
-        // second while another app holds it exclusively). While a cable's
-        // recording side stands in for a device held exclusively, the device
-        // itself is tried every second.
+        // The session owns format changes. DeviceSource handles endpoint
+        // changes, exclusive use and the timing of retries independently.
         if let ActiveSource::Capture(dev) = &mut active
             && !headset.active()
+            && let Some(capture) = dev.replacement(inner.take_endpoints_changed())
         {
-            if dev.ended() {
-                let why = dev.running().and_then(Running::end_reason);
-                tracing::warn!("audio capture ended ({why:?}), opening the device again");
-                dev.detach();
-                reopen_ticks = 0;
-            }
-            let mut next = None;
-            if dev.running().is_none() {
-                reopen_ticks += 1;
-                // Held exclusively: back within a second of the app letting go
-                let every = if reopen_ticks <= 50 || dev.held() { 5 } else { 50 };
-                if reopen_ticks % every == 1 {
-                    next = dev.reopen();
+            // The recording side stops before the device starts again
+            dev.detach();
+            let new_format = capture.format();
+            let new_mask = capture.channel_mask();
+            if source_changed((input_format, input_mask), (new_format, new_mask)) {
+                tracing::info!(
+                    "audio capture: format {} Hz {} ch {:?} (mask 0x{input_mask:x}) -> {} Hz {} ch {:?} (mask 0x{new_mask:x}), starting the pipeline anew",
+                    input_format.sample_rate,
+                    input_format.channels,
+                    input_format.sample_format,
+                    new_format.sample_rate,
+                    new_format.channels,
+                    new_format.sample_format
+                );
+                input_format = new_format;
+                input_mask = new_mask;
+                info.source_channels = new_format.channels as u32;
+                info.source_bits = (new_format.sample_format.bytes_per_sample() * 8) as u32;
+                let renewed = restart_pipeline(
+                    &mut pipeline,
+                    kind,
+                    &encoder_config,
+                    (input_format, input_mask),
+                    channels,
+                    &input,
+                    &*host,
+                );
+                if let Err(m) = renewed {
+                    inner.notify(StreamState::Error, m);
+                    lost_for_good = true;
+                    break;
                 }
-            } else if dev.on_recording_side() {
-                side_ticks += 1;
-                if side_ticks.is_multiple_of(5) {
-                    next = dev.device_free();
-                }
+                inner.stream_info(info.clone());
             }
-            if let Some(capture) = next {
-                // The recording side stops before the device starts again
-                dev.detach();
-                let new_format = capture.format();
-                let new_mask = capture.channel_mask();
-                if source_changed((input_format, input_mask), (new_format, new_mask)) {
-                    tracing::info!(
-                        "audio capture: format {} Hz {} ch {:?} (mask 0x{input_mask:x}) -> {} Hz {} ch {:?} (mask 0x{new_mask:x}), starting the pipeline anew",
-                        input_format.sample_rate,
-                        input_format.channels,
-                        input_format.sample_format,
-                        new_format.sample_rate,
-                        new_format.channels,
-                        new_format.sample_format
-                    );
-                    input_format = new_format;
-                    input_mask = new_mask;
-                    info.source_channels = new_format.channels as u32;
-                    info.source_bits = (new_format.sample_format.bytes_per_sample() * 8) as u32;
-                    let renewed = restart_pipeline(
-                        &mut pipeline,
-                        kind,
-                        &encoder_config,
-                        (input_format, input_mask),
-                        channels,
-                        &input,
-                        &*host,
-                    );
-                    if let Err(m) = renewed {
-                        inner.notify(StreamState::Error, m);
-                        lost_for_good = true;
-                        break;
-                    }
-                    inner.stream_info(info.clone());
-                }
-                dev.start(capture, &input);
-            }
+            dev.start(capture, &input);
+        }
+        if let Some(capture) = active.running() {
+            capture.set_audio_protection(
+                !headset.active() && inner.audio_protection.load(std::sync::atomic::Ordering::Relaxed),
+            );
         }
         // Not during a call, which stops the capture on purpose
         if !headset.active() && active.show_waiting(&mut info.source) {
@@ -3932,9 +3928,6 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 inner.notify(StreamState::Error, m);
                 lost_for_good = true;
                 break;
-            }
-            if was_in_call && !headset.active() {
-                reopen_ticks = 0;
             }
             if let Some(timer) = idle.as_mut() {
                 let eligible = !headset.active()
@@ -4039,7 +4032,6 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             };
             if let Some(a) = started.or_else(|| waiting_source(&current_source, format.sample_rate)) {
                 active = a;
-                reopen_ticks = 0;
             }
         }
         if needs_auto_reconnect(check) && !inner.reconnects(req.device) {
@@ -4976,7 +4968,7 @@ mod tests {
     fn sources_as_the_ui_shows_them() {
         assert_eq!(
             SourceRequest::TestTone.info(),
-            SourceInfo { kind: "tone", name: String::new(), waiting: false, unavailable: false }
+            SourceInfo { kind: "tone", name: String::new(), waiting: false, unavailable: false, pro_audio: false }
         );
         let app = SourceRequest::Application { exe: "Spotify.exe".into() }.info();
         assert_eq!((app.kind, app.name.as_str()), ("app", "Spotify.exe"));

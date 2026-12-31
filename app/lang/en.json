@@ -1957,6 +1957,8 @@
   "ui.update.unsigned": "This build can't update automatically. Get the new version from the release page.",
   "ui.update.from_source": "To update, build the new version from source.",
   "ui.update.open_releases": "Open release page",
+  "ui.settings.audio_protection": "Enhanced audio priority",
+  "ui.settings.audio_protection_hint": "May reduce audio dropouts when the PC is under heavy load.",
   "ui.settings.advanced": "Advanced",
   "ui.settings.developer_mode": "Developer mode",
   "ui.settings.developer_mode_hint": "For testing and troubleshooting. Adds the Tools and Developer screens and makes the log more detailed.",

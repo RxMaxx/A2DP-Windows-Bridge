@@ -12,6 +12,8 @@ pub mod audio_notify;
 pub mod audio_policy;
 pub mod authenticode;
 pub mod autostart;
+#[cfg(all(feature = "blood-pcm", target_arch = "x86_64"))]
+pub mod blood_pcm;
 pub mod bt_keys;
 pub mod bt_paired;
 pub mod bt_radios;

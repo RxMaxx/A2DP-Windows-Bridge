@@ -90,6 +90,8 @@ Double-clicking `build.bat` runs the first command. The other switches (debug bu
 
 The nRF5340 DK firmware for Auracast is a separate nRF Connect SDK project: see [tools/nrf5340-hci](tools/nrf5340-hci/README.md).
 
+On Windows x64, developers can also [test the optional Blood PCM converter](crates/processing/pipeline/blood/README.md).
+
 ## License
 
 The BlueCaster source code is dual-licensed under the **Apache License 2.0** ([LICENSE-APACHE](LICENSE-APACHE)) or the **MIT License** ([LICENSE-MIT](LICENSE-MIT)), at your option. See [LICENSE](LICENSE).

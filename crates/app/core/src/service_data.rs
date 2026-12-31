@@ -643,6 +643,7 @@ crossing! {
         theme => Crosses::Yes,
         start_with_windows => Crosses::Yes,
         start_minimized => Crosses::Yes,
+        audio_protection => Crosses::Yes,
         minimize_to_tray => Crosses::Yes,
         tray_click_opens_window => Crosses::Yes,
         flyout_with_quick_settings => Crosses::Yes,

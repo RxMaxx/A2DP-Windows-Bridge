@@ -310,4 +310,4 @@ own_driver: boolean,
  * ("Realtime", "High", "Above normal", "Normal", ...). Read only:
  * dev_debug.process_priority asks for one
  */
-core_priority: string, };
+core_priority: string, audio_protection: boolean, };

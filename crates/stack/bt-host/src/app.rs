@@ -304,6 +304,7 @@ pub(crate) struct HostApp {
     /// made, the last media packet sent, the last Number Of Completed
     /// Packets event
     can_send_asked: Option<Instant>,
+    media_started: Option<Instant>,
     last_media_sent: Option<Instant>,
     last_completed: Option<Instant>,
     /// SEP discovery in progress
@@ -503,6 +504,7 @@ impl HostApp {
             endpoints: HashMap::new(),
             can_send_requested: false,
             can_send_asked: None,
+            media_started: None,
             last_media_sent: None,
             last_completed: None,
             sep_sinks: 0,
@@ -1403,6 +1405,7 @@ impl HostApp {
         self.media_streaming.store(on, Ordering::Release);
         // Gaps are measured within one started stream
         self.can_send_asked = None;
+        self.media_started = on.then(Instant::now);
         self.last_media_sent = None;
         self.last_completed = None;
     }
@@ -1561,6 +1564,11 @@ impl HostApp {
                 if status == ERROR_CODE_SUCCESS {
                     if let Some(last) = self.last_media_sent.replace(now) {
                         self.stats.timing.send_gap_us.record_duration(now - last);
+                    } else if let Some(started) = self.media_started {
+                        tracing::info!(
+                            "media: first packet handed to the stack {} ms after START",
+                            (now - started).as_millis()
+                        );
                     }
                     self.stats.packets_sent.fetch_add(1, Ordering::Relaxed);
                     let bytes = payload.len() + if packet.rtp { RTP_HEADER_SIZE } else { 0 };

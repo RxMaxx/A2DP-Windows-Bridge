@@ -1864,6 +1864,8 @@
   "ui.update.unsigned": "このビルドは自動更新できません。新しいバージョンはリリースページから入手してください。",
   "ui.update.from_source": "更新するには、新しいバージョンをソースからビルドしてください。",
   "ui.update.open_releases": "リリースページを開く",
+  "ui.settings.audio_protection": "オーディオの優先度を上げる",
+  "ui.settings.audio_protection_hint": "PC の負荷が高いときの音切れを減らせる場合があります。",
   "ui.settings.advanced": "詳細設定",
   "ui.settings.developer_mode": "開発者モード",
   "ui.settings.developer_mode_hint": "テストやトラブルシューティング用です。ツール画面と開発者画面が追加され、ログがより詳しくなります。",

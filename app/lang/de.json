@@ -1864,6 +1864,8 @@
   "ui.update.unsigned": "Dieser Build kann nicht automatisch aktualisiert werden. Laden Sie die neue Version von der Release-Seite herunter.",
   "ui.update.from_source": "Bauen Sie zum Aktualisieren die neue Version aus dem Quellcode.",
   "ui.update.open_releases": "Release-Seite öffnen",
+  "ui.settings.audio_protection": "Erhöhte Audiopriorität",
+  "ui.settings.audio_protection_hint": "Kann Aussetzer verringern, wenn der PC stark ausgelastet ist.",
   "ui.settings.advanced": "Erweitert",
   "ui.settings.developer_mode": "Entwicklermodus",
   "ui.settings.developer_mode_hint": "Zum Testen und zur Fehlersuche. Fügt die Seiten „Tools“ und „Entwickler“ hinzu und protokolliert ausführlicher.",

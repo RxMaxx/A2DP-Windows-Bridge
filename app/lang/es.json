@@ -1864,6 +1864,8 @@
   "ui.update.unsigned": "Esta compilación no se puede actualizar automáticamente. Descargue la nueva versión desde la página de versiones.",
   "ui.update.from_source": "Para actualizar, compile la nueva versión desde el código fuente.",
   "ui.update.open_releases": "Abrir la página de versiones",
+  "ui.settings.audio_protection": "Mayor prioridad de audio",
+  "ui.settings.audio_protection_hint": "Puede reducir los cortes de audio cuando el PC está muy cargado.",
   "ui.settings.advanced": "Avanzado",
   "ui.settings.developer_mode": "Modo de desarrollador",
   "ui.settings.developer_mode_hint": "Para pruebas y diagnóstico. Añade las pantallas Herramientas y Desarrollador y hace el registro más detallado.",

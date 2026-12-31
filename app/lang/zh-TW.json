@@ -1864,6 +1864,8 @@
   "ui.update.unsigned": "此組建無法自動更新。請從發行頁面取得新版本。",
   "ui.update.from_source": "若要更新，請從原始碼建置新版本。",
   "ui.update.open_releases": "開啟發行頁面",
+  "ui.settings.audio_protection": "提高音訊優先順序",
+  "ui.settings.audio_protection_hint": "電腦負載較高時，可能有助於減少斷音。",
   "ui.settings.advanced": "進階",
   "ui.settings.developer_mode": "開發人員模式",
   "ui.settings.developer_mode_hint": "用於測試與疑難排解。會加入「工具」和「開發者」畫面，並記錄更詳細的資訊。",

@@ -1864,6 +1864,8 @@
   "ui.update.unsigned": "此版本无法自动更新。请从发布页面获取新版本。",
   "ui.update.from_source": "如需更新，请从源代码构建新版本。",
   "ui.update.open_releases": "打开发布页面",
+  "ui.settings.audio_protection": "提高音频优先级",
+  "ui.settings.audio_protection_hint": "电脑负载较高时，可能有助于减少断音。",
   "ui.settings.advanced": "高级",
   "ui.settings.developer_mode": "开发者模式",
   "ui.settings.developer_mode_hint": "用于测试和故障排除。添加“工具”和“开发者”页面，并记录更详细的日志。",
