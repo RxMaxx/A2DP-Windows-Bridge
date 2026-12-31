@@ -317,6 +317,7 @@ fn the_systems_own_microphone_needs_no_cable_and_no_choice() {
         assert!(!v.loops && !v.plays_default);
         assert_eq!(view(profiles, None).chosen, "");
     }
+    assert_eq!(view(vec![profile.clone()], Some(&own)).adapter_limit, None, "no adapter to tell of");
     // Another output chosen before stays the choice
     let v = view(vec![Profile { mic_device_id: "spk".into(), ..profile }], Some(&own));
     assert_eq!((v.chosen.as_str(), v.options.len()), ("spk", 2));

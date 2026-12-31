@@ -165,7 +165,7 @@ impl VoiceEncoder {
             let u = pcm.stats();
             tracing::debug!(
                 "voice link: uplink {}: {} frames, {} samples, {} bytes; capture {} samples, {} zeros, {} underruns, \
-                 {} overflow, {} dropped / {} repeated (drift), queue {}",
+                 {} overflow, {} left out (late), speed {:+} ppm, queue {}",
                 self.codec.name(),
                 self.stats.frames,
                 self.stats.samples,
@@ -175,7 +175,7 @@ impl VoiceEncoder {
                 u.underruns,
                 u.overflow,
                 u.dropped,
-                u.duplicated,
+                u.speed_ppm,
                 pcm.queued()
             );
         }
@@ -504,6 +504,8 @@ mod tests {
     fn encode(codec: VoiceCodec, pcm: &[i16], packet: usize) -> Vec<u8> {
         let rate = codec.rate();
         let (mut sink, mut uplink) = UplinkSink::new(rate, 200);
+        // The decoded sound is compared with `pcm` sample by sample
+        uplink.hold_speed();
         let fmt = Format { sample_rate: rate, channels: 1, sample_format: SampleFormat::I16 };
         let block = rate as usize / 100;
         let mut pos = 0;
@@ -511,8 +513,7 @@ mod tests {
         let mut stream = Vec::new();
         let mut buf = vec![0u8; packet];
         // The bytes of all but the last 40 ms: the queue never runs low (no
-        // drift correction, no underrun zeros, which mSBC's decoder would
-        // count as lost frames)
+        // underrun zeros, which mSBC's decoder would count as lost frames)
         let bytes_per_sample = match codec {
             VoiceCodec::Cvsd => 2.0,
             VoiceCodec::Msbc => 0.5,
@@ -520,10 +521,8 @@ mod tests {
         };
         let total = ((pcm.len() - rate as usize / 25) as f64 * bytes_per_sample) as usize;
         while stream.len() < total {
-            // To where the drift control keeps the level after priming
-            // (prefill + half the tolerance): then it has nothing to do. A
-            // packet longer than a frame takes two frames now and then, the
-            // second one a frame lower.
+            // Enough to start. A packet longer than a frame takes two frames
+            // now and then, the second one a frame lower.
             let extra = if codec != VoiceCodec::Cvsd && packet > h2::FRAME_LEN { codec.frame_samples() } else { 0 };
             let level = (rate * (crate::uplink::PREFILL_MS + crate::uplink::TOLERANCE_MS / 2) / 1000) as usize + extra;
             while uplink.queued() < level && pos < pcm.len() {
@@ -536,7 +535,7 @@ mod tests {
             stream.extend_from_slice(&buf);
         }
         let s = uplink.stats();
-        assert_eq!((s.underruns, s.dropped, s.duplicated), (0, 0, 0), "{s:?}");
+        assert_eq!((s.underruns, s.speed_ppm), (0, 0), "{s:?}");
         stream
     }
 
@@ -638,12 +637,10 @@ mod tests {
 
     #[test]
     fn cvsd_is_little_endian_pcm() {
-        let pcm: Vec<i16> = (0..1000).map(|i| i * 7 - 3000).collect();
-        let stream = encode(VoiceCodec::Cvsd, &pcm, 60);
-        // After the uplink's prefill (zeros) the samples follow as they were
-        let lead = stream.as_chunks::<2>().0.iter().take_while(|b| **b == [0, 0]).count();
-        let first = 2 * lead;
-        assert_eq!(&stream[first..first + 4], &[0x48, 0xF4, 0x4F, 0xF4]);
+        let stream = encode(VoiceCodec::Cvsd, &[0x1234; 1000], 60);
+        // Once the fade at the start is through the filter
+        let settled = stream[stream.len() - 100..].as_chunks::<2>().0;
+        assert!(settled.iter().all(|s| (i16::from_le_bytes(*s) - 0x1234).abs() <= 1), "{settled:?}");
     }
 
     #[test]

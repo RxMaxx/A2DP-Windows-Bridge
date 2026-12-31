@@ -14,7 +14,7 @@ mod voice;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bt_api::{
     A2dpSetup, A2dpSource as _, BusyStart, Button, CapsObserver, ConfigureError, ConnectFailure, EndpointDef, Host,
@@ -254,6 +254,23 @@ fn more_headphones_have_a_queue_and_a_volume_of_their_own() {
     assert!(!host.output_link(slot).connected && !host.check_disconnected());
     host.output_close(slot);
     assert!(!host.output_link(slot).used);
+}
+
+/// Headphones that accept the connection and never go on do not hold up the
+/// others' next try
+#[test]
+fn more_headphones_that_do_not_finish_connecting_are_given_up() {
+    use bt_api::Outputs as _;
+    let fake = Fake::new(Behaviour { stays_silent: 1, ..paired() });
+    let host = try_start(&fake, config()).unwrap();
+    let begun = Instant::now();
+    let failure = host.output_connect_within(HEADPHONES, true, Duration::from_millis(500)).err();
+    assert_eq!(failure, Some(bt_api::ConnectFailure::NoAnswer));
+    assert!(begun.elapsed() >= Duration::from_millis(500));
+    until("the link's end", || !fake.world().has_link());
+    // The slot is free, and the next try finds them ready
+    let out = host.output_connect(HEADPHONES, true).ok().unwrap();
+    assert!(out.slot == 0 && host.output_link(0).connected);
 }
 
 #[test]
@@ -780,7 +797,9 @@ fn channels_change_while_the_media_rests() {
         let t = bt_api::media_tuning::MediaTuning { leave_bad_channels: on, ..Default::default() };
         bt_api::media_tuning::set(t);
     };
-    for (rtl8761bu, developer) in [(true, true), (true, false), (false, true)] {
+    let mut rounds = vec![(true, true), (true, false), (false, true)];
+    let mut slow = 0;
+    while let Some((rtl8761bu, developer)) = rounds.pop() {
         switch(developer);
         let fake = Fake::new(Behaviour { channels: Some((1, FEWER)), ..paired() });
         let mut config = HostConfig { rtl8761bu, ..config() };
@@ -798,6 +817,7 @@ fn channels_change_while_the_media_rests() {
         assert!(media.send(&packet(true)));
         until("the second packet", || fake.world().media == 2);
         let before = fake.world().commands.len();
+        let rest = Instant::now();
         host.set_afh_policy("1");
         let since = |c: u16| fake.world().commands[before..].contains(&c);
         if !(rtl8761bu && developer) {
@@ -809,11 +829,21 @@ fn channels_change_while_the_media_rests() {
         assert!(!since(CLASSIFY));
         assert!(media.send(&packet(true)));
         fake.world().gives_credits();
+        // The media rests 150 ms at most. A machine that took longer to get
+        // here shows nothing about the order: once more
+        if rest.elapsed() > Duration::from_millis(100) {
+            slow += 1;
+            assert!(slow < 20, "the machine is too slow for the rest");
+            host.shutdown();
+            rounds.push((rtl8761bu, developer));
+            continue;
+        }
         until("the channels", || since(CLASSIFY));
-        assert_eq!(fake.world().media, 2, "the media rests");
         until("the media goes on", || fake.world().media == 3);
         let w = fake.world();
         let told = w.commands[before..].iter().position(|&o| o == CLASSIFY).unwrap();
+        // Read where the command arrived: by now the media may have gone on
+        assert_eq!(w.media_before[before + told], 2, "the media rests");
         assert!(w.commands[before + told..].contains(&READ_MAP));
         drop(w);
         assert_eq!(host.stats().queue_drops.load(Ordering::Relaxed), 0);

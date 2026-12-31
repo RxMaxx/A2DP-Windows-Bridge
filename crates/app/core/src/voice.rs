@@ -747,8 +747,8 @@ impl MicOutput {
             MicOutput::Device(o) => {
                 let s = o.stats().unwrap_or_default();
                 format!(
-                    "render {} frames, {} underruns, {} overflow, {} dropped / {} repeated",
-                    s.frames_written, s.underruns, s.overflow, s.dropped, s.duplicated
+                    "render {} frames, {} underruns, {} overflow, {} left out (late), speed {:+} ppm",
+                    s.frames_written, s.underruns, s.overflow, s.dropped, s.ratio_ppm
                 )
             }
             MicOutput::Wav(_) => "to a file".into(),
@@ -1023,9 +1023,8 @@ impl VoiceLink {
 
     /// The uplink capture into the link's capture counters, as A2DP's
     /// capture counts: frames captured, silence sent for want of audio, and
-    /// frames lost for want of room. Not the drift control's drops: they
-    /// only correct the capture clock against the link's, all through a
-    /// call, and would show the link as "PC busy".
+    /// frames lost for want of room. Not the ones left out at the start,
+    /// which nobody misses.
     fn count_uplink(&mut self) {
         let Some(now) = self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| p.uplink.stats()) else {
             return;
@@ -1087,7 +1086,7 @@ impl VoiceLink {
             let u = tx.as_ref().map(|p| p.uplink.stats()).unwrap_or_default();
             let r = Ordering::Relaxed;
             tracing::info!(
-                "voice: {} link down after {} s: sent {} bytes (uplink {} underruns, {} dropped / {} repeated), \
+                "voice: {} link down after {} s: sent {} bytes (uplink {} underruns, {} left out (late), speed {:+} ppm), \
                  received {} packets ({} bad, {} concealed), microphone {}, {}; frames: stream at byte {} of a frame \
                  when they started, put on a boundary {} time(s), {} packet(s) of zeros while busy",
                 codec.name(),
@@ -1095,7 +1094,7 @@ impl VoiceLink {
                 e.map_or(0, |e| e.bytes),
                 u.underruns,
                 u.dropped,
-                u.duplicated,
+                u.speed_ppm,
                 d.map_or(0, |d| d.packets),
                 d.map_or(0, |d| d.bad_packets),
                 d.map_or(0, |d| d.concealed),

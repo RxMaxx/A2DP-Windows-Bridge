@@ -302,7 +302,7 @@ Unter Linux müssen Sie keinen Treiber installieren. BlueCaster kann einen Adapt
 Beginnen Sie mit dem Treiber des Systems, denn er funktioniert mit den meisten Adaptern. Haben Sie beides eingerichtet, richtet sich die Wahl nach dem Chip des Adapters:
 
 - **Der Chip braucht keine Firmware:** BlueCaster verwendet den Adapter direkt.
-- **Der Chip braucht Firmware:** BlueCaster verwendet den Treiber des Systems, der die Firmware bereits geladen hat. Um mit einem solchen Adapter das Headset-Mikrofon zu nutzen, fügen Sie `--adapter-way direct` hinzu.
+- **Der Chip braucht Firmware:** BlueCaster verwendet den Treiber des Systems, der die Firmware bereits geladen hat. Um mit einem solchen Adapter das Headset-Mikrofon zu nutzen, stellen Sie **Adapter > Adapterzugriff** auf **Direkt** oder fügen Sie `--adapter-way direct` hinzu.
 
 LE Audio wurde bisher mit keiner der beiden Arten an echten Adaptern getestet.
 
@@ -419,7 +419,7 @@ Während BlueCaster im Hintergrund läuft, können andere Programme es über sei
 
 ### Den Adapter auswählen {#linux-choose-adapter}
 
-Hat Ihr Computer mehrere Adapter, wählen Sie mit `-u` einen aus. Mit `--adapter-way` legen Sie fest, wie BlueCaster den Adapter verwendet. Beide Optionen funktionieren mit `--cli` und auch, wenn BlueCaster [im Hintergrund läuft](integration#socket).
+Hat Ihr Computer mehrere Adapter, wählen Sie mit `-u` einen aus. Mit `--adapter-way` oder im Fenster unter **Adapter > Adapterzugriff** legen Sie fest, wie BlueCaster den Adapter verwendet. Beide Befehlszeilenoptionen funktionieren mit `--cli` und auch, wenn BlueCaster [im Hintergrund läuft](integration#socket).
 
 | Option | Wirkung |
 |:--|:--|

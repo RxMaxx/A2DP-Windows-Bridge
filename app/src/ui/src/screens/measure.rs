@@ -444,6 +444,10 @@ impl Measure {
     /// The settings changed: the averages start again (the log gets the
     /// last of them and the new settings)
     fn follow_settings(&mut self, cx: &mut Context<Self>) {
+        // Without the core's state the stream only seems to have stopped
+        if app::core(cx).read(cx).snap().is_none() {
+            return;
+        }
         let lines = self.settings_lines(cx);
         let key = lines.join("\n");
         if key == self.settings_key {
@@ -1654,5 +1658,33 @@ impl Render for Measure {
         let mic = self.mic_section(cx);
         let b = self.wav_section(&signal, cx);
         div().flex().flex_col().gap(theme::S4).child(a).child(spectrum).child(mic).child(b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use super::Measure;
+    use crate::testing::{Harness, snapshot};
+
+    /// The averages start again when what is measured changed, which a
+    /// connection without a state yet does not tell
+    #[gpui_kit::test]
+    fn the_averages_go_on_over_a_new_connection(cx: &mut TestAppContext) {
+        let mut state = snapshot();
+        state["stream"]["state"] = "connecting".into();
+        let mut h = Harness::start(cx, state);
+        let (_, m) = h.open(cx, |window, cx| cx.new(|cx| Measure::new(window, cx)));
+        let key = |cx: &mut TestAppContext| {
+            m.update(cx, |m, cx| {
+                m.follow_settings(cx);
+                m.settings_key.clone()
+            })
+        };
+        let before = key(cx);
+        assert!(!before.is_empty());
+        h.reconnect(cx);
+        assert_eq!(key(cx), before);
     }
 }

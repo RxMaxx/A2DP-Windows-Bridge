@@ -88,7 +88,7 @@ fn the_encoder_sends_the_test_tone_mix() {
         let mut packet = [0u8; 60];
         let bytes_per_s = if codec == VoiceCodec::Cvsd { 2 * rate as usize } else { 8000 };
         while stream.len() < 2 * bytes_per_s {
-            while uplink.queued() < rate as usize * 30 / 1000 {
+            while uplink.queued() < rate as usize * 40 / 1000 {
                 let mut bytes = Vec::with_capacity(block * 8);
                 for i in n..n + block {
                     let t = i as f64 / f64::from(rate);
@@ -114,8 +114,10 @@ fn the_encoder_sends_the_test_tone_mix() {
         } else {
             decode(codec, &stream)
         };
-        let tail = &pcm[rate as usize / 2..];
-        let (a, b) = (tone_share(tail, rate, 1000.0), tone_share(tail, rate, 1500.0));
+        // In blocks of 20 ms: the uplink plays up to 0.5 % faster or slower
+        let blocks: Vec<&[i16]> = pcm[rate as usize / 2..].chunks_exact(rate as usize / 50).collect();
+        let share = |hz| blocks.iter().map(|b| tone_share(b, rate, hz)).sum::<f64>() / blocks.len() as f64;
+        let (a, b) = (share(1000.0), share(1500.0));
         assert!(a > 0.4 && b > 0.4 && a + b > 0.9, "{codec:?}: 1 kHz {a:.3}, 1.5 kHz {b:.3}");
     }
 }

@@ -1004,6 +1004,10 @@ impl CodecTest {
     /// in use keeps the tester in step with the live connection, so it never
     /// tests a different device than the one playing.
     fn pick_default_device(&mut self, cx: &Context<Self>) {
+        // Without a state (a new connection) the chosen one is not gone
+        if self.core.read(cx).snap().is_none() {
+            return;
+        }
         let devices = self.devices(cx);
         if devices.iter().any(|(a, _)| a.eq_ignore_ascii_case(&self.device)) {
             return;
@@ -2721,8 +2725,28 @@ impl Render for CodecTest {
 
 #[cfg(test)]
 mod tests {
-    use super::{ForceOutcome, outcome_override};
+    use super::{CodecTest, ForceOutcome, outcome_override};
+    use crate::testing::{Harness, device, snapshot};
+    use gpui_kit::{AppContext as _, TestAppContext};
     use ipc::CodecVerdict;
+
+    /// The chosen headphones stay over a new connection, which lists no
+    /// device at first; one that is gone gives way to the first
+    #[gpui_kit::test]
+    fn the_chosen_device_stays_over_a_new_connection(cx: &mut TestAppContext) {
+        let (one, two) = ("00:A2:D0:00:00:01", "00:A2:D0:00:00:02");
+        let mut state = snapshot();
+        state["devices"] = serde_json::json!([device(one, "One"), device(two, "Two")]);
+        let mut h = Harness::start(cx, state.clone());
+        let (_, t) = h.open(cx, |window, cx| cx.new(|cx| CodecTest::new(window, cx)));
+        t.update(cx, |t, _| t.device = two.into());
+        h.reconnect(cx);
+        h.push(cx, state.clone());
+        assert_eq!(t.read_with(cx, |t, _| t.device.clone()), two);
+        state["devices"] = serde_json::json!([device(one, "One")]);
+        h.push(cx, state);
+        assert_eq!(t.read_with(cx, |t, _| t.device.clone()), one);
+    }
 
     #[test]
     fn a_refused_or_wrong_codec_is_failed_an_inconclusive_one_is_not() {

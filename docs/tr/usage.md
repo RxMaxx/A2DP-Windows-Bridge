@@ -405,6 +405,7 @@ Linux'ta Windows'a göre şunlar farklıdır:
 - **Güncelleştirmeler:** BlueCaster yeni sürümleri bildirir ancak yükleyemez. Yeni paketleri sürüm sayfasından indirin. Sisteminiz için paket yoksa paketleri kendiniz derleyin. Ardından [paketleri yükleyin](setup#linux-package).
 - **Ayarlar klasörü:** BlueCaster ayarlarını `~/.config/bluecaster` klasöründe saklar.
 - **Sürücüler:** Linux'ta sürücü gerekmez. Bu nedenle BlueCaster'da sürücü düğmeleri bulunmaz ve Windows'taki eşleştirmeler içe aktarılamaz.
+- **Bağdaştırıcı erişimi:** **Bağdaştırıcılar** bölümünde, BlueCaster'ın bağdaştırıcıyı doğrudan mı yoksa sistem sürücüsüyle mi kullanacağını seçin. **Otomatik**, seçtiği yolu parantez içinde gösterir. İki yolun karşılaştırması için [Kurulum](setup#linux) sayfasına bakın.
 - **Mikrofon:** Uygulamanızda mikrofon olarak **BlueCaster Microphone** cihazını seçin. Kulaklığın mikrofonu yalnızca bir uygulama kayıt yaparken açılır. BlueCaster'ın [bağdaştırıcıya doğrudan erişmesi](setup#linux-microphone) gerekir.
 - **Kısayol tuşları:** Masaüstünüzün, uygulamaların kısayol kaydetmesine izin vermesi gerekir. GNOME ve KDE Plasma'nın güncel sürümleri buna izin verir. Diğer masaüstlerinde **Ayarlar** bölümünde **Kısayollar** sekmesi bulunmaz. Win yerine Super kullanılır. Masaüstünüz kısayolları onaylamanızı isteyebilir. Kısayolları masaüstünüzün ayarlarından da değiştirebilirsiniz.
 
@@ -647,7 +648,7 @@ Akış sırasında Giriş ekranındaki ve bildirim alanı penceresindeki **Ses d
 Akış sırasında kulaklığın çal/duraklat, sonraki, önceki ve durdur düğmeleri bilgisayardaki çalmayı denetler. BlueCaster bu düğmeleri Windows'a medya tuşları olarak iletir. Medya tuşları, Windows medya denetimlerinde gösterilen uygulamaya gider.
 
 - Çal ve duraklat düğmelerinin ikisi de Windows Çal/Duraklat tuşu gibi çalışır.
-- İleri sarma / geri sarma için Windows'ta medya tuşu olmadığından bu düğmeler yok sayılır.
+- İleri ve geri sarma için Windows'ta medya tuşu yoktur. Sarma düğmeleri yalnızca LE Audio kulaklıklarla ve sarmayı destekleyen uygulamalarda çalışır.
 - Düğmeleri kapatmak için, örneğin başka bir program da medya tuşlarına tepki veriyorsa, **Ses cihazları > Çalmayı ses cihazının düğmeleriyle denetle** ayarını kullanın.
 - Düğmeler, neredeyse tüm kulaklıklarda bulunan AVRCP'yi gerektirir.
 

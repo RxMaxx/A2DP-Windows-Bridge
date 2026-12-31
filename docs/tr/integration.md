@@ -112,7 +112,7 @@ Her iki yöndeki her ileti tek bir çerçevedir:
    {"type": "welcome", "protocol": 1, "server": "bluecaster-core/3.1.9", "features": ["rfcomm", "media_button", "tool_controls", ...]}
    {"type": "reject", "reason": "protocol 2 not supported (core speaks 1)"}
    ```
-3. Çekirdek, durumunun tamamını içeren bir `snapshot` ve ardından `event` iletileri gönderir.
+3. Çekirdek hazır olduğunda, durumunun tamamını içeren bir `snapshot` ve ardından `event` iletileri gönderir. Çekirdek yeni başlatıldıysa bu birkaç saniye sürebilir. İstek göndermeden önce `snapshot` iletisini bekleyin.
 
 Protokol sürümü tam olarak eşleşmelidir. Geriye dönük uyumlu eklemeler ise `features` içinde duyurulur (bkz. [Uyumluluk](#compatibility)).
 
@@ -438,6 +438,7 @@ Bu yöntemlerde uyumsuz bir değişiklik olursa `"tool_controls"` yerine yeni bi
 - **Bilinmeyen istekler.** Çekirdeğin okuyamadığı bir isteğe (bilinmeyen yöntem, hatalı parametreler) `ipc.bad_request` hatasıyla yanıt verilir ve bağlantı açık kalır.
   - 2.0.2-beta.10'dan eski çekirdekler bunun yerine bağlantıyı kapatır.
   - Okunamayan diğer tüm çerçeveler bağlantıyı kapatır.
+- **Başlatma sırasındaki istekler.** `snapshot` gelmeden önce her istemcinin, toplamı 256 KiB'ı aşmamak üzere en fazla 16 isteği bekleyebilir. Çekirdek, bu sınırı aşan isteklere `ipc.busy` hatasıyla yanıt verir. Tek başına 256 KiB'tan büyük bir istek bu hatayı almaz; çekirdek bu isteği başlatma tamamlandıktan sonra yanıtlar.
 - **Yeni alanlar.** Çekirdek zamanla duruma ve olaylara yeni alanlar ekler.
   - Bilinmeyen alanları yok sayın ve bir iletiyi bu alanlar yüzünden reddetmeyin.
   - Yeni olay türleri de aynı şekilde eklenir: `kind` değerini tanımadığınız olayları atlayın.

@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use session_host::shell::{BalloonModel, ToCore, TrayModel, UiPage};
 
+use crate::running::Starting;
 use crate::state::{BalloonRequest, CoreState, TrayView};
 use crate::tray_menu::{TrayCore, first_view, tray_action, tray_model};
 
@@ -48,6 +49,7 @@ pub(crate) fn service_data_arg(args: &[String]) -> Option<Result<std::path::Path
 /// Service mode, before anything reads a path: the folder of
 /// `--service-data` created for the service's account alone
 /// (win_sys::acl), then made the data root. Some(exit code): it cannot run.
+/// The log is not there yet: [`log_moved_aside`] follows once it is.
 pub(crate) fn enter_service_mode(args: &[String]) -> Option<i32> {
     let dir = match service_data_arg(args)? {
         Ok(d) => d,
@@ -57,15 +59,86 @@ pub(crate) fn enter_service_mode(args: &[String]) -> Option<i32> {
             return Some(2);
         }
     };
-    if let Err(e) = win_sys::acl::create_service_dir(&dir) {
-        win_sys::console::attach_parent();
-        eprintln!("cannot prepare the service data folder: {e}");
-        return Some(1);
+    let as_system = win_sys::pipe::current_user_sid().is_ok_and(|s| s == win_sys::acl::SYSTEM_SID);
+    match win_sys::acl::create_service_dir(&dir) {
+        Ok(moved) => {
+            // Only what the service itself does goes into Windows' log
+            if as_system {
+                tell_moved_aside(&dir, &moved);
+            } else if moved.any() {
+                let _ = bluecaster_core::service_data::note_set_aside(&dir, &moved.to);
+            }
+            *MOVED_ASIDE.lock().unwrap_or_else(|e| e.into_inner()) = Some(moved);
+        }
+        Err(e) => {
+            let what = data_folder_error(&dir, &e);
+            win_sys::console::attach_parent();
+            eprintln!("{what}");
+            // The service has no console, and no log without its folder
+            if as_system {
+                win_sys::environment::write_error_event("BlueCaster", &what);
+            }
+            return Some(1);
+        }
     }
     bluecaster_core::paths::set_service_data(dir);
+    // Also when the service mode is started by hand (else os::install did)
+    crate::os::use_signed_firmware();
     // The pairing keys are the service account's from here on
     win_sys::dpapi::use_service_scope();
     None
+}
+
+/// What the service's folder held and [`enter_service_mode`] did not trust
+static MOVED_ASIDE: std::sync::Mutex<Option<win_sys::acl::MovedAside>> = std::sync::Mutex::new(None);
+
+/// The service's data in `root` was moved aside: said in Windows'
+/// Application log, for administrators, and in the window (a note in `root`)
+pub(crate) fn tell_moved_aside(root: &std::path::Path, moved: &win_sys::acl::MovedAside) {
+    if !moved.any() {
+        return;
+    }
+    win_sys::environment::write_error_event("BlueCaster", &moved_aside_text(moved));
+    if let Err(e) = bluecaster_core::service_data::note_set_aside(root, &moved.to) {
+        tracing::warn!("service data: the window cannot say that data was moved aside ({})", e.kind());
+    }
+}
+
+fn moved_aside_text(moved: &win_sys::acl::MovedAside) -> String {
+    let to: Vec<String> = moved.to.iter().map(|p| p.display().to_string()).collect();
+    format!(
+        "Another account could change some of the BlueCaster service's data, so BlueCaster moved that data to {} and \
+         no longer uses it. If devices, keyboards or settings are missing, set them up again. Adapters keep their \
+         current driver. To return an adapter to Windows, open BlueCaster and choose Restore original driver on the \
+         Adapters page.",
+        to.join(" and ")
+    )
+}
+
+/// Why the service cannot use its data folder, and what an administrator
+/// can do about it
+fn data_folder_error(dir: &std::path::Path, e: &std::io::Error) -> String {
+    let dir = dir.display();
+    if e.kind() == std::io::ErrorKind::InvalidInput {
+        return format!("BlueCaster's data folder {dir} is a link. Delete the link, then start BlueCaster again.");
+    }
+    format!(
+        "BlueCaster cannot secure its data folder {dir} ({e}). Rename or delete the folder, then start BlueCaster again."
+    )
+}
+
+fn log_moved_aside() {
+    let moved = MOVED_ASIDE.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    if moved.folder {
+        tracing::warn!(
+            "service data: other accounts could change the folder, so it was moved aside and the service starts with a new one"
+        );
+    } else if moved.any() {
+        tracing::warn!(
+            "service data: other accounts could change {} files or folders, so these were moved aside",
+            moved.items
+        );
+    }
 }
 
 /// How long the move waits for the agent that just connected
@@ -285,9 +358,11 @@ pub(crate) fn run_with(args: &[String], running: Option<Running>) -> i32 {
         tracing::error!("headless: {} is a test switch of debug builds", crate::agent::TEST_SHELL_ARG);
         return 2;
     }
-    if std::env::var_os(crate::agent::TEST_SESSIONS_VAR).is_some() && !crate::agent::TEST_SWITCHES {
-        tracing::error!("headless: {} is a test switch of debug builds", crate::agent::TEST_SESSIONS_VAR);
-        return 2;
+    for var in [crate::agent::TEST_SESSIONS_VAR, crate::agent::TEST_START_DELAY_VAR] {
+        if std::env::var_os(var).is_some() && !crate::agent::TEST_SWITCHES {
+            tracing::error!("headless: {var} is a test switch of debug builds");
+            return 2;
+        }
     }
     crate::resident::run_at_full_speed();
     let _instance = match win_sys::single_instance::SingleInstance::acquire(&ipc::core_mutex_name()) {
@@ -318,16 +393,57 @@ pub(crate) fn run_with(args: &[String], running: Option<Running>) -> i32 {
     }
     tracing::info!("headless: the tray is the session agent's");
 
+    // Before the adapters are read: a client finds the core at once
+    static IPC_FAILED: OnceLock<()> = OnceLock::new();
+    let (start, starting) = Starting::new();
+    crate::running::spawn_ipc(starting, move |state| async move {
+        if watches_v1 {
+            tokio::spawn(crate::resident::watch_v1(state.clone()));
+        }
+        if !holds_old_core_mutex {
+            tokio::spawn(crate::resident::hold_old_core_mutex());
+        }
+        let quit = state.clone();
+        // Service mode: one pipe for every user, and the request rules
+        // (crate::rules)
+        let served = if bluecaster_core::paths::service_mode() {
+            crate::server::serve_service(state, ipc::service_pipe_name()).await
+        } else {
+            let (name, old_name) = match win_sys::pipe::current_user_sid() {
+                Ok(sid) => (ipc::pipe_name(&sid), ipc::old_pipe_name(&sid)),
+                Err(e) => {
+                    tracing::error!("cannot read the user SID: {e}");
+                    return;
+                }
+            };
+            crate::server::serve(state, name, old_name).await
+        };
+        if let Err(e) = served {
+            tracing::error!("IPC server: {e}");
+            let _ = IPC_FAILED.set(());
+            // As for Exit, once there is a core to end
+            if let Some(state) = quit.ready().await {
+                state.quit();
+            }
+        }
+    });
+
     let (tx, rx) = mpsc::channel();
     let config_dir = bluecaster_core::paths::config_dir();
     if let Some(note) = bluecaster_core::paths::take_folder_note() {
         tracing::info!("{note}");
     }
+    log_moved_aside();
     // Service mode: the user's data comes with the first agent (nobody may
     // be signed in yet); what the service writes until then is replaceable
     let service_mode = bluecaster_core::paths::service_mode();
     if service_mode && let Err(e) = bluecaster_core::service_data::note_pending(&config_dir) {
         tracing::warn!("migration: the folder's files were not recorded ({})", e.kind());
+    }
+    if crate::agent::TEST_SWITCHES
+        && let Some(ms) = std::env::var(crate::agent::TEST_START_DELAY_VAR).ok().and_then(|v| v.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
     }
     let service = crate::running::service(config_dir, tx);
     // Keyboards and mice: through the input helper (as SYSTEM on every
@@ -383,35 +499,7 @@ pub(crate) fn run_with(args: &[String], running: Option<Running>) -> i32 {
     if !service_mode {
         state.resume_last_session();
     }
-    static IPC_FAILED: OnceLock<()> = OnceLock::new();
-    crate::running::spawn_ipc(state.clone(), move |state| async move {
-        if watches_v1 {
-            tokio::spawn(crate::resident::watch_v1(state.clone()));
-        }
-        if !holds_old_core_mutex {
-            tokio::spawn(crate::resident::hold_old_core_mutex());
-        }
-        let quit = state.clone();
-        // Service mode: one pipe for every user, and the request rules
-        // (crate::rules)
-        let served = if bluecaster_core::paths::service_mode() {
-            crate::server::serve_service(state, ipc::service_pipe_name()).await
-        } else {
-            let (name, old_name) = match win_sys::pipe::current_user_sid() {
-                Ok(sid) => (ipc::pipe_name(&sid), ipc::old_pipe_name(&sid)),
-                Err(e) => {
-                    tracing::error!("cannot read the user SID: {e}");
-                    return;
-                }
-            };
-            crate::server::serve(state, name, old_name).await
-        };
-        if let Err(e) = served {
-            tracing::error!("IPC server: {e}");
-            let _ = IPC_FAILED.set(());
-            quit.quit();
-        }
-    });
+    start.done(&state);
     // Not in service mode: the window looks for updates of the app, and the
     // set-up tool updates the service. The check also saves the settings
     // (its date) from the copy in memory, which at this point may still be
@@ -498,5 +586,20 @@ mod tests {
         assert!(t.set_closed(true) && t.closed());
         assert!(!t.set_closed(true), "already closed");
         assert!(t.set_closed(false) && !t.closed());
+    }
+
+    /// Windows' log and the window both name the folder
+    #[test]
+    fn data_moved_aside_is_told_with_its_place() {
+        let base = std::env::temp_dir().join(format!("bc-aside-{}", std::process::id()));
+        let (root, to) = (base.join("data"), base.join("data.untrusted-1"));
+        for d in [&root, &to] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let moved = win_sys::acl::MovedAside { folder: true, items: 0, to: vec![to.clone()] };
+        assert!(moved_aside_text(&moved).contains(&*to.to_string_lossy()));
+        bluecaster_core::service_data::note_set_aside(&root, &moved.to).unwrap();
+        assert_eq!(bluecaster_core::service_data::set_aside(&root), [to.display().to_string()]);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

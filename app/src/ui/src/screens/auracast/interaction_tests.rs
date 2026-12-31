@@ -204,3 +204,31 @@ fn the_forms_first_columns_line_up(cx: &mut TestAppContext) {
     }
     assert!(latency.left() > quality.right());
 }
+
+/// A connection that breaks for a moment has no state in between, which is
+/// not the end of the broadcast: it stays the one started here, so the form
+/// stays locked while it comes up again, and its error shows
+#[gpui_kit::test]
+fn a_broadcast_stays_ours_over_a_new_connection(cx: &mut TestAppContext) {
+    let (mut h, w, view) = open(cx, false);
+    h.on(cx, w, |window, cx| window.click("auracast-start", cx));
+    let session = cx.read(|cx| view.read(cx).session.clone());
+    let live = json!({"state": "streaming", "message": {"key": "status.broadcasting", "args": []}});
+    h.edit(cx, |s| s["stream"] = live.clone());
+    assert!(session.read_with(cx, |s, _| s.s.mine && s.s.on_air));
+    let mut state = snapshot();
+    state["settings"]["developer_mode"] = json!(true);
+    state["stream"] = live;
+    h.reconnect(cx);
+    h.push(cx, state.clone());
+    assert!(session.read_with(cx, |s, _| s.s.mine && s.s.on_air));
+    state["stream"] = json!({"state": "reconnecting", "message": {"key": "status.reconnecting", "args": []}});
+    h.push(cx, state.clone());
+    cx.read(|cx| {
+        let a = view.read(cx);
+        assert!(session.read(cx).s.locked(&a.stream(cx)));
+    });
+    state["stream"] = json!({"state": "error", "message": {"key": "status.error", "args": []}});
+    h.push(cx, state);
+    assert!(session.read_with(cx, |s, _| s.s.failed.is_some()));
+}

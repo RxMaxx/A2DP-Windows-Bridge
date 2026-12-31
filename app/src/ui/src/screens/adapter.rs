@@ -31,10 +31,10 @@ use ui_model::links::{ChipReport, LINKS, chip_probe_paste, chip_report_url, vend
 use ui_model::t;
 use ui_model::view::adapter::{
     AfhMode, Tone, UseButton, adapter_use_button, afh_avoided, afh_channels_bad, afh_mode, afh_shown, afh_strictness,
-    assign_enabled, assign_hint, chip_card, chip_hint, chip_setting, chosen_missing, custom_firmware, detected_chip,
-    driver_firmware, driver_firmware_line, driver_tooltip, error_on_card, firmware_hint, health_line,
+    assign_enabled, assign_hint, chip_card, chip_hint, chip_setting, chosen_missing, current_adapter, custom_firmware,
+    detected_chip, driver_firmware, driver_firmware_line, driver_tooltip, error_on_card, firmware_hint, health_line,
     is_active_adapter, is_chosen_adapter, loader_line, packages_for, parse_afh_channels, restart_tag,
-    set_adapter_label, show_choice, status_text, status_tone, vendor_box,
+    set_adapter_label, show_choice, status_text, status_tone, vendor_box, way_choice,
 };
 use ui_model::view::developer::feature;
 use ui_model::view::stream::hidden_by_hung;
@@ -717,6 +717,8 @@ impl Adapter {
             .when(!folded, |d| {
                 d.when(offers.adapter_drivers, |d| d.child(driver_box))
                     .when(!a.not_bluetooth(), |d| d.child(firmware_box))
+                    // One setting for all adapters, as the chip's
+                    .when(offers.system_adapters && chip_at == Some(i), |d| d.child(way_box(snap, Some(a), cx)))
             })
     }
 
@@ -1125,6 +1127,26 @@ fn adapter_box(cx: &App) -> Div {
         .rounded(theme::RADIUS)
 }
 
+/// How BlueCaster reaches the adapters, where there are two ways (Linux).
+/// `a`: the adapter that Automatic shows its value for.
+fn way_box(snap: &Snapshot, a: Option<&AdapterInfo>, cx: &App) -> Div {
+    let choice = way_choice(&snap.adapter, &snap.settings, a);
+    let options = choice.options.into_iter().map(|(value, label)| Choice::new(value, label)).collect();
+    let select = ui::select_labelled(
+        "adapter-way",
+        t("ui.adapter.way"),
+        &choice.value,
+        options,
+        choice.forced,
+        |way: &String, _, cx| {
+            let way = way.clone();
+            app::save_settings(move |s| s.adapter_way = way, cx);
+        },
+    );
+    let hint = t(if choice.forced { "ui.adapter.way_forced" } else { "ui.adapter.way_hint" });
+    adapter_box(cx).child(ui::field_stacked(t("ui.adapter.way"), Some(hint.into()), None, select, cx).w_full())
+}
+
 /// "Driver: " before its tags (`.adapter-box > h3`)
 fn box_heading(label: String) -> Div {
     div()
@@ -1401,6 +1423,9 @@ impl Render for Adapter {
             // No adapter to put it with: on its own, to choose the chip beforehand
             if chip_at.is_none() {
                 page = page.child(self.chip_section(&snap, None, None, cx));
+                if host::offers(cx).system_adapters {
+                    page = page.child(way_box(&snap, current_adapter(adapter, &snap.settings), cx));
+                }
             }
         }
         // The section of the route in view, once the page has been laid out

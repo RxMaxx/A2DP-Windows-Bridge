@@ -112,7 +112,7 @@ Las tramas de más de 4 MiB se rechazan.
    {"type": "welcome", "protocol": 1, "server": "bluecaster-core/3.1.9", "features": ["rfcomm", "media_button", "tool_controls", ...]}
    {"type": "reject", "reason": "protocol 2 not supported (core speaks 1)"}
    ```
-3. El núcleo envía un `snapshot` con todo su estado y, después, `event`s.
+3. Cuando está listo, el núcleo envía un `snapshot` con todo su estado y, después, `event`s. Si el núcleo acaba de iniciarse, puede tardar varios segundos. Espere a recibir el `snapshot` antes de enviar solicitudes.
 
 La versión del protocolo debe coincidir exactamente. Las ampliaciones compatibles con versiones anteriores se anuncian en `features` (consulte [Compatibilidad](#compatibility)).
 
@@ -438,6 +438,7 @@ Si un cambio en estos métodos es incompatible, `"tool_controls"` se sustituye p
 - **Solicitudes desconocidas.** Una solicitud que el núcleo no puede leer (un método desconocido, parámetros incorrectos) recibe como respuesta el error `ipc.bad_request`, y la conexión sigue abierta.
   - Los núcleos anteriores a 2.0.2-beta.10 cierran la conexión en ese caso.
   - Cualquier otra trama ilegible cierra la conexión.
+- **Solicitudes durante el inicio.** Antes del `snapshot`, cada cliente puede tener en espera hasta 16 solicitudes, con un máximo de 256 KiB en total. El núcleo responde a las que superen el límite con el error `ipc.busy`. Una sola solicitud de más de 256 KiB no recibe este error: el núcleo la responde cuando termina de iniciarse.
 - **Campos nuevos.** El núcleo añade campos al estado y a los eventos con el tiempo.
   - Ignore los campos que no conozca; no rechace un mensaje por ellos.
   - También se añaden tipos de evento nuevos: omita los eventos cuyo `kind` no conozca.

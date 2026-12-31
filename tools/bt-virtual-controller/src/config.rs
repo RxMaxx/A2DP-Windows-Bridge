@@ -19,6 +19,9 @@ pub struct Config {
     /// Voice: bytes of data in an SCO packet from the host, and how many
     /// packets the controller buffers. None: it has neither SCO nor eSCO.
     pub sco: Option<(u8, u16)>,
+    /// How much faster than the computer's clock the slots of voice pass, in
+    /// millionths
+    pub sco_clock_ppm: i32,
     /// The longest encryption key it can do, in bytes
     pub key_size: u8,
     pub link_quality: u8,
@@ -101,6 +104,7 @@ impl Config {
             acl_length: 1021,
             acl_packets: 8,
             sco: None,
+            sco_clock_ppm: 0,
             key_size: 16,
             link_quality: 255,
             rssi: 0,

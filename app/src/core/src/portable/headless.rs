@@ -20,7 +20,7 @@ use os_api::Process as _;
 use session_host::shell::BalloonModel;
 use tokio::net::UnixListener;
 
-use crate::running::{self, RESTART_WAIT};
+use crate::running::{self, RESTART_WAIT, Starting};
 use crate::state::{BalloonRequest, CoreState};
 
 /// Service mode's Exit. Only Windows has the service: never called here.
@@ -79,6 +79,19 @@ pub fn run(args: &[String], usb: UsbSelector) -> i32 {
             tracing::warn!("signals are not handled: {e}");
         }
     }
+    // Before the adapters are read: a client is answered at once
+    let (start, starting) = Starting::new();
+    let owner = file.owner();
+    let failed = end.clone();
+    running::spawn_ipc(starting, move |state| async move {
+        match UnixListener::from_std(listener) {
+            Ok(listener) => crate::server::serve(state, listener, owner).await,
+            Err(e) => {
+                tracing::error!("IPC server: {e}");
+                let _ = failed.send(End::IpcFailed);
+            }
+        }
+    });
     let (events_tx, events) = mpsc::channel();
     let service = running::service_on(usb, bluecaster_core::paths::config_dir(), events_tx);
     // The way to the window, once there is a state to send it through
@@ -118,16 +131,7 @@ pub fn run(args: &[String], usb: UsbSelector) -> i32 {
     state.apply_hotkeys();
     running::watch(&state, events);
     state.resume_last_session();
-    let owner = file.owner();
-    running::spawn_ipc(state.clone(), move |state| async move {
-        match UnixListener::from_std(listener) {
-            Ok(listener) => crate::server::serve(state, listener, owner).await,
-            Err(e) => {
-                tracing::error!("IPC server: {e}");
-                let _ = end.send(End::IpcFailed);
-            }
-        }
-    });
+    start.done(&state);
     // The window shows the result, and so does a notification. Classic
     // surround's rear core leaves it to the core that started it.
     if !crate::classic::is_rear_core() {

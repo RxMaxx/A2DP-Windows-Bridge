@@ -810,7 +810,7 @@ pub fn from_windows_driver(name: &str) -> Option<Vec<u8>> {
     }
     let windows = std::env::var_os("SystemRoot").map(PathBuf::from)?;
     driver_files(&windows, name).iter().find_map(|path| {
-        let data = std::fs::read(path).ok().filter(|d| d.starts_with(MAGIC) || d.starts_with(CORE_MAGIC))?;
+        let data = driver_files::read(path).filter(|d| d.starts_with(MAGIC) || d.starts_with(CORE_MAGIC))?;
         tracing::info!(target: LOG_TARGET, "realtek: {name} from Realtek's driver ({}), {} bytes", file_name(path), data.len());
         crate::driver_files::note_driver_file(name, path);
         Some(data)
@@ -931,7 +931,7 @@ fn own_package_patch(packages: &[crate::driver_package::Package], name: &str, pr
             continue;
         }
         for path in held {
-            let Ok(data) = std::fs::read(&path) else { continue };
+            let Some(data) = driver_files::read(&path) else { continue };
             if download_patch_project(&data) == Some(project) {
                 found.push(path);
             } else {
@@ -979,7 +979,7 @@ pub fn own_package_patch_by_content(packages: &[crate::driver_package::Package],
         let Some(dir) = p.folder() else { continue };
         for f in &p.files {
             let path = dir.join(f);
-            let Ok(data) = std::fs::read(&path) else { continue };
+            let Some(data) = driver_files::read(&path) else { continue };
             if crate::chips::firmware_content_valid(&data) && download_patch_project(&data) == Some(project) {
                 found.push((path, data));
             }
@@ -1019,7 +1019,7 @@ fn pick_patch(name: &str, found: &[PathBuf], project: u8) -> Option<PathBuf> {
         .iter()
         .rev()
         .filter_map(|p| {
-            let data = std::fs::read(p).ok()?;
+            let data = driver_files::read(p)?;
             if epatch_project(&data) != Some(project) {
                 tracing::debug!(target: LOG_TARGET, "realtek: {} of Realtek's driver skipped: not this chip's firmware", file_name(p));
                 return None;

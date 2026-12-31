@@ -254,7 +254,7 @@ pub fn pick(
     }
     let (paths, own) = driver_candidates(windows, index, adapter, src);
     for (i, path) in paths.iter().enumerate() {
-        let Ok(raw) = std::fs::read(path) else { continue };
+        let Some(raw) = driver_files::read(path) else { continue };
         let file = file_name(path);
         let entries = (src.entries)(&file.to_ascii_lowercase(), &raw);
         for (entry, data) in entries.into_iter().filter(|(e, _)| e.eq_ignore_ascii_case(name)) {
@@ -465,7 +465,11 @@ fn checked_entries(path: &Path, src: &Source, place: Place) -> Checked {
         return found.clone();
     }
     let file = plain_name(path, place);
-    let read = if place == Place::System { read_system(path) } else { std::fs::read(path).ok().map(Ok) };
+    let read = match place {
+        Place::System => read_system(path),
+        Place::Folder => std::fs::read(path).ok().map(Ok),
+        Place::Driver => driver_files::read(path).map(Ok),
+    };
     let found: Checked = match read {
         Some(Ok(data)) if place == Place::Driver => (src.entries)(&file.to_ascii_lowercase(), &data)
             .into_iter()

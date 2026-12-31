@@ -212,3 +212,27 @@ fn child_rows_are_indented_under_their_parent(cx: &mut TestAppContext) {
     assert!(minutes > edge, "Try every is under the mode");
     assert_eq!(left(&mut h, cx, "away-reconnect-count-row"), minutes, "Attempts lines up with Try every");
 }
+
+/// Linux: the system's driver takes no headset microphone, told where the
+/// microphone is turned on
+#[gpui_kit::test]
+fn a_microphone_the_adapter_does_not_carry_is_told_of(cx: &mut TestAppContext) {
+    let mut note = |mode: &str, way: serde_json::Value| {
+        let mut s = snapshot();
+        s["adapter"]["adapters"] = json!([{
+            "instance_id": "usb-1", "vid": 0x0BDA, "pid": 0x8771, "display_name": "Adapter", "device_name": "",
+            "vendor": "Realtek", "driver": "winusb", "driver_service": "", "realtek_chip": null,
+            "firmware_present": null, "firmware_files": [], "way": way, "direct_possible": true,
+        }]);
+        s["devices"] = json!([device(ADDR, "Headset")]);
+        s["profiles"] = json!([profile("Headset", ADDR, "Headset", json!({"headset_mic": mode}))]);
+        let mut h = Harness::start(cx, s);
+        let (w, _) = h.open_sized(cx, (720., 608.), |window, cx| cx.new(|cx| Devices::new(window, cx)));
+        h.on(cx, w, |window, _| window.try_find("mic-adapter-note").map(|e| e.label().unwrap_or_default().to_owned()))
+    };
+    let text = "The microphone does not work through the system driver. In Adapters, set Adapter access to Direct.";
+    assert_eq!(note("auto", json!("system")).as_deref(), Some(text));
+    assert_eq!(note("off", json!("system")), None);
+    assert_eq!(note("auto", json!("direct")), None);
+    assert_eq!(note("auto", json!(null)), None);
+}

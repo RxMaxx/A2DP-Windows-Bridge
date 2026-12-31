@@ -19,6 +19,7 @@ use crate::profile::{
     normalize_profile, own_default_output, vb_cable,
 };
 use crate::t;
+use crate::view::adapter::microphone_limit;
 
 // ---- DevicePicker -----------------------------------------------------------
 
@@ -781,6 +782,9 @@ pub struct InputSourceView {
     pub hifi_rates: Option<(u32, u32)>,
     /// Windows plays its sound into the chosen device
     pub plays_default: bool,
+    /// On, though the adapter in use carries no classic microphone
+    /// ([`crate::view::adapter::microphone_limit`]): what to tell
+    pub adapter_limit: Option<&'static str>,
 }
 
 /// The Input Source of the device with `key`; None when it is not a saved
@@ -848,6 +852,7 @@ pub fn input_source_view(
         loops: on && loops,
         hifi_rates: hifi_rates.filter(|_| on),
         plays_default: on && plays_default,
+        adapter_limit: (on && !entry.le_audio).then(|| microphone_limit(&snap.adapter, &snap.settings)).flatten(),
         modes: headset_modes(developer),
         entry,
         shown,

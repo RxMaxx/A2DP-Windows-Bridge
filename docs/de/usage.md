@@ -405,6 +405,7 @@ Unter Linux ist Folgendes anders als unter Windows:
 - **Updates:** BlueCaster weist auf eine neue Version hin, kann sie aber nicht installieren. Laden Sie die neuen Pakete von der Release-Seite herunter. Gibt es dort keine für Ihr System, bauen Sie die Pakete selbst. Anschließend [installieren Sie die Pakete](setup#linux-package).
 - **Einstellungsordner:** BlueCaster speichert seine Einstellungen in `~/.config/bluecaster`.
 - **Treiber:** Linux braucht keinen Treiber. Deshalb hat BlueCaster dort keine Treiber-Schaltflächen und kann keine Kopplungen aus Windows importieren.
+- **Adapterzugriff:** Wählen Sie unter **Adapter**, ob BlueCaster den Adapter direkt oder über den Treiber des Systems verwendet. **Automatisch** zeigt die getroffene Wahl in Klammern. Einen Vergleich finden Sie unter [Einrichtung](setup#linux).
 - **Mikrofon:** Wählen Sie in Ihrer App **BlueCaster Microphone** als Mikrofon aus. Das Mikrofon der Kopfhörer ist nur eingeschaltet, während eine App aufnimmt. BlueCaster braucht dafür [direkten Zugriff auf den Adapter](setup#linux-microphone).
 - **Tastenkombinationen:** Ihr Desktop muss Apps erlauben, Tastenkombinationen zu registrieren. Das ist bei aktuellen Versionen von GNOME und KDE Plasma der Fall. Auf anderen Desktops fehlt in den **Einstellungen** die Registerkarte **Tastenkombinationen**. Statt Win verwenden Sie Super. Möglicherweise fragt Ihr Desktop, ob Sie die Tastenkombinationen zulassen möchten. Sie können die Tastenkombinationen auch in den Einstellungen des Desktops ändern.
 
@@ -647,7 +648,7 @@ Während des Streamings stellt der Regler **Lautstärke** auf Start und im Flyou
 Die Tasten der Kopfhörer für Wiedergabe/Pause, nächsten und vorherigen Titel und Stopp steuern während des Streamings die Wiedergabe auf dem PC. BlueCaster gibt sie als Medientasten an Windows weiter, und diese gehen an die App, die in der Mediensteuerung von Windows angezeigt wird.
 
 - Wiedergabe und Pause wirken beide als Windows-Taste Wiedergabe/Pause.
-- Vor- und Zurückspulen haben keine Medientaste in Windows und werden ignoriert.
+- Für das Vor- und Zurückspulen gibt es in Windows keine Medientaste. Das Spulen funktioniert nur mit LE-Audio-Kopfhörern und in Apps, die es unterstützen.
 - Um die Tasten auszuschalten, etwa wenn ein anderes Programm ebenfalls auf die Medientasten reagiert, verwenden Sie **Audiogeräte > Wiedergabe über die Tasten des Audiogeräts steuern**.
 - Die Tasten brauchen AVRCP, was fast alle Kopfhörer haben.
 

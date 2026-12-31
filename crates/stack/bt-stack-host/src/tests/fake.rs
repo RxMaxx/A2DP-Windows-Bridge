@@ -139,6 +139,8 @@ pub struct World {
     pub pages: u32,
     pub authentications: u32,
     pub commands: Vec<u16>,
+    /// For each of them, the media packets received before it
+    pub media_before: Vec<usize>,
     /// The scans turned on, each time that is set
     pub scans: Vec<u8>,
     /// What came with QoS Setup, behind the handle
@@ -406,6 +408,7 @@ impl World {
 
     fn on_command(&mut self, opcode: u16, params: &[u8]) {
         self.commands.push(opcode);
+        self.media_before.push(self.media);
         match opcode {
             // Create Connection
             0x0405 => {

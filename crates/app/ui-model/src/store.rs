@@ -183,7 +183,15 @@ impl Store {
                 Applied { change: Change::State, resync: false }
             }
             ServerMessage::Event { rev, event } => self.apply_event(rev, *event),
-            // welcome / reject / response: the connection handles them
+            // A new connection: the state so far is of a core that is gone,
+            // and this one may take seconds to send its own
+            ServerMessage::Welcome { .. } => {
+                self.pending = None;
+                self.rev = None;
+                let had = self.snap.take().is_some();
+                Applied { change: if had { Change::State } else { Change::Nothing }, resync: false }
+            }
+            // reject / response: the connection handles them
             _ => Applied { change: Change::Nothing, resync: false },
         }
     }
@@ -263,6 +271,7 @@ impl Store {
             Event::V1Running(v) => snap.v1_running = v,
             Event::Verbose(v) => snap.verbose = v,
             Event::Crashes(v) => snap.crashes = v,
+            Event::DataSetAside(v) => snap.data_set_aside = v,
             Event::WorksReport(v) => snap.works_report = v,
             Event::AudioEndpoints(v) => snap.audio_endpoints = v,
             Event::HidDevices(v) => snap.hid_devices = v,
@@ -619,9 +628,9 @@ mod tests {
             assert_eq!(applied, Applied { change: Change::Nothing, resync: false });
             assert_eq!(s.rev, Some(5));
         }
-        // Welcome, reject and response are the connection's
-        let welcome = ServerMessage::Welcome { protocol: 1, server: "core".into(), features: Vec::new() };
-        assert_eq!(s.on_message(welcome).change, Change::Nothing);
+        // Reject and response are the connection's
+        let reject = ServerMessage::Reject { reason: "protocol 2".into() };
+        assert_eq!(s.on_message(reject).change, Change::Nothing);
         assert!(!send(&mut s, event(6, scanning(true))));
     }
 
@@ -647,6 +656,26 @@ mod tests {
         send(&mut s, snapshot_msg(1, sample_snapshot()));
         assert_eq!(s.rev, Some(1));
         assert!(!snap(&s).scanning);
+    }
+
+    /// A core that crashed or restarted says no goodbye: its state must not
+    /// show as the next core's
+    #[test]
+    fn a_welcome_drops_the_state_of_the_core_before() {
+        let welcome = || ServerMessage::Welcome { protocol: 1, server: "core".into(), features: Vec::new() };
+        let mut s = Store::new();
+        assert_eq!(s.on_message(welcome()).change, Change::Nothing);
+        send(&mut s, snapshot_msg(5, sample_snapshot()));
+        // A snapshot asked of the core before is not this one's either
+        let token = s.begin_resync().unwrap();
+        assert_eq!(s.on_message(welcome()).change, Change::State);
+        assert!(s.snap.is_none());
+        assert!(!s.finish_resync(token, Some(serde_json::from_value(snapshot_json()).unwrap())));
+        assert!(s.snap.is_none());
+        send(&mut s, snapshot_msg(1, sample_snapshot()));
+        assert_eq!(s.rev, Some(1));
+        assert!(!send(&mut s, event(2, scanning(true))));
+        assert!(snap(&s).scanning);
     }
 
     #[test]

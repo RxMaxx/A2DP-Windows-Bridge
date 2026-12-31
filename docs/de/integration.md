@@ -112,7 +112,7 @@ Frames über 4 MiB werden abgewiesen.
    {"type": "welcome", "protocol": 1, "server": "bluecaster-core/3.1.9", "features": ["rfcomm", "media_button", "tool_controls", ...]}
    {"type": "reject", "reason": "protocol 2 not supported (core speaks 1)"}
    ```
-3. Der Kern sendet einen `snapshot` mit seinem gesamten Zustand, danach `event`s.
+3. Sobald der Kern bereit ist, sendet er einen `snapshot` mit seinem gesamten Zustand, danach `event`s. Direkt nach dem Start des Kerns kann das einige Sekunden dauern. Warten Sie auf den `snapshot`, bevor Sie Anfragen senden.
 
 Die Protokollversion muss genau übereinstimmen. Abwärtskompatible Ergänzungen werden stattdessen in `features` angekündigt (siehe [Kompatibilität](#compatibility)).
 
@@ -438,6 +438,7 @@ Bei einer inkompatiblen Änderung an diesen Methoden wird `"tool_controls"` durc
 - **Unbekannte Anfragen.** Eine Anfrage, die der Kern nicht lesen kann (eine unbekannte Methode, fehlerhafte Parameter), wird mit dem Fehler `ipc.bad_request` beantwortet, und die Verbindung bleibt offen.
   - Kerne vor 2.0.2-beta.10 schließen stattdessen die Verbindung.
   - Jeder andere unlesbare Frame beendet die Verbindung.
+- **Anfragen während des Starts.** Vor dem `snapshot` können pro Client bis zu 16 Anfragen mit insgesamt höchstens 256 KiB warten. Weitere Anfragen beantwortet der Kern mit dem Fehler `ipc.busy`. Eine einzelne Anfrage mit mehr als 256 KiB erhält diesen Fehler nicht: Der Kern beantwortet sie, sobald er gestartet ist.
 - **Neue Felder.** Der Kern ergänzt mit der Zeit Felder im Zustand und in Events.
   - Ignorieren Sie unbekannte Felder und weisen Sie eine Nachricht nicht deswegen zurück.
   - Ebenso kommen neue Event-Arten hinzu: Überspringen Sie ein Event, dessen `kind` Sie nicht kennen.

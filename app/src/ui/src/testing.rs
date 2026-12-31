@@ -392,6 +392,18 @@ impl Harness {
         }
     }
 
+    /// The connection broke and a core (the same, or one that starts)
+    /// welcomes the window: no state until the next [`Harness::push`]
+    pub fn reconnect(&mut self, cx: &mut TestAppContext) {
+        let welcome = ServerMessage::Welcome { protocol: 1, server: "test".into(), features: Vec::new() };
+        self.core.update(cx, |core, cx| {
+            core.on_status(ConnStatus::Connecting, cx);
+            core.on_message(welcome, cx);
+        });
+        self.settle(cx);
+        assert!(self.core.read_with(cx, |core, _| core.snap().is_none()));
+    }
+
     /// The core sends `state` as its snapshot
     pub fn push(&mut self, cx: &mut TestAppContext, state: Value) {
         let state: Snapshot = serde_json::from_value(state).expect("a snapshot");
