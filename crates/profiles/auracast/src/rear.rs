@@ -149,6 +149,21 @@ fn clear_gate() {
     *GATE.lock().unwrap_or_else(|e| e.into_inner()) = Vec::new();
 }
 
+/// The number of the last start ([`expect_rear`]), for [`drop_gate_of`]
+pub fn current_start() -> u64 {
+    REAR.lock().unwrap_or_else(|e| e.into_inner()).0
+}
+
+/// Start `start`'s session has stopped: its gate goes, unless another start
+/// came meanwhile and armed its own. The rear's lock is held throughout, so
+/// a new start's [`expect_rear`] and [`arm_gate`] come before or after.
+pub fn drop_gate_of(start: u64) {
+    let rear = REAR.lock().unwrap_or_else(|e| e.into_inner());
+    if rear.0 == start {
+        clear_gate();
+    }
+}
+
 /// Sets the gate to `channels` as it is, without logging. The assistants'
 /// process (the second adapter's) keeps its own gate in step with the
 /// core's, which crosses the pipe every feed ([`crate::assist_child`]):
@@ -395,6 +410,22 @@ mod tests {
         assert_eq!(t.join().unwrap(), Ok(whole.half(1).unwrap()));
         expect_rear(false);
         arm_gate(Vec::new());
+    }
+
+    #[test]
+    fn a_late_teardown_leaves_the_next_start_its_gate() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        expect_rear(true);
+        arm_gate(vec!["SUB".into()]);
+        let old = current_start();
+        // Started again while the first one is still being stopped
+        expect_rear(true);
+        arm_gate(vec!["RL".into()]);
+        drop_gate_of(old);
+        assert_eq!(gate_pending(), ["RL"]);
+        drop_gate_of(current_start());
+        assert!(gate_ready());
+        expect_rear(false);
     }
 
     #[test]

@@ -6493,8 +6493,7 @@ impl CoreState {
         } else {
             Vec::new()
         };
-        // begin_stream clears the gate; arm this broadcast's wait right after
-        // (the rear is still "Starting" here, so own_part holds the front
+        // Arm this broadcast's wait right after the start is asked for (the rear is still "Starting" here, so own_part holds the front
         // regardless until the rear is up — no early front during the gap)
         self.begin_stream(req, None);
         bluecaster_core::surround_rear::arm_gate(wait);
@@ -6608,15 +6607,14 @@ impl CoreState {
 
     fn begin_stream(&self, req: StreamRequest, profile: Option<String>) {
         *self.manual_disconnect.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        // Any stream starting (headphones, classic, a fresh broadcast) drops a
-        // stale front-wait gate: a broadcast re-arms it right after this, while
-        // switching to headphones leaves it clear, so its "Connected" can no
-        // longer be pressed for a broadcast that is gone.
-        bluecaster_core::surround_rear::arm_gate(Vec::new());
         // Measurements' channel options were for the stream before
         pipeline::measure::set_transform(None);
         *self.starting_profile.lock().unwrap_or_else(|e| e.into_inner()) = profile.clone();
         let broadcast = req.le.as_ref().and_then(|l| l.broadcast.as_ref()).map(|b| b.name.clone());
+        // Switching to headphones: the gate of a broadcast still waiting goes
+        // once its session has stopped (before that its front would start). A
+        // new broadcast sets its own right after this.
+        let waited = broadcast.is_none().then(bluecaster_core::surround_rear::current_start);
         *self.starting_broadcast.lock().unwrap_or_else(|e| e.into_inner()) = broadcast.clone();
         // The stream before may be a broadcast with receivers: its
         // assistants take the source off them and let go of their links (a
@@ -6660,7 +6658,10 @@ impl CoreState {
             if restart {
                 std::thread::sleep(RESTART_COALESCE);
             }
-            service.start_streaming_for(req, ticket)
+            service.start_streaming_for(req, ticket);
+            if let Some(start) = waited {
+                bluecaster_core::surround_rear::drop_gate_of(start);
+            }
         });
     }
 
@@ -7023,6 +7024,7 @@ impl CoreState {
         *self.manual_disconnect.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let service = self.service.clone();
         let ticket = service.ticket();
+        let start = bluecaster_core::surround_rear::current_start();
         // The receivers are told first, while the broadcast is still up
         let assistants = self.assistants.lock().unwrap_or_else(|e| e.into_inner()).take();
         std::thread::spawn(move || {
@@ -7037,8 +7039,9 @@ impl CoreState {
             // so drop any rear channels left to confirm. Clearing the gate
             // before this would let `own_part` see an empty gate while the
             // rear is still up and air the front during the teardown —
-            // exactly what the gate is there to prevent.
-            bluecaster_core::surround_rear::arm_gate(Vec::new());
+            // exactly what the gate is there to prevent. Not the gate of a
+            // broadcast started meanwhile.
+            bluecaster_core::surround_rear::drop_gate_of(start);
         });
     }
 
