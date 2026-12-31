@@ -307,12 +307,13 @@ impl Render for ChannelShift {
                 )
                 .child(more)
                 .children((!pair_target).then_some(frame_more))
-                // Wide enough for both sides' texts: the slider keeps
-                // its width
+                // Left-aligned and only as wide as the longest reading, so the
+                // slider grows and +0.1 sits well to the right, the reading
+                // right after it. A fixed width still keeps the slider steady.
                 // The frames line is for an LE stream (a classic one shifts
                 // by ms, so it shows none)
                 .child(
-                    div().w(px(170.)).text_right().text_color(p.text_2).child(text(v)).children(
+                    div().w(px(144.)).text_color(p.text_2).child(text(v)).children(
                         (!pair_target && !is_classic)
                             .then(|| div().text_size(theme::FS_SMALL).child(frames_text(v, frame))),
                     ),

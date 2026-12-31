@@ -1308,39 +1308,30 @@ impl Auracast {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| named(a, n))
         };
-        // The pickers list the speakers by name (case-insensitive)
-        let by_name = |mut v: Vec<(String, String)>| {
-            v.sort_by_key(|a| a.1.to_lowercase());
-            v
+        // Classic surround plays A2DP, so the classic (not LE Audio) side. The
+        // full list: saved classic speakers plus any a scan found (rssi), so
+        // one not paired yet can still be picked and pairs on its first
+        // connection.
+        let speakers_here = || {
+            snap.devices
+                .iter()
+                .filter(|d| !d.le_audio && d.audio && (d.saved || d.rssi.is_some()))
+                .map(|d| (d.address.as_str(), d.name.as_str()))
         };
-        // Classic surround plays A2DP, so the classic (not LE Audio) side,
-        // one entry per address (a dual-mode device is saved on both sides)
-        let front: Vec<(String, String)> = {
-            let mut seen = std::collections::HashSet::new();
-            by_name(
-                snap.devices
-                    .iter()
-                    .filter(|d| d.saved && d.audio && !d.le_audio)
-                    .filter(|d| seen.insert(d.address.to_ascii_lowercase()))
-                    .map(|d| (d.address.clone(), named(&d.address, &d.name)))
-                    .collect(),
-            )
-        };
+        let front = crate::ui::classic_speakers::choices(speakers_here());
         // The rear's stereo device on this adapter: from this adapter's
         let here = st.config.rear_here();
-        let rear: Vec<(String, String)> = if here {
+        // The full list to choose a rear speaker from: any the second adapter
+        // saved or found itself, plus the speakers the fronts offer. One not
+        // paired on that adapter yet pairs on its first connection.
+        let rear = if here {
             front.clone()
         } else {
-            {
-                let mut seen = std::collections::HashSet::new();
-                by_name(
-                    st.rear_devices
-                        .iter()
-                        .filter(|d| seen.insert(d.address.to_ascii_lowercase()))
-                        .map(|d| (d.address.clone(), main_name(&d.address, &d.name)))
-                        .collect(),
-                )
-            }
+            // Named as on the main saved list, else as on the second adapter
+            let saved = snap.devices.iter().filter(|d| !d.le_audio && d.audio && d.saved);
+            let saved = saved.map(|d| (d.address.as_str(), d.name.as_str()));
+            let there = st.rear_devices.iter().chain(&st.rear_found).map(|d| (d.address.as_str(), d.name.as_str()));
+            crate::ui::classic_speakers::choices(saved.chain(there).chain(speakers_here()))
         };
         let pick = |id: &'static str,
                     label: &'static str,
