@@ -1227,23 +1227,20 @@ impl Render for Auracast {
                         d.child(ui::cell(
                             t("ui.dev.auracast_volume_limit"),
                             None,
-                            div()
-                                .id("auracast-volume-limit")
-                                .tooltip(crate::ui::stream::tip(t("ui.dev.auracast_volume_limit_hint")))
-                                .child(ui::select_wide(
-                                    "auracast-volume-limit-sel",
-                                    t("ui.dev.auracast_volume_limit"),
-                                    &limit,
-                                    limit_choices,
-                                    false,
-                                    |v: &u8, _, cx| {
-                                        let v = *v;
-                                        app::save_settings(
-                                            move |s| s.dev_debug.auracast_volume_limit = (v < 100).then_some(v),
-                                            cx,
-                                        );
-                                    },
-                                )),
+                            div().child(ui::select_wide(
+                                "auracast-volume-limit-sel",
+                                t("ui.dev.auracast_volume_limit"),
+                                &limit,
+                                limit_choices,
+                                false,
+                                |v: &u8, _, cx| {
+                                    let v = *v;
+                                    app::save_settings(
+                                        move |s| s.dev_debug.auracast_volume_limit = (v < 100).then_some(v),
+                                        cx,
+                                    );
+                                },
+                            )),
                             cx,
                         ))
                         .child(ui::cell(
