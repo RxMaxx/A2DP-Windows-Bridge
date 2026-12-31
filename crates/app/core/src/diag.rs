@@ -2412,15 +2412,17 @@ mod tests {
     }
 
     /// The text of [`head_on`] with these lines for the system and the
-    /// adapters
+    /// adapters. The media keys are in force as on the system the test runs
+    /// on: on a Mac they need developer mode ([`Settings::media_keys`]).
     fn head(os: &str, updates: &str, adapters: &str) -> String {
+        let media_keys = if cfg!(target_os = "macos") { "off" } else { "on" };
         format!(
             "```text\n\
              BlueCaster diagnostics - 2026-12-30 10:00:00\n\
              Version      : 3.2.0\n\
              OS           : {os} (x86_64)\n\
              Language     : en, theme system\n\
-             Settings     : media keys on, reconnect on, connect at startup off, volume sync on, mute output off, \
+             Settings     : media keys {media_keys}, reconnect on, connect at startup off, volume sync on, mute output off, \
              auto-select on, AFH auto, {updates}\n\
              State        : Idle\n\
              \n\

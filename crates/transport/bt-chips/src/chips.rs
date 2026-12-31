@@ -72,7 +72,8 @@ pub static REALTEK_CHIPS: &[RealtekChip] = &[
 pub struct OemChipMapping {
     pub vid: u16,
     pub pid: u16,
-    /// Key into REALTEK_CHIPS
+    /// Key into REALTEK_CHIPS. For a chip not in there, a PID under Realtek's
+    /// VID that the firmware tables of both host stacks have for it.
     pub realtek_pid: u16,
 }
 
@@ -228,6 +229,24 @@ pub static OEM_TABLE: &[OemChipMapping] = &[
     OemChipMapping { vid: 0x2001, pid: 0x332A, realtek_pid: 0xB851 }, // RTL8851BU
     OemChipMapping { vid: 0x2FF8, pid: 0xB011, realtek_pid: 0xD723 }, // RTL8723DU
     OemChipMapping { vid: 0x7392, pid: 0xE611, realtek_pid: 0xB851 }, // RTL8851BU
+    // Older chips under a module or dongle maker's VID. BTstack's table has
+    // most of these PIDs, but no VIDs. 0489:E09E and 13D3:3581 are inferred:
+    // that table says only who makes them (Foxconn, AzureWave).
+    OemChipMapping { vid: 0x0489, pid: 0xE085, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x0489, pid: 0xE08B, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x0489, pid: 0xE09E, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x04F2, pid: 0xB49F, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x13D3, pid: 0x3410, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x13D3, pid: 0x3416, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x13D3, pid: 0x3459, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x13D3, pid: 0x3494, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x7392, pid: 0xA611, realtek_pid: 0xB720 }, // RTL8723B
+    OemChipMapping { vid: 0x0B05, pid: 0x17DC, realtek_pid: 0x8821 }, // RTL8821A
+    OemChipMapping { vid: 0x13D3, pid: 0x3414, realtek_pid: 0x8821 }, // RTL8821A
+    OemChipMapping { vid: 0x13D3, pid: 0x3458, realtek_pid: 0x8821 }, // RTL8821A
+    OemChipMapping { vid: 0x13D3, pid: 0x3461, realtek_pid: 0x8821 }, // RTL8821A
+    OemChipMapping { vid: 0x13D3, pid: 0x3462, realtek_pid: 0x8821 }, // RTL8821A
+    OemChipMapping { vid: 0x13D3, pid: 0x3581, realtek_pid: 0xC821 }, // RTL8821CU
 ];
 
 /// A Realtek chip that neither BTstack's download nor crate::realtek_btnic

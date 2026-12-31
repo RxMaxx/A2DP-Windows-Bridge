@@ -1,6 +1,7 @@
 //! Tests of the chip tables (src/chips.rs)
 
 use bt_chips::chips;
+use bt_chips::realtek_common::table::USB_FIRMWARE;
 
 use chips::*;
 use std::path::PathBuf;
@@ -19,7 +20,10 @@ fn chip_table_lookups() {
         assert_eq!(c.cfg_name, format!("{stem}_config"));
     }
     for m in OEM_TABLE {
-        assert!(realtek_chip(m.realtek_pid).is_some(), "OEM entry {:04X}:{:04X}", m.vid, m.pid);
+        let id = format!("{:04X}:{:04X}", m.vid, m.pid);
+        // A chip outside the chip table: by its PID in the firmware table
+        let listed = |&(vid, pid, _): &(u16, u16, &str)| (vid, pid) == (REALTEK_VID, m.realtek_pid);
+        assert!(realtek_chip(m.realtek_pid).is_some() || USB_FIRMWARE.iter().any(listed), "OEM entry {id}");
     }
 }
 
@@ -27,8 +31,7 @@ fn chip_table_lookups() {
 /// the ID alone
 #[test]
 fn ids_of_network_adapters_are_not_taken_alone() {
-    let firmware = bt_chips::realtek_common::table::USB_FIRMWARE;
-    let tables = OEM_TABLE.iter().map(|m| (m.vid, m.pid)).chain(firmware.iter().map(|c| (c.0, c.1)));
+    let tables = OEM_TABLE.iter().map(|m| (m.vid, m.pid)).chain(USB_FIRMWARE.iter().map(|c| (c.0, c.1)));
     let shared: Vec<_> = tables.filter(|&(vid, pid)| also_network(vid, pid)).collect();
     assert_eq!(shared, [(0x0BDA, 0x8150), (0x0BDA, 0x8151), (0x0BDA, 0x8152), (0x0BDA, 0x818B)]);
     let known = known_usb_ids();

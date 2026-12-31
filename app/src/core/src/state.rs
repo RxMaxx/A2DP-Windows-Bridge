@@ -12933,42 +12933,54 @@ mod tests {
             CoreState::new(Arc::new(Service::new(options, tx)), Box::new(|_| {}), Box::new(|| {}), Box::new(|_| {}));
         let live = media_queue::LiveCodec { bitrate_kbps: 249, bitpool: 35, frame_bytes: 83 };
         let mut events = state.subscribe();
+        // What was published since the last look. On a Mac the tray's menu
+        // follows a state that changes it, as an event of its own.
+        let mut published = || -> Vec<(u64, Arc<Event>)> {
+            std::iter::from_fn(|| events.try_recv().ok())
+                .filter(|(_, e)| !(cfg!(target_os = "macos") && matches!(**e, Event::TrayMenu(_))))
+                .collect()
+        };
         let set = |st: StreamState| {
             state.publish(Event::Stream(StreamStatus { state: st, info: Some(sbc_abr_info()), ..Default::default() }))
         };
         set(StreamState::Reconnecting);
-        let _ = events.try_recv();
+        let _ = published();
         state.apply_live_codec(Some(live));
-        assert!(events.try_recv().is_err());
+        assert!(published().is_empty());
         set(StreamState::Streaming);
-        let _ = events.try_recv();
+        let _ = published();
         state.apply_live_codec(None);
-        assert!(events.try_recv().is_err());
+        assert!(published().is_empty());
         let rev = state.snapshot().0;
         state.apply_live_codec(Some(live));
-        let (r, e) = events.try_recv().unwrap();
-        assert_eq!(r, rev + 1);
-        let Event::Stream(st) = &*e else { panic!("{e:?}") };
+        let sent = published();
+        let [(r, e)] = &sent[..] else { panic!("{sent:?}") };
+        assert_eq!(*r, rev + 1);
+        let Event::Stream(st) = &**e else { panic!("{e:?}") };
         assert_eq!(st.info.as_ref().map(|i| i.bitrate_kbps), Some(249));
-        assert_eq!(state.snapshot().1.stream.info.unwrap().details.unwrap().sbc.unwrap().bitpool, 35);
+        let now = state.snapshot().1;
+        assert_eq!(now.stream.info.unwrap().details.unwrap().sbc.unwrap().bitpool, 35);
+        // The clients' tray menu, which only a Mac has, tells the new rate too
+        assert_eq!(now.tray_menu.map(|m| m.tooltip.contains("249 kbps")), cfg!(target_os = "macos").then_some(true));
         // The same again: no event
         state.apply_live_codec(Some(live));
-        assert!(events.try_recv().is_err());
+        assert!(published().is_empty());
         // The bit rate lowered for a slow link: beside the one asked for
         state.apply_slow_link(Some(330));
-        let (_, e) = events.try_recv().unwrap();
-        let Event::Stream(st) = &*e else { panic!("{e:?}") };
+        let sent = published();
+        let [(_, e)] = &sent[..] else { panic!("{sent:?}") };
+        let Event::Stream(st) = &**e else { panic!("{e:?}") };
         assert_eq!(st.slow_link, Some(330));
         state.apply_slow_link(Some(330));
-        assert!(events.try_recv().is_err());
+        assert!(published().is_empty());
         state.apply_slow_link(None);
         assert_eq!(state.snapshot().1.stream.slow_link, None);
-        let _ = events.try_recv();
+        let _ = published();
         // Not while the link is down
         set(StreamState::Reconnecting);
-        let _ = events.try_recv();
+        let _ = published();
         state.apply_slow_link(Some(330));
-        assert!(events.try_recv().is_err());
+        assert!(published().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

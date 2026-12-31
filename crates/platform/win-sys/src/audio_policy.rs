@@ -176,11 +176,12 @@ pub fn set_default_endpoint(device_id: &str) -> windows::core::Result<()> {
     let policy =
         PolicyConfig::new().inspect_err(|e| tracing::debug!("audio_policy: IPolicyConfig unavailable: {e}"))?;
     if tracing::enabled!(tracing::Level::DEBUG) {
-        let previous = enumerator()
-            .and_then(|en| render_device(&en, None))
-            .and_then(|d| endpoint_id(&d))
-            .unwrap_or_else(|e| format!("(none: {e})"));
-        tracing::debug!("audio_policy: default output {previous} -> {device_id}");
+        match enumerator().and_then(|en| render_device(&en, None)).and_then(|d| endpoint_id(&d)) {
+            Ok(previous) => {
+                tracing::debug!("audio_policy: setting the default output, already so: {}", previous == device_id)
+            }
+            Err(e) => tracing::debug!("audio_policy: setting the default output (none before: {e})"),
+        }
     }
     let wid: Vec<u16> = device_id.encode_utf16().chain(Some(0)).collect();
     let hr_console = policy.set_default_endpoint(&wid, eConsole);
@@ -234,7 +235,7 @@ pub fn set_default_capture_endpoint(device_id: &str, role: EndpointRole) -> wind
         PolicyConfig::new().inspect_err(|e| tracing::debug!("audio_policy: IPolicyConfig unavailable: {e}"))?;
     let wid: Vec<u16> = device_id.encode_utf16().chain(Some(0)).collect();
     let hr = policy.set_default_endpoint(&wid, role.erole());
-    tracing::debug!("audio_policy: default input {device_id} ({role:?}): 0x{:08x}", hr.0 as u32);
+    tracing::debug!("audio_policy: default input ({role:?}): 0x{:08x}", hr.0 as u32);
     hr.ok()
 }
 
@@ -317,7 +318,10 @@ impl EndpointVolume {
         let id = endpoint_id(&device)?;
         // SAFETY: activating a documented endpoint service on a live device.
         let volume: IAudioEndpointVolume = unsafe { device.Activate(CLSCTX_ALL, None)? };
-        tracing::trace!("audio_policy: endpoint volume opened on {id} (asked for {device_id:?})");
+        tracing::trace!(
+            "audio_policy: endpoint volume opened ({} output)",
+            if device_id.is_some() { "chosen" } else { "default" }
+        );
         Ok(EndpointVolume { volume, id })
     }
 
@@ -336,7 +340,7 @@ impl EndpointVolume {
     /// context, as in v1: listeners see an ordinary volume change.
     pub fn set_volume(&self, level: f32) -> windows::core::Result<()> {
         let level = if level.is_nan() { 0.0 } else { level.clamp(0.0, 1.0) };
-        tracing::trace!("audio_policy: volume of {} set to {level:.3}", self.id);
+        tracing::trace!("audio_policy: volume set to {level:.3}");
         // SAFETY: plain call; a null event context GUID is allowed.
         unsafe { self.volume.SetMasterVolumeLevelScalar(level, core::ptr::null()) }
     }
@@ -347,7 +351,7 @@ impl EndpointVolume {
     }
 
     pub fn set_muted(&self, muted: bool) -> windows::core::Result<()> {
-        tracing::trace!("audio_policy: mute of {} set to {muted}", self.id);
+        tracing::trace!("audio_policy: mute set to {muted}");
         // SAFETY: plain call; a null event context GUID is allowed.
         unsafe { self.volume.SetMute(muted, core::ptr::null()) }
     }
@@ -392,7 +396,11 @@ pub fn endpoint_hints(device_id: &str) -> windows::core::Result<EndpointHints> {
         // SAFETY: clears the value GetValue gave us, once.
         let _ = unsafe { PropVariantClear(&mut v) };
     }
-    tracing::trace!("audio_policy: hints of {device_id}: {hints:?}");
+    tracing::trace!(
+        "audio_policy: hints: form factor {:?}, container known {}",
+        hints.form_factor,
+        hints.container_id.is_some()
+    );
     Ok(hints)
 }
 
@@ -826,7 +834,7 @@ fn paired_captures(render_device_id: &str) -> windows::core::Result<Option<Vec<I
     let keys: Vec<Pairing> = captures.iter().map(|(p, _)| p.clone()).collect();
     let paired = paired(&render, &keys);
     if paired.is_empty() {
-        tracing::trace!("audio_policy: no capture endpoint paired with {render_device_id} ({render:?})");
+        tracing::trace!("audio_policy: no capture endpoint paired with the output");
         return Ok(None);
     }
     Ok(Some(paired.into_iter().map(|i| captures[i].1.clone()).collect()))

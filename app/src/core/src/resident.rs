@@ -14,7 +14,7 @@ use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use win_sys::notify::{Balloon, BalloonIcon, ClickAction, TrayNotifier};
 
-use crate::agent_shell::build_menu;
+use crate::agent_shell::{ShownMenu, build_menu};
 use crate::running::{RESTART_WAIT, Starting};
 use crate::state::{BalloonRequest, CoreState, TrayView};
 use crate::tray_menu::{self as tray, TrayCore};
@@ -344,6 +344,7 @@ pub fn run(args: &[String]) -> i32 {
     // Balloons from the tray icon; on this thread (not Send)
     let mut notifier: Option<TrayNotifier> = None;
     let mut view: Option<TrayView> = None;
+    let mut menu = ShownMenu::default();
     let mut image = crate::tray_image::TrayImage::new();
     let mut ended = false;
     // What the user did with the tray, as the agent's tray reports it
@@ -358,11 +359,13 @@ pub fn run(args: &[String]) -> i32 {
         match event {
             TaoEvent::NewEvents(StartCause::Init) => {
                 let v = view.clone().unwrap_or_else(tray::first_view);
+                let model = tray::tray_model(&v);
+                menu.changed(&model);
                 let size = image.size();
                 let icon = crate::tray_image::app_icon(size);
                 tracing::info!("tray icon: {size} px");
                 let mut b = TrayIconBuilder::new()
-                    .with_menu(Box::new(build_menu(&tray::tray_model(&v))))
+                    .with_menu(Box::new(build_menu(&model)))
                     .with_menu_on_left_click(false)
                     .with_tooltip(&v.tooltip);
                 if let Some(i) = icon {
@@ -389,7 +392,10 @@ pub fn run(args: &[String]) -> i32 {
             }
             TaoEvent::UserEvent(UserEvent::Tray(v)) => {
                 if let Some(t) = &tray {
-                    t.set_menu(Some(Box::new(build_menu(&tray::tray_model(&v)))));
+                    let model = tray::tray_model(&v);
+                    if menu.changed(&model) {
+                        t.set_menu(Some(Box::new(build_menu(&model))));
+                    }
                     let _ = t.set_tooltip(Some(&v.tooltip));
                     image.show(t, v.battery);
                 }
@@ -404,7 +410,10 @@ pub fn run(args: &[String]) -> i32 {
                 Some(n) => show_balloon(n, b),
                 None => tracing::info!("no tray icon for the balloon \"{}\"", b.title),
             },
-            TaoEvent::UserEvent(UserEvent::Menu(id)) => act(ToCore::Menu { id }, &view),
+            TaoEvent::UserEvent(UserEvent::Menu(id)) => {
+                menu.chosen();
+                act(ToCore::Menu { id }, &view);
+            }
             TaoEvent::UserEvent(UserEvent::Quit) => {
                 notifier = None;
                 tray = None;
