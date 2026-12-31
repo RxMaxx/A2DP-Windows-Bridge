@@ -6908,8 +6908,10 @@ impl CoreState {
             self.remember_broadcast_volume();
             // Before it streams (the front held for its rear) there is no
             // volume loop to report it: show the new level at once so the
-            // slider follows the drag during the wait.
+            // slider follows the drag during the wait (as taken: the volume
+            // limit may hold it lower).
             if !bluecaster_core::broadcast_volume::live() {
+                let volume = bluecaster_core::broadcast_volume::level();
                 let mut stream = self.with_snapshot(|s| s.stream.clone());
                 if stream.volume != Some(volume) {
                     stream.volume = Some(volume);
@@ -8765,10 +8767,11 @@ impl CoreState {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(pcm.as_bytes())
                     .map_err(|_| bad("pcm: not base64".into()))?;
-                let samples: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+                let mut samples: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
                 if !(8000..=48000).contains(&rate) || samples.len() > rate as usize * 10 {
                     return Err(bad("pcm: 8-48 kHz, 10 s at most".into()));
                 }
+                bluecaster_core::broadcast_volume::hold_under_limit(&mut samples);
                 let (_, s) = self.snapshot();
                 let streaming = s.stream.broadcast.is_some() && s.stream.state == StreamState::Streaming;
                 // On this adapter's broadcast while it streams. On the other

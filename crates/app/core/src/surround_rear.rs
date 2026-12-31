@@ -109,9 +109,16 @@ impl WireSound {
     pub(crate) fn now() -> WireSound {
         WireSound {
             mix: matrix_mix::to_ipc(&matrix_mix::handle(Target::Auracast).get()),
-            gain: crate::broadcast_volume::gain().get(),
+            // Held under the volume limit here too: the rear can start before
+            // the front's first step has set the gain (full until then)
+            gain: held(crate::broadcast_volume::gain().get(), crate::broadcast_volume::limit_level()),
         }
     }
+}
+
+/// `gain` within what the volume limit (a level) allows
+fn held(gain: f32, limit: u8) -> f32 {
+    gain.min(crate::broadcast_volume::gain_of(limit))
 }
 
 /// The rear broadcasting in this process (the second adapter's)
@@ -238,6 +245,15 @@ impl RearRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rear_never_gets_a_gain_above_the_volume_limit() {
+        use crate::broadcast_volume::{MAX_LEVEL, gain_of};
+        // Full, as before the first broadcast
+        assert_eq!(held(1.0, 25), gain_of(25));
+        assert_eq!(held(gain_of(10), 25), gain_of(10));
+        assert_eq!(held(1.0, MAX_LEVEL), 1.0);
+    }
 
     #[test]
     fn a_source_of_the_core_alone_stays_there() {

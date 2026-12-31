@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::stream::{SourceRequest, VolumeSync};
 use crate::volume_sync::{Endpoint, EndpointChoice, EndpointProvider, WindowsEndpoints, scalar_to_level};
 
-pub use auracast::volume::{MAX_LEVEL, gain, gain_of, level, limit_level, set_level, set_limit};
+pub use auracast::volume::{MAX_LEVEL, gain, gain_of, hold_under_limit, level, limit_level, set_level, set_limit};
 
 use auracast::volume::apply;
 

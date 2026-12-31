@@ -54,6 +54,17 @@ pub fn limit_level() -> u8 {
     LIMIT_LEVEL.load(Ordering::Relaxed)
 }
 
+/// Turns speech laid over the broadcast (auracast.announce) down by the
+/// ceiling: it takes the music's place after the volume, at full level
+pub fn hold_under_limit(samples: &mut [i16]) {
+    let ceiling = gain_of(limit_level());
+    if ceiling < 1.0 {
+        for s in samples {
+            *s = (f32::from(*s) * ceiling) as i16;
+        }
+    }
+}
+
 /// The amplitude of `level`: its share squared, about the curve of the
 /// Windows slider (50 % is -12 dB, 10 % -40 dB), 0 silent
 pub fn gain_of(level: u8) -> f32 {
@@ -133,10 +144,19 @@ mod tests {
         // A level set above the limit is held to it
         set_level(MAX_LEVEL);
         assert_eq!(level(), limit_as_level(Some(20)));
+        // An announcement is held to it as well
+        let mut speech = [i16::MAX, i16::MIN, 0];
+        hold_under_limit(&mut speech);
+        let peak = f32::from(i16::MAX) * gain_of(limit_as_level(Some(20))) + 1.0;
+        assert!(speech[0] > 0 && f32::from(speech[0]) <= peak && f32::from(speech[1]) >= -peak, "{speech:?}");
         // Raising the limit leaves the level where it is (no jump up)
         let low = level();
         set_limit(Some(100));
         assert_eq!(level(), low);
+        // No limit: speech as it is
+        let mut speech = [i16::MAX, i16::MIN];
+        hold_under_limit(&mut speech);
+        assert_eq!(speech, [i16::MAX, i16::MIN]);
         // Put the statics back for any other test
         set_limit(None);
         set_level(MAX_LEVEL);
