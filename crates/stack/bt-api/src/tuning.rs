@@ -297,3 +297,24 @@ pub fn set_custom_presets(presets: Vec<CustomPreset>) {
 pub fn custom_presets() -> Vec<CustomPreset> {
     CUSTOM_PRESETS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asha_values_stay_within_what_a_controller_takes() {
+        for (set, kept) in [(None, None), (Some(0), None), (Some(1), Some(1)), (Some(99), Some(ASHA_CE_MAX))] {
+            set_asha_ce(set);
+            assert_eq!(asha_ce(), kept);
+        }
+        // 0 is a value of its own
+        for (set, kept) in [(None, None), (Some(0), Some(0)), (Some(99), Some(ASHA_LATENCY_MAX))] {
+            set_asha_latency(set);
+            assert_eq!(asha_latency(), kept);
+        }
+        // A 1 s supervision timeout: more than (1 + latency) * 20 ms * 2
+        assert!((1 + u32::from(ASHA_LATENCY_MAX)) * 40 < 1000);
+        set_asha_latency(None);
+    }
+}

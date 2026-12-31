@@ -146,8 +146,13 @@ impl Devices {
             LeEvent::Interval { handle, status: status::SUCCESS, interval } => self.update(|s| {
                 if let Some(d) = s.devices.iter_mut().find(|d| d.handle == Some(*handle)) {
                     d.interval = *interval;
+                    let ms = f64::from(*interval) * 1.25;
+                    tracing::info!("LE connection update complete: handle 0x{handle:04x}, granted interval {ms:.2} ms");
                 }
             }),
+            LeEvent::Interval { handle, status, .. } => tracing::warn!(
+                "LE connection update rejected: handle 0x{handle:04x}, status 0x{status:02x} (the link keeps its old parameters)"
+            ),
             LeEvent::Value { handle, value, data } => self.update(|s| {
                 if let Some(d) = s.devices.iter_mut().find(|d| d.handle == Some(*handle)) {
                     d.watches.retain(|(v, to)| v != value || to.send(data.clone()).is_ok());

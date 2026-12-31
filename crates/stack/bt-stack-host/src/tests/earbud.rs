@@ -39,6 +39,8 @@ pub struct Earbud {
     pub pairings: u32,
     /// The commands of a phone's link and streams, with their parameters
     pub commands: Vec<(u16, Vec<u8>)>,
+    /// The connection updates the PC asked for: their parameters
+    pub updates: Vec<Vec<u8>>,
     /// What it answers instead, and says beside that: ATT PDUs
     pub gatt: Option<Answers>,
 }
@@ -154,6 +156,7 @@ impl World {
             }
             // Connection Update
             0x2013 => {
+                self.earbud.updates.push(params.to_vec());
                 self.status(opcode);
                 self.le(&[&[3, 0, HANDLE as u8, 0], &params[2..4], &[0, 0, 0xF4, 1]]);
             }
