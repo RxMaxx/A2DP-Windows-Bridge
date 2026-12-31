@@ -26,4 +26,4 @@ waiting: boolean,
  * With `waiting`: the device cannot be opened, and not because another app
  * holds it exclusively. BlueCaster keeps trying.
  */
-unavailable: boolean, };
+unavailable: boolean, pro_audio: boolean, };

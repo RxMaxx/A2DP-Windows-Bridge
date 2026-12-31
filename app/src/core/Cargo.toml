@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = ["le-game-codec"]
+blood-pcm = ["pipeline/blood-pcm", "win-sys/blood-pcm"]
 # Game Mode (vendor codec, experimental): the le-game-codec crate's encoder.
 # On by default; the app offers it only while its Developer setting is on
 # (off by default). --no-default-features builds without it

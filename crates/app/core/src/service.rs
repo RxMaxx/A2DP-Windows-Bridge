@@ -842,7 +842,7 @@ pub(crate) struct Inner {
     stop: AtomicBool,
     running: AtomicBool,
     pub power: PowerState,
-    tick: (Mutex<()>, Condvar),
+    tick: Arc<(Mutex<()>, Condvar)>,
     /// Counts the arrivals of adapters ([`Inner::adapter_arrived`])
     adapter_arrivals: AtomicU64,
     /// When the last session ended ([`Inner::just_failed`])
@@ -924,6 +924,8 @@ pub(crate) struct Inner {
     turned_off: AtomicBool,
     /// The source the running A2DP session changes to at its next tick
     pub(crate) source_change: Arc<crate::capture_path::PendingSource>,
+    endpoints_changed: AtomicBool,
+    pub(crate) audio_protection: AtomicBool,
     /// The keys a re-pair took out ([`Service::repair_pairing`]): put back
     /// when the device's next connection fails, dropped once it streams
     /// ([`Inner::settle_repair`]). Also in a file (crate::paths::
@@ -1135,6 +1137,10 @@ impl Inner {
     /// since the session was asked for
     pub(crate) fn starting_source(&self, req: &StreamRequest) -> SourceRequest {
         self.take_source_change().unwrap_or_else(|| req.source.clone())
+    }
+
+    pub(crate) fn take_endpoints_changed(&self) -> bool {
+        self.endpoints_changed.swap(false, Ordering::AcqRel)
     }
 
     pub fn take_le_codec_change(&self) -> Option<crate::le_request::LeRequest> {
@@ -1360,8 +1366,15 @@ impl Inner {
 
     /// Sleeps up to `d`, returning early on a stop
     pub fn wait_tick(&self, d: Duration) {
+        self.wait_capture_tick(d, None);
+    }
+
+    pub(crate) fn wait_capture_tick(&self, d: Duration, capture: Option<&audio_capture::Running>) {
+        if let Some(running) = capture {
+            running.wake_on_end(&self.tick);
+        }
         let guard = self.tick.0.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.stop_requested() {
+        if !self.stop_requested() && !capture.is_some_and(audio_capture::Running::ended) {
             let _ = self.tick.1.wait_timeout(guard, d);
         }
     }
@@ -3172,6 +3185,8 @@ fn apply_dev_overrides(settings: &Settings) {
     // At once: the broadcast running takes the receivers let to control it
     crate::auracast_assist::apply_control(&debug.auracast_control_receivers);
     crate::auracast_assist::set_sync_master_volume(debug.auracast_sync_master_volume);
+    // The Auracast volume ceiling: always in force, every broadcast mode
+    crate::broadcast_volume::set_limit(debug.auracast_volume_limit);
     hci_transport::iso_intr::set_config(hci_transport::iso_intr::IsoInterfaceConfig {
         bulk: debug.mtk_iso_bulk,
         pad_to: debug.mtk_iso_pad.into(),
@@ -3258,6 +3273,7 @@ impl Service {
         let named_usb = opts.usb.clone();
         let inner = Arc::new(Inner {
             opts,
+            audio_protection: AtomicBool::new(settings.audio_protection),
             settings: Mutex::new(settings),
             settings_tx: SettingsTx::default(),
             events: Mutex::new(events),
@@ -3266,7 +3282,7 @@ impl Service {
             stop: AtomicBool::new(false),
             running: AtomicBool::new(false),
             power: PowerState::default(),
-            tick: (Mutex::new(()), Condvar::new()),
+            tick: Arc::new((Mutex::new(()), Condvar::new())),
             adapter_arrivals: AtomicU64::new(0),
             session_ended: Mutex::new(None),
             state: Mutex::new(StreamState::Idle),
@@ -3308,6 +3324,7 @@ impl Service {
             waiting: AtomicBool::new(false),
             turned_off: AtomicBool::new(false),
             source_change: Default::default(),
+            endpoints_changed: AtomicBool::new(false),
             repair_backup: Arc::new(Mutex::new(repairs)),
             session_devices: Mutex::new(Vec::new()),
             broadcast_change: Mutex::new(None),
@@ -3403,6 +3420,7 @@ impl Service {
     /// before the next scan or connection ([`Service::le_audio_deferred`]
     /// says so). The low-latency setting applies to the next LE stream.
     pub fn set_settings(&self, settings: Settings) {
+        self.inner.audio_protection.store(settings.audio_protection, Ordering::Relaxed);
         tracing::debug!(
             "settings applied: media keys {}, volume sync {}, afh {:?}, LE {}, debug mode {}",
             settings.media_keys(),
@@ -4131,6 +4149,12 @@ impl Service {
         self.inner.source_change.change(before, source);
         self.inner.tick.1.notify_all();
         true
+    }
+
+    /// Recheck the active A2DP capture after the endpoint list has settled.
+    pub fn audio_endpoints_changed(&self) {
+        self.inner.endpoints_changed.store(true, Ordering::Release);
+        self.inner.wake_tick();
     }
 
     /// The running broadcast at another quality or latency (`change` sets
@@ -5993,6 +6017,17 @@ mod tests {
         assert!(!s.plays_to_hearing_aids());
         *s.last_request.lock().unwrap() = with(None);
         assert!(!s.plays_to_hearing_aids());
+    }
+
+    #[test]
+    fn endpoint_notifications_coalesce_until_capture_checks_them() {
+        let s = service();
+        assert!(!s.inner.take_endpoints_changed());
+        s.audio_endpoints_changed();
+        s.audio_endpoints_changed();
+        assert!(s.inner.take_endpoints_changed());
+        assert!(!s.inner.take_endpoints_changed());
+        assert_eq!(s.inner.take_source_change(), None);
     }
 
     #[test]

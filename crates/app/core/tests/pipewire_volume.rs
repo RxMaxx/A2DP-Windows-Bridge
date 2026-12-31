@@ -111,7 +111,7 @@ fn a_broadcast_follows_the_slider() {
     let mut follow = Follow::new(EndpointChoice::Default);
     let level = Cell::new(10);
     let mut tick = || {
-        if let Some(l) = follow.tick(level.get()).level {
+        if let Some(l) = follow.tick(level.get(), 127).level {
             level.set(l);
         }
     };

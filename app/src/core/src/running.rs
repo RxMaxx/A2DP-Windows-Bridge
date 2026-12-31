@@ -50,8 +50,30 @@ pub(crate) fn watch(state: &Arc<CoreState>, events: Receiver<ServiceEvent>) {
         std::thread::Builder::new()
             .name("service-events".into())
             .spawn(move || {
+                #[cfg(not(windows))]
                 while let Ok(e) = events.recv() {
                     state.on_service_event(e);
+                }
+                #[cfg(windows)]
+                {
+                    use std::time::Instant;
+                    let interval = Duration::from_secs(5);
+                    let mut check = Instant::now() + interval;
+                    loop {
+                        let transition = match events.recv_timeout(check.saturating_duration_since(Instant::now())) {
+                            Ok(e) => {
+                                let change = matches!(e, ServiceEvent::State(..));
+                                state.on_service_event(e);
+                                change
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => false,
+                        };
+                        if transition || Instant::now() >= check {
+                            state.refresh_audio_priority();
+                            check = Instant::now() + interval;
+                        }
+                    }
                 }
             })
             .expect("spawning the service event thread");

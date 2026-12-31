@@ -227,6 +227,14 @@ mod tests {
     use super::*;
     use ts_rs::TS;
 
+    #[test]
+    fn source_from_an_older_core_preserves_exclusive_waiting() {
+        let old = r#"{"kind":"cable","name":"CABLE","waiting":true}"#;
+        let source: SourceInfo = serde_json::from_str(old).unwrap();
+        assert!(source.waiting);
+        assert!(!source.unavailable);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn frames_round_trip() {
         let (mut a, mut b) = tokio::io::duplex(64);

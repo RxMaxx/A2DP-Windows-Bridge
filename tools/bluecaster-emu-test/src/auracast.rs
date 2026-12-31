@@ -116,7 +116,15 @@ impl Listener<'_> {
 
 /// A broadcast goes through BlueCaster's service, which asks these
 pub fn settings(stage: &Stage) -> Result<(), String> {
-    let settings = json!({"debug_mode": true, "le_audio_experimental": true});
+    // The Auracast volume ceiling defaults to a 20 % safety cap, which would
+    // attenuate the test tone below these cases' content check. They verify
+    // the broadcast audio at full scale, so turn the ceiling off (null); every
+    // other dev_debug field keeps its default (DevDebug is #[serde(default)]).
+    let settings = json!({
+        "debug_mode": true,
+        "le_audio_experimental": true,
+        "dev_debug": {"auracast_volume_limit": null},
+    });
     write(&stage.out.join("config/settings.json"), &settings.to_string())
 }
 

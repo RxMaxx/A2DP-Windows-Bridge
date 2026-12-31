@@ -1576,6 +1576,14 @@ broadcasts).
   level's share squared, ramped over 5 ms) before resampling.
 - It is the stream's volume while the broadcast runs, so the volume slider,
   `stream.set_volume` and `stream.volume_step` move it.
+- **Volume limit** (`dev_debug.auracast_volume_limit`, a percentage, 20 by
+  default, `null` for none) caps the level for every layout and for the CLI,
+  as well as channel announcements and the rear on the second adapter.
+  - Lowering the limit turns a louder broadcast down at once. Raising it does
+    not change the level.
+  - With Follow Windows, only the broadcast is capped. Windows keeps its own
+    volume, even above the limit.
+  - It does not apply to the receivers' own volumes or to classic surround.
 - **Follow Windows** (`auracast.set_follow_volume`, `stream.start_broadcast`'s
   `follow_volume`; `auracast.follow_volume` reads it): the level and the
   Windows volume of the device the audio comes from act as one

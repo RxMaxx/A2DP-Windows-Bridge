@@ -201,10 +201,23 @@ fn boost_of(p: ipc::ProcessPriority) -> Option<Boost> {
     }
 }
 
+fn playback_boost(settings: &CoreSettings, streaming: bool) -> Option<Boost> {
+    let explicit = boost_of(settings.process_priority());
+    #[cfg(windows)]
+    if explicit.is_none() && settings.audio_protection && streaming {
+        return Some(Boost::AboveNormal);
+    }
+    #[cfg(not(windows))]
+    let _ = streaming;
+    explicit
+}
+
 fn apply_saved_priority(priority: &mut PriorityBoost, settings: &mut CoreSettings, service: &Service) {
-    if let Err(e) = priority.set(boost_of(settings.process_priority())) {
+    if let Err(e) = priority.set(playback_boost(settings, service.state() == CoreStreamState::Streaming)) {
         tracing::warn!("core: applying saved scheduling priority: {e}");
         settings.dev_debug.process_priority = match priority.boost() {
+            #[cfg(windows)]
+            Some(Boost::AboveNormal) => ipc::ProcessPriority::Normal,
             None => ipc::ProcessPriority::Normal,
             Some(Boost::High) => ipc::ProcessPriority::High,
             Some(Boost::Realtime) => ipc::ProcessPriority::Realtime,
@@ -504,7 +517,11 @@ struct ClassicSource {
 /// main speaker's buttons move the others (one at 0 or 100 % could not step
 /// that way any more; all of them, so that their levels stay alike)
 fn classic_in_range(volume: u8, main: bool) -> u8 {
-    if main { volume.clamp(CLASSIC_VOLUME_LOW, CLASSIC_VOLUME_HIGH) } else { volume }
+    // An explicit 0 (muted) passes through; only a non-zero level is held
+    // inside 1..99 % so a main speaker (or Windows while carried) can still
+    // step it either way. Raising a 0 to 1 would leave the speakers faintly
+    // audible while the UI shows them muted, and make the poll re-send it.
+    if main && volume != 0 { volume.clamp(CLASSIC_VOLUME_LOW, CLASSIC_VOLUME_HIGH) } else { volume }
 }
 
 /// 1 % and 99 % as AVRCP volumes
@@ -956,6 +973,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         theme: s.theme.clone(),
         start_with_windows: s.start_with_windows,
         start_minimized: s.start_minimized,
+        audio_protection: s.audio_protection,
         minimize_to_tray: s.minimize_to_tray,
         tray_click_opens_window: s.tray_click_opens_window,
         flyout_with_quick_settings: s.flyout_with_quick_settings,
@@ -1071,6 +1089,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             auracast_wait_channels: s.dev_debug.auracast_wait_channels.clone(),
             auracast_set_volume_apart: s.dev_debug.auracast_set_volume_apart,
             auracast_sync_master_volume: s.dev_debug.auracast_sync_master_volume,
+            auracast_volume_limit: s.dev_debug.auracast_volume_limit,
             le_buffer_margin: s.dev_debug.le_buffer_margin,
             le_buffer_trim: s.dev_debug.le_buffer_trim,
             le_send_lead: s.dev_debug.le_send_lead,
@@ -1188,6 +1207,7 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.auracast_wait_channels = b.auracast_wait_channels.clone();
     d.auracast_set_volume_apart = b.auracast_set_volume_apart;
     d.auracast_sync_master_volume = b.auracast_sync_master_volume;
+    d.auracast_volume_limit = b.auracast_volume_limit;
     d.le_buffer_margin = b.le_buffer_margin;
     d.le_buffer_trim = b.le_buffer_trim;
     d.le_send_lead = b.le_send_lead;
@@ -1278,6 +1298,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.theme = s.theme.clone();
     c.start_with_windows = s.start_with_windows;
     c.start_minimized = s.start_minimized;
+    c.audio_protection = s.audio_protection;
     c.minimize_to_tray = s.minimize_to_tray;
     c.tray_click_opens_window = s.tray_click_opens_window;
     c.flyout_with_quick_settings = s.flyout_with_quick_settings;
@@ -1405,6 +1426,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         auracast_wait_channels: s.dev_debug.auracast_wait_channels.clone(),
         auracast_set_volume_apart: s.dev_debug.auracast_set_volume_apart,
         auracast_sync_master_volume: s.dev_debug.auracast_sync_master_volume,
+        auracast_volume_limit: s.dev_debug.auracast_volume_limit.map(|p| p.min(100)),
         le_buffer_margin: s.dev_debug.le_buffer_margin.map(|m| m.min(7)),
         le_buffer_trim: s.dev_debug.le_buffer_trim,
         le_send_lead: s.dev_debug.le_send_lead.min(bt_api::tuning::SEND_LEAD_MAX),
@@ -2525,7 +2547,13 @@ fn convert<T: serde::Serialize, U: serde::de::DeserializeOwned>(v: &T) -> Option
 }
 
 fn to_ipc_source(s: &bluecaster_core::SourceInfo) -> SourceInfo {
-    SourceInfo { kind: s.kind.to_string(), name: s.name.clone(), waiting: s.waiting, unavailable: s.unavailable }
+    SourceInfo {
+        kind: s.kind.to_string(),
+        name: s.name.clone(),
+        waiting: s.waiting,
+        unavailable: s.unavailable,
+        pro_audio: s.pro_audio,
+    }
 }
 
 /// How long a stop waits for the receivers to be told (one still looking
@@ -4198,6 +4226,7 @@ impl CoreState {
     /// a cable that came is taken into use, and the UI reads its lists again
     pub fn audio_endpoints_changed(&self) {
         let _ = self.look_at_outputs();
+        self.service.audio_endpoints_changed();
         let n = self.with_snapshot(|s| s.audio_endpoints).wrapping_add(1);
         self.publish(Event::AudioEndpoints(n));
     }
@@ -5112,6 +5141,32 @@ impl CoreState {
         }
     }
 
+    /// Check the actual Windows class, including changes made outside the
+    /// core. Keep the work on the service event thread, away from audio.
+    #[cfg(windows)]
+    pub(crate) fn refresh_audio_priority(&self) {
+        if !self.with_snapshot(|s| s.settings.audio_protection)
+            && self.priority.lock().unwrap_or_else(|e| e.into_inner()).boost() != Some(Boost::AboveNormal)
+        {
+            return;
+        }
+        let _tx = self.service.settings_tx();
+        let settings = self.service.settings();
+        let wanted = playback_boost(&settings, self.service.state() == CoreStreamState::Streaming);
+        let mut priority = self.priority.lock().unwrap_or_else(|e| e.into_inner());
+        if wanted != Some(Boost::AboveNormal) && priority.boost() != Some(Boost::AboveNormal) {
+            return;
+        }
+        if let Err(e) = priority.set(wanted) {
+            tracing::warn!("audio protection: process priority: {e}");
+        }
+        drop(priority);
+        let actual = crate::system::process::priority_class();
+        if self.with_snapshot(|s| s.settings.core_priority != actual) {
+            self.publish(Event::Settings(Box::new(to_ipc_settings(&settings))));
+        }
+    }
+
     /// The profile whose session runs, whatever state it is in. The status
     /// names none while a session waits for headphones that were turned off
     /// (it shows Idle).
@@ -5151,7 +5206,7 @@ impl CoreState {
     fn save_settings(&self, s: CoreSettings) -> Result<(), ErrorInfo> {
         let mut priority = self.priority.lock().unwrap_or_else(|e| e.into_inner());
         let previous = priority.boost();
-        priority.set(boost_of(s.process_priority())).map_err(|e| {
+        priority.set(playback_boost(&s, self.service.state() == CoreStreamState::Streaming)).map_err(|e| {
             tracing::warn!("core: changing scheduling priority: {e}");
             err("settings.priority_failed", "error.core_priority")
         })?;
@@ -6903,8 +6958,10 @@ impl CoreState {
             self.remember_broadcast_volume();
             // Before it streams (the front held for its rear) there is no
             // volume loop to report it: show the new level at once so the
-            // slider follows the drag during the wait.
+            // slider follows the drag during the wait (as taken: the volume
+            // limit may hold it lower).
             if !bluecaster_core::broadcast_volume::live() {
+                let volume = bluecaster_core::broadcast_volume::level();
                 let mut stream = self.with_snapshot(|s| s.stream.clone());
                 if stream.volume != Some(volume) {
                     stream.volume = Some(volume);
@@ -8760,10 +8817,11 @@ impl CoreState {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(pcm.as_bytes())
                     .map_err(|_| bad("pcm: not base64".into()))?;
-                let samples: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+                let mut samples: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
                 if !(8000..=48000).contains(&rate) || samples.len() > rate as usize * 10 {
                     return Err(bad("pcm: 8-48 kHz, 10 s at most".into()));
                 }
+                bluecaster_core::broadcast_volume::hold_under_limit(&mut samples);
                 let (_, s) = self.snapshot();
                 let streaming = s.stream.broadcast.is_some() && s.stream.state == StreamState::Streaming;
                 // On this adapter's broadcast while it streams. On the other
@@ -10986,6 +11044,24 @@ mod tests {
         ] {
             assert!(!custom_qos_fits(&bad), "{bad:?}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn protection_is_opt_in_scoped_to_streaming_and_respects_developer_priority() {
+        crate::os::install();
+        let defaults = CoreSettings::default();
+        assert_eq!(playback_boost(&defaults, true), None);
+        let mut ui = to_ipc_settings(&defaults);
+        ui.audio_protection = true;
+        let mut saved = merge_settings(&defaults, &ui);
+        assert!(to_ipc_settings(&saved).audio_protection);
+        assert_eq!(playback_boost(&saved, false), None);
+        assert_eq!(playback_boost(&saved, true), Some(Boost::AboveNormal));
+        saved.debug_mode = true;
+        saved.dev_debug.process_priority = ipc::ProcessPriority::High;
+        assert_eq!(playback_boost(&saved, true), Some(Boost::High));
+        assert_eq!(playback_boost(&saved, false), Some(Boost::High));
     }
 
     #[test]
@@ -13633,7 +13709,10 @@ mod tests {
 
     #[test]
     fn with_a_main_speaker_the_volumes_stay_within_1_to_99_percent() {
-        assert_eq!(classic_in_range(0, true), 1);
+        // An explicit 0 (muted) is left alone; a non-zero level is kept inside
+        // 1..99 % so the speakers never sit stuck at 0 or 100 %
+        assert_eq!(classic_in_range(0, true), 0);
+        assert_eq!(classic_in_range(1, true), 1);
         assert_eq!(classic_in_range(127, true), 126);
         assert_eq!(classic_in_range(64, true), 64);
         assert_eq!(classic_in_range(0, false), 0);

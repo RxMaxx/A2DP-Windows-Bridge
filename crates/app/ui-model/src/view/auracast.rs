@@ -1911,7 +1911,7 @@ mod tests {
     }
 
     fn info(kind: &str, name: &str) -> SourceInfo {
-        SourceInfo { kind: kind.into(), name: name.into(), waiting: false, unavailable: false }
+        SourceInfo { kind: kind.into(), name: name.into(), waiting: false, unavailable: false, pro_audio: false }
     }
 
     fn params(source: &str, id: Option<&str>, name: Option<&str>) -> SourceParams {

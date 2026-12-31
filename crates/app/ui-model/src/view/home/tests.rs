@@ -270,8 +270,13 @@ fn shows_the_capture_source_waiting_for_the_application() {
     snap.stream.profile = Some("Desk speaker (AAC)".into());
     snap.profiles[1].app_exe = "Spotify.exe".into();
     snap.profiles[1].app_name = "Spotify".into();
-    snap.stream.info.as_mut().unwrap().source =
-        Some(SourceInfo { kind: "app".into(), name: "spotify.exe".into(), waiting: true, unavailable: false });
+    snap.stream.info.as_mut().unwrap().source = Some(SourceInfo {
+        kind: "app".into(),
+        name: "spotify.exe".into(),
+        waiting: true,
+        unavailable: false,
+        pro_audio: false,
+    });
     assert_eq!(card(&snap, "SRS-XB13").waiting, Some(crate::t!("ui.source.waiting", "Spotify")));
     assert_eq!(card(&snap, "WH-1000XM5").waiting, None);
     snap.stream.info.as_mut().unwrap().source.as_mut().unwrap().waiting = false;
