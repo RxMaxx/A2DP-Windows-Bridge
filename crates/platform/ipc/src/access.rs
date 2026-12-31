@@ -109,11 +109,15 @@ pub fn access(m: &Method) -> Access {
         | Method::AuracastSetSource { .. }
         | Method::AuracastSetQuality { .. }
         | Method::AuracastReconnectReceiver { .. }
+        | Method::AuracastRepairReceiver { .. }
         | Method::AuracastMuteReceiver { .. }
         | Method::AuracastSetReceiverVolume { .. }
         | Method::AuracastAnnounce { .. }
+        | Method::AuracastConfirmReceiver { .. }
         | Method::AuracastSetFollowVolume { .. }
         | Method::AuracastFollowVolume
+        | Method::AuracastRestart
+        | Method::AuracastRestartBoth
         | Method::AuracastVolume
         | Method::AuracastLastStart
         | Method::MeasureSignal

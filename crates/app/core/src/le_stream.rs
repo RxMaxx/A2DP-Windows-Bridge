@@ -2438,11 +2438,30 @@ fn broadcast_once(
     }
 
     // 5.1 on two adapters: the front alone, once the rear is up on the
-    // second adapter
-    let own = match crate::surround_rear::own_part(config, &stopped) {
-        Ok(c) => c,
-        Err(why) if !stopped() => return BroadcastEnd::NotStarted(Msg::with("error.auracast", &[&why])),
-        Err(_) => return BroadcastEnd::Stopped,
+    // second adapter. While the gate holds the front until a hand-tuned
+    // rear speaker is confirmed by hand, the status says so.
+    if !crate::surround_rear::gate_pending().is_empty() {
+        inner.notify(StreamState::Connecting, Msg::new("status.auracast_waiting_confirm"));
+    }
+    // The broadcast's volume, live from before the gate's wait: while the
+    // front is held, the rear already plays on the second adapter, so the
+    // master level must reach it (through its gain, read for the rear feed)
+    // and the Windows volume must stay in sync — not only once the front
+    // starts. The same session carries on for the front below.
+    let mut mutes_output = req.mutes_output(source);
+    let mut volume = crate::broadcast_volume::Session::new(source, mutes_output);
+    let gain = Some(crate::broadcast_volume::gain());
+    let own = {
+        let mut tick = || {
+            if let Some(level) = volume.tick(source, mutes_output) {
+                inner.send_event(crate::service::ServiceEvent::Volume(level));
+            }
+        };
+        match crate::surround_rear::own_part(config, &stopped, &mut tick) {
+            Ok(c) => c,
+            Err(why) if !stopped() => return BroadcastEnd::NotStarted(Msg::with("error.auracast", &[&why])),
+            Err(_) => return BroadcastEnd::Stopped,
+        }
     };
     if stopped() {
         return BroadcastEnd::Stopped;
@@ -2463,10 +2482,6 @@ fn broadcast_once(
     // The matrix mixer feeds a matrix layout only; stereo, mono and split
     // keep the fixed downmix
     let mix = config.layout.is_matrix().then(|| crate::matrix_mix::handle(crate::matrix_mix::Target::Auracast));
-    // The broadcast's volume, set before the audio comes (with the Windows
-    // volume and mute it follows)
-    let mut volume = crate::broadcast_volume::Session::new(source, req.mutes_output(source));
-    let gain = Some(crate::broadcast_volume::gain());
     let mut audio = match LeAudioPath::start(
         source,
         &started,
@@ -2531,7 +2546,6 @@ fn broadcast_once(
     };
     show(&audio, source, &started);
 
-    let mut mutes_output = req.mutes_output(source);
     let mut output_mute = OutputMute::new();
     output_mute.tick(mutes_output);
     let mut discontinuities = DiscontinuityLog::default();

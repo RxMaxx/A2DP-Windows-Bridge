@@ -76,6 +76,12 @@ auracast_check_receivers: boolean,
  */
 auracast_control_receivers: Array<string>, 
 /**
+ * Auracast (5.1 on two adapters): channels ("SUB", ...) with no assistant
+ * whose speaker is tuned by hand; the front (second) broadcast waits until
+ * each is confirmed (auracast.confirm_receiver) so it catches the rear
+ */
+auracast_wait_channels: Array<string>, 
+/**
  * Auracast: each earbud of a set (one receiver each) has its own
  * volume; off: a set's earbuds move together
  */

@@ -391,21 +391,30 @@ impl Flyout {
     /// (issue #86)
     fn actions(&self, cx: &App) -> Div {
         let p = cx.palette();
+        let square = |id: &'static str, glyph: IconName, label: String| {
+            ui::icon_button(id, glyph, label)
+                .flex_none()
+                .w(px(52.))
+                .h(px(52.))
+                .rounded(theme::RADIUS_CARD)
+                .border_1()
+                .border_color(p.border)
+                .bg(p.surface)
+        };
+        // A restart square mirrors the open-app square, on the other side of
+        // Start/Stop, while a broadcast runs (auracast.restart re-syncs it)
+        let restarting = broadcasting(app::core(cx).read(cx));
         div()
             .flex()
             .gap(theme::S2)
-            .child(
-                ui::icon_button("fly-open", IconName::Open, t("ui.flyout.open_app"))
-                    .flex_none()
-                    .w(px(52.))
-                    .h(px(52.))
-                    .rounded(theme::RADIUS_CARD)
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.surface)
-                    .on_click(|_, _, cx| open_main(None, cx)),
-            )
+            .child(square("fly-open", IconName::Open, t("ui.flyout.open_app")).on_click(|_, _, cx| open_main(None, cx)))
             .child(div().flex_1().min_w_0().child(self.connect.clone()))
+            .when(restarting, |d| {
+                d.child(
+                    square("fly-restart", IconName::ArrowReset, t("ui.dev.auracast_restart"))
+                        .on_click(|_, _, cx| app::send(ipc::Method::AuracastRestart, cx)),
+                )
+            })
     }
 
     /// The message has the width to itself, the buttons go below it

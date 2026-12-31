@@ -1580,7 +1580,12 @@ broadcasts).
   `follow_volume`; `auracast.follow_volume` reads it): the level and the
   Windows volume of the device the audio comes from act as one
   (`core::broadcast_volume::Follow`, ticked by the broadcast loop).
-  - The broadcast takes the Windows volume first.
+  - At the broadcast's start Windows leads: the broadcast takes the device's
+    current Windows volume, so it does not jump the device to the slider.
+  - The exception is turning **Follow Windows** on during a broadcast
+    (`set_follow_by_hand`): the master volume wins once, so Windows takes the
+    level of the broadcast. Turned on with nothing broadcasting, it leaves the
+    Windows volume alone, and the next broadcast starts at the Windows volume.
   - The volume keys then move the broadcast, and the slider moves Windows'.
   - A muted device silences the broadcast. With mute_output on, Windows' mute
     key does.

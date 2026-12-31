@@ -1740,6 +1740,11 @@ pub struct AuracastReceiverStatus {
 pub struct AuracastReceivers {
     pub candidates: Vec<AuracastReceiverCandidate>,
     pub live: Vec<AuracastReceiverStatus>,
+    /// 5.1 on two adapters: rear channels ("SUB", ...) with no assistant still
+    /// to be confirmed (auracast.confirm_receiver) before the front starts;
+    /// empty when nothing is being waited for
+    #[serde(default)]
+    pub waiting: Vec<String>,
 }
 
 /// Classic surround (developer mode): 4.0 over A2DP, the front TWS pair on
@@ -2607,6 +2612,11 @@ pub struct DevDebug {
     /// PC's player while a broadcast runs; the others' are ignored
     #[serde(default)]
     pub auracast_control_receivers: Vec<String>,
+    /// Auracast (5.1 on two adapters): channels ("SUB", ...) with no assistant
+    /// whose speaker is tuned by hand; the front (second) broadcast waits until
+    /// each is confirmed (auracast.confirm_receiver) so it catches the rear
+    #[serde(default)]
+    pub auracast_wait_channels: Vec<String>,
     /// Auracast: each earbud of a set (one receiver each) has its own
     /// volume; off: a set's earbuds move together
     #[serde(default)]
@@ -5021,6 +5031,12 @@ pub enum Method {
     /// one of them (auracast.receivers shows what it does next)
     #[serde(rename = "auracast.reconnect_receiver")]
     AuracastReconnectReceiver { address: String },
+    /// -> bool: drop the bond of the receiver at `address` (one of the running
+    /// broadcast's receivers) and pair with it anew, then reach it again, for
+    /// one that lost its pairing (e.g. the assistant dongle changed); false:
+    /// not one of them
+    #[serde(rename = "auracast.repair_receiver")]
+    AuracastRepairReceiver { address: String },
     /// -> bool: the receiver at `address` (one of the running broadcast's
     /// receivers) taken off its BIS, keeping the PA (`muted`), or put back
     /// on them; its own mute button does the same and either undoes the
@@ -5042,6 +5058,12 @@ pub enum Method {
     /// another channel.
     #[serde(rename = "auracast.announce")]
     AuracastAnnounce { channel: String, rate: u32, pcm: String },
+    /// -> bool: confirms by hand that the "dumb" speaker of rear `channel`
+    /// ("SUB", ...) has caught the rear broadcast, so the front (second)
+    /// broadcast of a 5.1 on two adapters may start once every waited-for
+    /// channel is confirmed. false: that channel was not being waited for
+    #[serde(rename = "auracast.confirm_receiver")]
+    AuracastConfirmReceiver { channel: String },
     /// -> bool: the running broadcast takes another quality and latency in
     /// place (`quality`, `rear_quality`, `latency` as for
     /// stream.start_broadcast): its advertising stays, its BIGs are set up
@@ -5069,6 +5091,20 @@ pub enum Method {
     /// `follow_volume`), as kept for the next broadcast
     #[serde(rename = "auracast.follow_volume")]
     AuracastFollowVolume,
+    /// Quick restart: the running broadcast is set up again in place (like
+    /// auracast.set_quality, but with no change), without dropping the
+    /// receivers. On a 5.1-on-two-adapters this sets up only the front BIG
+    /// (the rear keeps playing as the reference); see AuracastRestartBoth to
+    /// set both up again. True when a broadcast was streaming to take it.
+    /// Developer mode.
+    #[serde(rename = "auracast.restart")]
+    AuracastRestart,
+    /// Like AuracastRestart, but on a 5.1-on-two-adapters it also asks the
+    /// rear's process to set its BIG up again, so the front and the rear are
+    /// both re-aligned together (keeping the receivers' links). True when a
+    /// broadcast was streaming to take it. Developer mode.
+    #[serde(rename = "auracast.restart_both")]
+    AuracastRestartBoth,
     /// -> u8: the broadcast's level (0..127), as last set and kept across
     /// restarts: the next broadcast starts at it
     #[serde(rename = "auracast.volume")]
