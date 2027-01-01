@@ -527,6 +527,13 @@ pub fn stream_active(state: StreamState) -> bool {
     matches!(state, StreamState::Streaming | StreamState::Connecting | StreamState::Reconnecting)
 }
 
+/// Choosing a device in the flyout's list connects to it at once: a stream
+/// runs or is on its way, or the last connection failed (issue #1296).
+/// Otherwise it is only the one the big button connects.
+pub fn choosing_connects(state: StreamState) -> bool {
+    stream_active(state) || state == StreamState::Error
+}
+
 /// Disconnect while streaming, Cancel while connecting, else Connect
 pub fn connect_label(state: StreamState) -> String {
     t(match state {
