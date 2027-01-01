@@ -930,7 +930,15 @@ impl CodecTest {
                     .disabled(busy || !can_run)
                     .on_click(cx.listener(|this, _, _, cx| this.run_custom(cx))),
             )
-            .child(div().text_size(theme::FS_SMALL).text_color(palette.text_3).child(ui::text(summary)));
+            // Wraps in a narrow window instead of running past the card
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w_full()
+                    .text_size(theme::FS_SMALL)
+                    .text_color(palette.text_3)
+                    .child(ui::text(summary)),
+            );
         let mut body =
             div().flex().flex_col().gap(theme::S3).child(ui::hint(t("ui.codec_test.m_hint"), cx)).child(toggles);
         if m.sink_on {
