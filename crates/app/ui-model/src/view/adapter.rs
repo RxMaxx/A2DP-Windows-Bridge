@@ -402,7 +402,9 @@ pub struct HealthLine {
 
 /// [`HealthLine`] of an adapter; None while nothing keeps it from working.
 /// Moving the driver assigns WinUSB, so it is offered only where an
-/// assignment is.
+/// assignment is. An adapter that does not answer gets the whole advice once
+/// its restart is no longer offered, as in its error
+/// ([`crate::view::stream::error_text`]).
 pub fn health_line(a: &AdapterInfo, developer: bool) -> Option<HealthLine> {
     let h = a.health.as_ref()?;
     let removable = packages_for(a, Some(RepairAction::RemovePackages)).len();
@@ -415,7 +417,12 @@ pub fn health_line(a: &AdapterInfo, developer: bool) -> Option<HealthLine> {
             RepairAction::RemovePackages => (f, remove_packages_label(removable)),
             _ => (f, t(repair_label_key(f))),
         });
-    Some(HealthLine { text: crate::i18n::tm(Some(&h.message)), fix })
+    let text = if h.issue == ipc::AdapterIssue::NotResponding && fix.is_some() {
+        t(crate::view::stream::NOT_RESPONDING)
+    } else {
+        crate::i18n::tm(Some(&h.message))
+    };
+    Some(HealthLine { text, fix })
 }
 
 /// The line under another vendor's firmware tag that says what to do. One
@@ -1194,6 +1201,18 @@ mod tests {
         let line = health_line(&faulty, false).unwrap();
         assert!(line.text.contains("(code 43)") && line.text.contains("another USB port"), "{}", line.text);
         assert_eq!(line.fix, None);
+        // A chip that does not answer: the advice to unplug it only once its
+        // restart did not help (issue #1162)
+        let silent = |fix| {
+            let mut a = unhealthy("error.btstack_no_answer", &[], fix);
+            a.health.as_mut().unwrap().issue = ipc::AdapterIssue::NotResponding;
+            health_line(&a, false).unwrap()
+        };
+        let line = silent(Some(RepairAction::Restart));
+        assert_eq!(line.text, "The Bluetooth adapter is not responding.");
+        assert_eq!(line.fix, Some((RepairAction::Restart, "Restart device".to_string())));
+        let line = silent(None);
+        assert_eq!((line.text, line.fix), (crate::i18n::t("error.btstack_no_answer"), None));
         // Moving the driver assigns WinUSB: not for an adapter BlueCaster
         // cannot use, but in developer mode
         let moved = AdapterInfo { vendor_note: note("firmware.vendor_unsupported"), ..mediatek() };

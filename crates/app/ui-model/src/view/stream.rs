@@ -868,6 +868,17 @@ fn silent_fix(snap: &Snapshot, key: &str) -> Option<FixAction> {
     })
 }
 
+/// An error's text on screen, above its fix. While a restart of the adapter
+/// that does not answer is offered, only that it does not: the advice to
+/// unplug it or shut down is for after that restart (issue #1162). A copy or
+/// a report of the error has the whole message ([`error_copy_text`]).
+pub fn error_text(snap: &Snapshot, message: &Msg) -> String {
+    if silent_fix(snap, &message.key).is_some() { t(NOT_RESPONDING) } else { tm(Some(message)) }
+}
+
+/// What a silent adapter's card and error say while its restart is offered
+pub(crate) const NOT_RESPONDING: &str = "ui.adapter.not_responding";
+
 /// The text "copy the error" puts on the clipboard: the message, and the
 /// code of a failed request (what an issue report needs)
 pub fn error_copy_text(message: &Msg, code: Option<&str>) -> String {
