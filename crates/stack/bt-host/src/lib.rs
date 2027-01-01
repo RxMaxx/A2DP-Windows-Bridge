@@ -606,6 +606,12 @@ impl BtHost {
                         }
                         let hid_engine =
                             hid::HidEngine::new(hid.as_ref(), hid_counters_app, hid_events, app_saver.clone());
+                        let bridge_jobs = le_jobs.clone();
+                        hid_engine.borrow_mut().start_bridge(move || {
+                            if bridge_jobs.send(Box::new(|app, stack| app.flush_bridge(stack))).is_ok() {
+                                remote.wake();
+                            }
+                        });
                         // HFP audio: HCI init's SCO commands (flow control,
                         // erroneous data reporting) only for a stack with voice
                         if voice {

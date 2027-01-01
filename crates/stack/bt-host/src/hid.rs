@@ -16,17 +16,19 @@
 //! Nothing here logs what was typed or moved, nor an address: counts only.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 use btstack_sys::Stack;
 use btstack_sys::consts::*;
 use hid_input::sink::{DryRunSink, InputSink, StartVirtualKeyboard, VirtualKeyboard};
 use hid_input::{Decoder, InputEvent, InputKind};
+use hid_types::{DeviceId, InputBridge, ToDevice};
 
 use crate::HostEvent;
 use crate::events::{addr_at, le16, u8_at};
@@ -46,6 +48,11 @@ pub use bt_config::HidConfig;
 /// How often Windows' Num, Caps and Scroll Lock state is read, and the
 /// keyboard lights brought up to date
 pub(crate) const LEDS_TICK_MS: u32 = 150;
+/// A device answers a feature request within this
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+/// Reports for one device that wait for the ones before; past this the new
+/// ones are dropped
+const WAITING_MAX: usize = 32;
 
 pub use bt_api::hid::{HidCounters, HidEvent};
 
@@ -98,6 +105,10 @@ pub(crate) struct HidEngine {
     leds_from_windows: bool,
     /// Where the input goes ([`InputSink`])
     sink: Arc<dyn InputSink>,
+    /// [`HidConfig::bridge`]
+    bridge: Option<Arc<dyn InputBridge>>,
+    /// Has the run loop look at what waits for the devices, later
+    kick: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl HidEngine {
@@ -122,6 +133,8 @@ impl HidEngine {
             leds: if c.dry_run { c.leds.map(|m| m & hid_input::leds::ALL) } else { None },
             leds_from_windows: !c.dry_run,
             sink,
+            bridge: c.bridge,
+            kick: None,
         }))
     }
 
@@ -147,6 +160,18 @@ impl HidEngine {
             self.counters.leds.fetch_add(n as u64, Ordering::Relaxed);
             tracing::debug!("hid: keyboard lights sent to {n} keyboard(s)");
         }
+    }
+
+    /// The stack starts: `kick` has its run loop send what waits for devices
+    pub fn start_bridge(&mut self, kick: impl Fn() + Send + Sync + 'static) {
+        let Some(bridge) = &self.bridge else { return };
+        let kick = Arc::new(kick);
+        self.kick = Some(kick.clone());
+        bridge.start(Box::new(move || kick()));
+    }
+
+    pub fn bridge(&self) -> Option<Arc<dyn InputBridge>> {
+        self.bridge.clone()
     }
 
     pub fn counters(&self) -> &HidCounters {
@@ -193,11 +218,17 @@ impl HidEngine {
         if !self.connected.contains(&addr) {
             self.connected.push(addr);
         }
+        if let Some(b) = &self.bridge {
+            b.connected(addr);
+        }
         let _ = self.events.send(HostEvent::Hid(HidEvent::Connected(addr)));
     }
 
     pub fn on_disconnected(&mut self, addr: [u8; 6]) {
         self.connected.retain(|a| *a != addr);
+        if let Some(b) = &self.bridge {
+            b.disconnected(addr);
+        }
         let _ = self.events.send(HostEvent::Hid(HidEvent::Disconnected(addr)));
     }
 
@@ -214,15 +245,35 @@ impl HidEngine {
     /// The stack stops: nobody is connected any more (the service learns it
     /// from the stack stopping)
     pub fn clear_connected(&mut self) {
-        self.connected.clear();
+        for addr in self.connected.drain(..) {
+            self.bridge.iter().for_each(|b| b.disconnected(addr));
+        }
         self.sink.release_all();
     }
 
-    /// Input of `from` reached Windows through the virtual USB keyboard
+    /// Input of `from` reached Windows through a virtual USB device
     pub fn note_delivery(&self, from: [u8; 6]) {
         self.counters.reports.fetch_add(1, Ordering::Relaxed);
         self.counters.injected.fetch_add(1, Ordering::Relaxed);
         self.sink.note_delivery(from);
+    }
+
+    /// An input report of `from`, its ID first if it has IDs: whether the
+    /// bridge took it. Nothing stays held through the sink then.
+    pub fn bridged(&self, from: [u8; 6], instance: usize, decoder: Option<&mut Decoder>, report: &[u8]) -> bool {
+        let taken = self.bridge.as_ref().is_some_and(|b| b.report(from, instance as u16, report));
+        if taken {
+            self.release(decoder.filter(|d| d.any_held()));
+            self.note_delivery(from);
+        }
+        taken
+    }
+
+    /// The Device ID of a device, read from it over LE
+    pub fn identified(&self, addr: [u8; 6], id: Option<DeviceId>) {
+        if let Some(b) = &self.bridge {
+            b.identify(addr, id);
+        }
     }
 
     /// An input report of `from`: decoded and passed on, or counted as
@@ -279,13 +330,21 @@ impl HidEngine {
             descriptor.len(),
             if decoder.is_some() { "used until the device sends its own" } else { "not usable" }
         );
+        self.describe(addr, instance, &descriptor);
         DeviceDecoder { descriptor, decoder }
+    }
+
+    fn describe(&self, addr: &[u8; 6], instance: usize, descriptor: &[u8]) {
+        if let Some(b) = &self.bridge {
+            b.descriptor(*addr, instance as u16, descriptor);
+        }
     }
 
     /// The device's report descriptor as it sent it: a new decoder when it
     /// differs from the one in use (whose held keys are released first), and
     /// kept for the next connection
     pub fn learn(&self, addr: &[u8; 6], instance: usize, current: &mut DeviceDecoder, descriptor: &[u8]) {
+        self.describe(addr, instance, descriptor);
         if current.decoder.is_some() && current.descriptor == descriptor {
             return;
         }
@@ -323,11 +382,23 @@ struct Link {
     decoder: DeviceDecoder,
     /// HidEvent::Ready went out for this connection
     ready: bool,
+    /// Reports Windows sent it that wait for BTstack, which takes one at a
+    /// time
+    waiting: VecDeque<ToDevice>,
+    /// A feature report was set, or asked for (its ID), and when
+    asked: Option<(Option<u8>, Instant)>,
 }
 
 impl Link {
     fn new(addr: [u8; 6]) -> Link {
-        Link { addr, opened: false, decoder: DeviceDecoder::default(), ready: false }
+        Link {
+            addr,
+            opened: false,
+            decoder: DeviceDecoder::default(),
+            ready: false,
+            waiting: VecDeque::new(),
+            asked: None,
+        }
     }
 
     /// Ready for input once its channels are open and its descriptor is
@@ -406,6 +477,76 @@ impl HidHost {
             for (&cid, _) in self.links.iter().filter(|(_, l)| l.addr == usb.addr && l.opened) {
                 let _ = stack.hid_host_send_output(cid, id, data);
             }
+        }
+    }
+
+    /// A report Windows sent a device the bridge shows it; gives it back if
+    /// that is not a classic one that is connected
+    pub fn send_to(&mut self, stack: &Stack, addr: [u8; 6], report: ToDevice) -> Option<ToDevice> {
+        let found = self.links.iter_mut().find(|(_, l)| l.addr == addr && l.opened);
+        let Some((&cid, link)) = found else { return Some(report) };
+        if link.waiting.len() < WAITING_MAX {
+            link.waiting.push_back(report);
+        } else {
+            tracing::debug!("hid: a report for a device was dropped: too many wait");
+        }
+        self.send_waiting(stack, cid);
+        None
+    }
+
+    /// The reports that wait, as far as BTstack takes them now. It does not
+    /// tell when one went out: this is tried again with every input report
+    /// and at every tick of the lights.
+    fn send_waiting(&mut self, stack: &Stack, cid: u16) {
+        let Some(link) = self.links.get_mut(&cid) else { return };
+        if link.asked.is_some_and(|(_, at)| at.elapsed() > ANSWER_TIMEOUT) {
+            stack.hid_host_give_up(cid);
+            self.answered(cid, None);
+        }
+        while let Some(link) = self.links.get_mut(&cid)
+            && link.asked.is_none()
+            && !link.waiting.is_empty()
+            && stack.hid_host_idle(cid)
+        {
+            let Some(report) = link.waiting.pop_front() else { return };
+            let some = |id: u8| (id != 0).then_some(id);
+            let (status, asked) = match &report {
+                ToDevice::Output { id, data } => (stack.hid_host_send_output(cid, some(*id), data), None),
+                ToDevice::SetFeature { id, data } => (stack.hid_host_set_feature(cid, some(*id), data), Some(None)),
+                ToDevice::GetFeature { id } => (stack.hid_host_get_feature(cid, some(*id)), Some(Some(*id))),
+            };
+            link.asked = asked.map(|get| (get, Instant::now()));
+            if status != 0 {
+                tracing::debug!("hid: a report was not sent to its device (0x{status:02X})");
+                self.answered(cid, None);
+            }
+        }
+    }
+
+    /// The device answered what it was asked; `report`: the feature report,
+    /// its ID first if it has IDs
+    fn answered(&mut self, cid: u16, report: Option<&[u8]>) {
+        let Some(link) = self.links.get_mut(&cid) else { return };
+        let (asked, addr) = (link.asked.take(), link.addr);
+        self.kick();
+        let Some((Some(id), _)) = asked else { return };
+        let data = report.and_then(|r| if id == 0 { Some(r) } else { r.strip_prefix(&[id]) });
+        if let Some(b) = self.engine.borrow().bridge() {
+            b.feature(addr, 0, id, data);
+        }
+    }
+
+    /// BTstack takes the next report only once it is done with this event
+    fn kick(&self) {
+        if let Some(kick) = &self.engine.borrow().kick {
+            kick();
+        }
+    }
+
+    pub fn send_all_waiting(&mut self, stack: &Stack) {
+        let waits = self.links.iter().filter(|(_, l)| !l.waiting.is_empty() || l.asked.is_some());
+        for cid in waits.map(|(&cid, _)| cid).collect::<Vec<_>>() {
+            self.send_waiting(stack, cid);
         }
     }
 
@@ -519,7 +660,16 @@ impl HidHost {
     pub fn on_event(&mut self, stack: &Stack, p: &[u8]) {
         let (Some(sub), Some(cid)) = (u8_at(p, 2), le16(p, 3)) else { return };
         match sub {
-            HID_SUBEVENT_REPORT => self.on_report(cid, p),
+            HID_SUBEVENT_REPORT => {
+                self.on_report(cid, p);
+                self.send_waiting(stack, cid);
+            }
+            HID_SUBEVENT_GET_REPORT_RESPONSE => {
+                let ok = u8_at(p, 5) == Some(0);
+                let report = le16(p, 6).and_then(|len| p.get(8..8 + usize::from(len))).filter(|_| ok);
+                self.answered(cid, report);
+            }
+            HID_SUBEVENT_SET_REPORT_RESPONSE => self.answered(cid, None),
             HID_SUBEVENT_INCOMING_CONNECTION => {
                 let Some(addr) = addr_at(p, 5) else { return };
                 let known = self.allowed(&addr);
@@ -641,7 +791,10 @@ impl HidHost {
             return;
         }
         let Some(link) = self.links.get_mut(&cid) else { return };
-        self.engine.borrow().input(addr, link.decoder.decoder.as_mut(), |d| d.decode(data));
+        let engine = self.engine.borrow();
+        if !engine.bridged(addr, 0, link.decoder.decoder.as_mut(), data) {
+            engine.input(addr, link.decoder.decoder.as_mut(), |d| d.decode(data));
+        }
     }
 }
 

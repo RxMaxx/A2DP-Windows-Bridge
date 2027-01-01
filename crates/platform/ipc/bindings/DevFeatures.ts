@@ -102,6 +102,16 @@ rate_test: boolean,
  */
 virtual_keyboard: boolean, 
 /**
+ * Input devices (developer mode): game controllers and touch devices
+ * show in Windows as USB devices (usbip-win2)
+ */
+hid_as_usb: boolean, 
+/**
+ * Input devices (developer mode): PlayStation, Switch and Xbox
+ * controllers show in Windows as Xbox 360 controllers (usbip-win2)
+ */
+hid_xbox360: boolean, 
+/**
  * BlueCaster's own virtual audio cable as an audio source, read from
  * its driver instead of through a loopback
  */

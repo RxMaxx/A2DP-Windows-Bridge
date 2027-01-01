@@ -341,16 +341,31 @@ pub fn pairing_keys_switch() -> FeatureSwitch {
     ))
 }
 
-/// Keyboards and mice, while they are on: a Magic Keyboard shows in
-/// Windows as a USB keyboard
-pub fn virtual_keyboard_switch() -> FeatureSwitch {
-    setting(switch(
+/// Input devices, while they are on: which of them show in Windows as USB
+/// devices
+pub fn input_device_switches() -> [FeatureSwitch; 3] {
+    let xbox360 = setting(switch(
+        "hid-xbox360",
+        "ui.dev.hid_xbox360",
+        Some("ui.dev.hid_xbox360_hint"),
+        |s| s.dev_features.hid_xbox360,
+        |s, v| s.dev_features.hid_xbox360 = v,
+    ));
+    let as_usb = setting(switch(
+        "hid-as-usb",
+        "ui.dev.hid_as_usb",
+        Some("ui.dev.hid_as_usb_hint"),
+        |s| s.dev_features.hid_as_usb,
+        |s, v| s.dev_features.hid_as_usb = v,
+    ));
+    let keyboard = setting(switch(
         "hid-virtual-keyboard",
         "ui.dev.hid_virtual_keyboard",
         Some("ui.dev.hid_virtual_keyboard_hint"),
         |s| s.dev_features.virtual_keyboard,
         |s, v| s.dev_features.virtual_keyboard = v,
-    ))
+    ));
+    [xbox360, as_usb, keyboard]
 }
 
 /// Every switch of Developer, wherever it is
@@ -358,7 +373,8 @@ pub fn every_switch() -> Vec<FeatureSwitch> {
     let mut all: Vec<FeatureSwitch> = feature_groups().into_iter().flat_map(|g| g.items).map(setting).collect();
     all.extend(tool_switches());
     all.extend(adapter_switches());
-    all.extend([developer_codecs_switch(), services_switch(), pairing_keys_switch(), virtual_keyboard_switch()]);
+    all.extend([developer_codecs_switch(), services_switch(), pairing_keys_switch()]);
+    all.extend(input_device_switches());
     all
 }
 

@@ -147,6 +147,7 @@ fn main() {
         "hfp.c" => patched_hfp(&btstack),
         "hfp_ag.c" => patched_hfp_ag(&btstack),
         "sdp_client.c" => patched_sdp_client(&btstack),
+        "hid_host.c" => patched_hid_host(&btstack),
         f => btstack.join("src/classic").join(f),
     }));
     build.file(patched_run_loop_windows(&btstack));
@@ -1198,6 +1199,57 @@ fn patched_sdp_client(btstack: &Path) -> PathBuf {
     let mut source = std::fs::read_to_string(btstack.join("src/classic").join(FILE)).unwrap().replace("\r\n", "\n");
     let deinit = "void sdp_client_deinit(void){\n    sdp_parser_deinit();\n";
     replace_once(&mut source, FILE, deinit, &format!("{deinit}    sdp_client_query_requests = NULL;\n"));
+    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
+    std::fs::write(&path, source).unwrap();
+    path
+}
+
+/// src/classic/hid_host.c telling whether a link can be asked something now,
+/// written to OUT_DIR.
+///
+/// A link has one state for everything it sends: an output report given while
+/// a feature report is awaited makes BTstack forget the latter, and a request
+/// the device never answers blocks the next one for good. The state is
+/// private to the file, so the two functions shim.c needs are added there.
+fn patched_hid_host(btstack: &Path) -> PathBuf {
+    const FILE: &str = "hid_host.c";
+    // LF patterns: a checkout with core.autocrlf (CI) has CRLF
+    let mut source = std::fs::read_to_string(btstack.join("src/classic").join(FILE)).unwrap().replace("\r\n", "\n");
+    source.push_str(
+        r#"
+/* BlueCaster: added by btstack-sys build.rs (patched_hid_host) */
+int bluecaster_hid_host_state(uint16_t hid_cid);
+void bluecaster_hid_host_give_up(uint16_t hid_cid);
+
+/* 0: nothing is sent or awaited, 1: an output report waits to be sent,
+ * -1: anything else */
+int bluecaster_hid_host_state(uint16_t hid_cid){
+    hid_host_connection_t * connection = hid_host_get_connection_for_hid_cid(hid_cid);
+    if (!connection) return -1;
+    switch (connection->state){
+        case HID_HOST_CONNECTION_ESTABLISHED: return 0;
+        case HID_HOST_W2_SEND_REPORT: return 1;
+        default: return -1;
+    }
+}
+
+/* The device did not answer a request */
+void bluecaster_hid_host_give_up(uint16_t hid_cid){
+    hid_host_connection_t * connection = hid_host_get_connection_for_hid_cid(hid_cid);
+    if (!connection) return;
+    switch (connection->state){
+        case HID_HOST_W2_SEND_GET_REPORT:
+        case HID_HOST_W4_GET_REPORT_RESPONSE:
+        case HID_HOST_W2_SEND_SET_REPORT:
+        case HID_HOST_W4_SET_REPORT_RESPONSE:
+            connection->state = HID_HOST_CONNECTION_ESTABLISHED;
+            break;
+        default:
+            break;
+    }
+}
+"#,
+    );
     let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
     std::fs::write(&path, source).unwrap();
     path

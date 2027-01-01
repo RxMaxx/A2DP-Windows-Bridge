@@ -55,6 +55,8 @@ os-api.workspace = true
 driver-info.workspace = true
 input-helper.workspace = true
 hid-input.workspace = true
+# Game controllers and touch devices as USB devices (hid.rs)
+hid-bridge.workspace = true
 # compat.rs: the 2.0.x pipe and mutex names (defined next to the new ones)
 ipc.workspace = true
 serde.workspace = true

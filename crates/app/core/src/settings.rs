@@ -1148,6 +1148,18 @@ impl Settings {
         self.hid_host() && self.dev_features.virtual_keyboard
     }
 
+    /// Game controllers and touch devices show in Windows as USB devices
+    /// (developer mode, input devices on)
+    pub fn hid_as_usb(&self) -> bool {
+        self.hid_host() && self.dev_features.hid_as_usb
+    }
+
+    /// The game controllers BlueCaster knows show in Windows as Xbox 360
+    /// controllers (developer mode, input devices on)
+    pub fn hid_xbox360(&self) -> bool {
+        self.hid_host() && self.dev_features.hid_xbox360
+    }
+
     /// Tools > GAIA is offered (developer mode and its feature
     /// are on)
     pub fn gaia(&self) -> bool {

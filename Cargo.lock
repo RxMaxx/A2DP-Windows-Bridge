@@ -962,6 +962,7 @@ dependencies = [
  "driver-proto",
  "dsp",
  "hci-transport",
+ "hid-bridge",
  "hid-input",
  "if-addrs",
  "input-helper",
@@ -1300,6 +1301,7 @@ dependencies = [
  "bt-store",
  "btstack-sys",
  "hid-input",
+ "hid-types",
  "le-audio",
  "media-queue",
  "rtrb",
@@ -4806,6 +4808,15 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hid-bridge"
+version = "3.2.0-beta.1.alpha.2"
+dependencies = [
+ "hid-input",
+ "hid-types",
+ "tracing",
+]
 
 [[package]]
 name = "hid-input"

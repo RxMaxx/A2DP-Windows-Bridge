@@ -250,7 +250,7 @@ flowchart LR
 | `crates/profiles` | `auracast` | Auracast 廣播：廣播的設定與音量、透過兩張介面卡傳送 5.1、指示接收器播放廣播的助理 |
 | `crates/profiles` | `voice-link` | 耳機麥克風的音訊：將擷取的音訊降混為單聲道供上行使用，以及透過 SCO 酬載傳送的 CVSD / mSBC / LC3-SWB 語音編解碼器。`audio-render` 會在所選的輸出裝置上播放麥克風的聲音，在 Linux 上也可以將麥克風作為輸入裝置提供給應用程式 |
 | `crates/profiles` | `lan-audio` | PC 音訊連結：透過區域網路將 PCM 從一台 PC 傳到另一台 PC，經過配對與加密 |
-| `crates/profiles` | `hid-types`、`hid-input`、`input-helper` | 鍵盤與滑鼠：將 HID 報告解碼為按鍵與滑鼠事件，再由使用者工作階段中的協助程式傳給 Windows。`hid-types` 提供 `bt-api` 使用的輸入型別 |
+| `crates/profiles` | `hid-types`、`hid-input`、`hid-bridge`、`input-helper` | 鍵盤與滑鼠：將 HID 報告解碼為按鍵與滑鼠事件，再由使用者工作階段中的協助程式傳給 Windows。`hid-types` 提供 `bt-api` 使用的輸入型別。`hid-bridge` 在 Windows 中將遊戲控制器和觸控板顯示為 USB 裝置。 |
 | `crates/profiles` | `link-api` | 協定堆疊之上的程式碼與已連線裝置通訊所用的 API：RFCOMM、L2CAP、GATT 與 SDP 各一個 trait，以及其資料型別。`bt-api` 也包含這些內容 |
 | `crates/profiles` | `vendor-control` | 耳機廠商自己的控制協定（降噪、等化器、多點連線、電量、編解碼器設定），透過 RFCOMM、傳統 L2CAP 與 GATT 傳輸 |
 | `crates/stack` | `btstack-sys` | 以 `cc`（MSVC）建置 BTstack、手寫的 FFI 宣告與安全包裝函式、`btstack_config.h`。BTstack 只能在其 run loop 執行緒上呼叫，這由 `!Send` 的 `Stack` token 強制保證 |

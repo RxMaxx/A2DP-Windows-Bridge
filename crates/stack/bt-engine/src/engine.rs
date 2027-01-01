@@ -707,6 +707,18 @@ impl Engine {
         sent
     }
 
+    /// See [`Hid::get_feature`]; [`Event::Hid`] follows
+    pub fn hid_get_feature(&mut self, now: Time, addr: BdAddr, id: u8) {
+        self.hid.get_feature(now, &mut self.core, addr, id);
+        self.settle(now);
+    }
+
+    /// See [`Hid::set_feature`]
+    pub fn hid_set_feature(&mut self, now: Time, addr: BdAddr, report: &[u8]) {
+        self.hid.set_feature(now, &mut self.core, addr, report);
+        self.settle(now);
+    }
+
     /// The one device that may pair over BR/EDR with a number shown to the
     /// user ([`Event::Passkey`]), until that pairing ends
     pub fn set_display(&mut self, addr: Option<BdAddr>) {

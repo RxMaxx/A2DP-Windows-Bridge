@@ -65,7 +65,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "received", arguments: "since=0", turn: Turn::Now, run: Commands::received,
         does: "Only what the peer received" },
     Command { name: "start_role", arguments: "role, le_address=\"public\"", turn: Turn::Now, run: Commands::start_role,
-        does: "Becomes a keyboard and mouse, \"hid\" (classic) or \"hogp\" (LE), or a \"gamepad\" (classic)" },
+        does: "Becomes a keyboard and mouse, \"hid\" (classic) or \"hogp\" (LE), or a \"gamepad\" (classic) or \"le-gamepad\"" },
     Command { name: "stop_role", arguments: "role", turn: Turn::Now, run: Commands::stop_role,
         does: "Stops being one, and closes its channels or link" },
     Command { name: "crowd", arguments: "devices=200, seconds=5", turn: Turn::Now, run: Commands::crowd,
@@ -209,7 +209,7 @@ impl Commands {
                 .into_iter()
                 .map(|role| {
                     let (active, ready) = (peer.is_active(role), peer.is_ready(role));
-                    let held = if active || role != Role::Gamepad { peer.input(role).held() } else { json!({}) };
+                    let held = if active || !role.is_gamepad() { peer.input(role).held() } else { json!({}) };
                     (role.name().to_string(), json!({"active": active, "ready": ready, "held": held}))
                 })
                 .collect();
@@ -265,12 +265,12 @@ impl Commands {
         let role = Role::parse(&Arguments::required(a.text("role"), "role")?)?;
         a.end()?;
         if self.runtime.with(|peer, _| peer.is_active(role)) {
-            if role != Role::Hogp {
+            if !role.is_le() {
                 self.close_hid_channels();
             }
             let link = self.runtime.with(|peer, host| {
                 peer.stop(host, role);
-                peer.le.link.filter(|_| role == Role::Hogp)
+                peer.le.link.filter(|_| role.is_le())
             });
             if let Some(link) = link {
                 let _ = self.runtime.ask(TEN_SECONDS, |host| host.close_link(link));
@@ -289,8 +289,8 @@ impl Commands {
             Address::random([0xC1, 0, a, b, c, d])
         };
         self.runtime.with(|peer, host| {
-            if peer.is_active(Role::Hogp) {
-                return Err("stop the role hogp first".to_string());
+            if let Some(role) = Role::ALL.into_iter().find(|r| r.is_le() && peer.is_active(*r)) {
+                return Err(format!("stop the role {} first", role.name()));
             }
             if std::mem::replace(&mut peer.crowd, true) {
                 return Err("wait for the event crowd_done first".into());
@@ -652,7 +652,9 @@ impl Commands {
         a.end()?;
         let [low, high] = buttons.to_le_bytes();
         let report = [&[4, low, high, hat as u8][..], &left, &right, &triggers].concat();
-        self.input(Some(Role::Gamepad.name().into()), Duration::ZERO, |_| Ok(vec![report]))
+        let le = self.runtime.with(|peer, _| peer.is_active(Role::LeGamepad));
+        let role = if le { Role::LeGamepad } else { Role::Gamepad };
+        self.input(Some(role.name().into()), Duration::ZERO, |_| Ok(vec![report]))
     }
 
     fn report(&self, mut a: Arguments) -> Outcome {

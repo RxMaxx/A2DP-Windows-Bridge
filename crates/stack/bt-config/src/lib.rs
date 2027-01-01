@@ -21,7 +21,7 @@ use std::time::Duration;
 use bt_api::{A2dpSetup, LeAddr};
 use bt_chips::{bringup, broadcom};
 use bt_hci::capture::HciCapture;
-use hid_types::{InputSink, StartVirtualKeyboard};
+use hid_types::{InputBridge, InputSink, StartVirtualKeyboard};
 use le_audio::mcp_model::MediaBackend;
 
 /// A query for a device's SDP services is answered within this time (a late
@@ -188,6 +188,9 @@ pub struct HidConfig {
     /// Starts the virtual USB keyboard (developer mode,
     /// `bt_api::Hid::hid_virtual_keyboard`); None: there is none
     pub virtual_keyboard: Option<StartVirtualKeyboard>,
+    /// The devices shown to Windows as USB devices of their own, such as
+    /// game controllers (developer mode); None: every device goes to the sink
+    pub bridge: Option<Arc<dyn InputBridge>>,
 }
 
 /// The name without a computer name

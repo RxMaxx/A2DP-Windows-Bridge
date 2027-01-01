@@ -268,8 +268,9 @@ impl Stack {
     }
 
     /// Sends an output report (DATA | Output) on the interrupt channel, the
-    /// report ID byte first when `report_id` is Some. At most 64 bytes; the
-    /// shim keeps its own copy until BTstack sends it.
+    /// report ID byte first when `report_id` is Some. At most 255 bytes; the
+    /// shim keeps its own copy until BTstack sends it. Refused while a
+    /// feature report is set or awaited.
     pub fn hid_host_send_output(&self, hid_cid: u16, report_id: Option<u8>, data: &[u8]) -> u8 {
         let Ok(len) = u16::try_from(data.len()) else {
             return crate::consts::ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS;
@@ -278,6 +279,37 @@ impl Stack {
         // SAFETY: on the BTstack thread after hid_host_init; data is valid
         // for len bytes and copied by the shim before this returns.
         unsafe { ffi::bluecaster_hid_host_send_output(hid_cid, id, data.as_ptr(), len) }
+    }
+
+    /// Nothing is being sent to the device nor awaited from it: a feature
+    /// report may be set or asked for
+    pub fn hid_host_idle(&self, hid_cid: u16) -> bool {
+        // SAFETY: on the BTstack thread after hid_host_init.
+        unsafe { ffi::bluecaster_hid_host_state(hid_cid) == 0 }
+    }
+
+    /// Sets a feature report: HID_SUBEVENT_SET_REPORT_RESPONSE follows. At
+    /// most 255 bytes, copied like an output report's.
+    pub fn hid_host_set_feature(&self, hid_cid: u16, report_id: Option<u8>, data: &[u8]) -> u8 {
+        let Ok(len) = u16::try_from(data.len()) else {
+            return crate::consts::ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS;
+        };
+        let id = report_id.map_or(0xFFFF, u16::from);
+        // SAFETY: on the BTstack thread after hid_host_init; data is valid
+        // for len bytes and copied by the shim before this returns.
+        unsafe { ffi::bluecaster_hid_host_set_feature(hid_cid, id, data.as_ptr(), len) }
+    }
+
+    /// Asks for a feature report: HID_SUBEVENT_GET_REPORT_RESPONSE follows
+    pub fn hid_host_get_feature(&self, hid_cid: u16, report_id: Option<u8>) -> u8 {
+        // SAFETY: on the BTstack thread after hid_host_init.
+        unsafe { ffi::bluecaster_hid_host_get_feature(hid_cid, report_id.map_or(0xFFFF, u16::from)) }
+    }
+
+    /// The device did not answer a feature request: the next may be sent
+    pub fn hid_host_give_up(&self, hid_cid: u16) {
+        // SAFETY: on the BTstack thread after hid_host_init.
+        unsafe { ffi::bluecaster_hid_host_give_up(hid_cid) };
     }
 
     /// The HID link `hid_cid` closed: the shim's output copy of it is free

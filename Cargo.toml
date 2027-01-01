@@ -69,6 +69,7 @@ members = [
     "crates/audio/test-signal",
     "crates/audio/resample",
     "crates/profiles/link-api",
+    "crates/profiles/hid-bridge",
     "crates/profiles/hid-types",
     "crates/profiles/hid-input",
     "crates/profiles/input-helper",
@@ -186,6 +187,7 @@ voice-link = { path = "crates/profiles/voice-link" }
 dsp = { path = "crates/processing/dsp" }
 test-signal = { path = "crates/audio/test-signal" }
 resample = { path = "crates/audio/resample" }
+hid-bridge = { path = "crates/profiles/hid-bridge" }
 hid-types = { path = "crates/profiles/hid-types" }
 hid-input = { path = "crates/profiles/hid-input" }
 input-helper = { path = "crates/profiles/input-helper" }

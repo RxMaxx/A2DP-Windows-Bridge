@@ -255,7 +255,7 @@ send `drop` while the peer is typing a long text.
 | Command | Arguments | What it does |
 | --- | --- | --- |
 | `start_role` | `role`, `le_address` | Starts a role: `hid` (classic keyboard and mouse), `hogp` (LE keyboard and
-mouse) or `gamepad` (classic). The LE address is `public`, `static` or `private` (changes each time). |
+mouse), `gamepad` (classic) or `le-gamepad`. The LE address is `public`, `static` or `private` (changes each time). |
 | `stop_role` | `role` | Stops that role |
 | `crowd` | `devices`, `seconds` | Advertises `devices` LE devices in turn, as fast as possible. The event `crowd_done` marks the end. |
 | `connect` | `address`, `encrypt`, `connect_timeout` | Connects the classic device to a PC. An LE keyboard waits for the PC instead. The peer encrypts the link first if possible. With `encrypt` set to `true`, the
@@ -530,6 +530,7 @@ The suite `peer` has these cases:
 | --- | --- | --- |
 | `peer-push` | Files between two peers arrive unchanged | |
 | `peer-gamepad` | Every report of the gamepad arrives unchanged | |
+| `peer-gamepad-usb`, `peer-gamepad-usb-le` | BlueCaster passes on the gamepad's input reports, and sends feature and output reports back to the gamepad. A recorder takes the place of Windows. | a debug build |
 | `peer-typing`, `peer-typing-le` | BlueCaster passes on exactly the input the peer sent | Windows, a debug build |
 | `peer-lights` | The keyboard lights arrive (test values from `--hid-leds`) | BlueCaster |
 | `share-typing` | A keyboard and mouse reach the stand-in for Windows, report by report | a debug build |
@@ -570,5 +571,5 @@ together with `--hci-tcp`.
 - Several shared devices at once, and switching between them
 - A real adapter, including its firmware download, a second PC and commands over the network
 - A classic and an LE role at the same time
-- The gamepad with BlueCaster or Windows
+- The gamepad with Windows
 - File transfer with a phone or with Windows

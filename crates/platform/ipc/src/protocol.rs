@@ -2852,6 +2852,12 @@ pub struct DevFeatures {
     /// through BlueCaster shows in Windows as a USB keyboard (usbip-win2),
     /// so Apple's own keyboard drivers work with it
     pub virtual_keyboard: bool,
+    /// Input devices (developer mode): game controllers and touch devices
+    /// show in Windows as USB devices (usbip-win2)
+    pub hid_as_usb: bool,
+    /// Input devices (developer mode): PlayStation, Switch and Xbox
+    /// controllers show in Windows as Xbox 360 controllers (usbip-win2)
+    pub hid_xbox360: bool,
     /// BlueCaster's own virtual audio cable as an audio source, read from
     /// its driver instead of through a loopback
     pub own_cable: bool,
@@ -2886,6 +2892,8 @@ impl DevFeatures {
         gaia: true,
         rate_test: true,
         virtual_keyboard: true,
+        hid_as_usb: true,
+        hid_xbox360: true,
         own_cable: true,
         media_keys: true,
         codec_test: true,

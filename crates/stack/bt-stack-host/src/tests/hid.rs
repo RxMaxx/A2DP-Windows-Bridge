@@ -15,7 +15,7 @@ const LE_KEYBOARD: LeAddr = LeAddr { addr: EARBUD, addr_type: 1 };
 const WAIT: Duration = Duration::from_secs(10);
 /// Long enough for anything that must not happen
 const A_WHILE: Duration = Duration::from_millis(300);
-const KEYS: InputKind = InputKind { keyboard: true, pointer: false, game_controller: false };
+const KEYS: InputKind = InputKind { keyboard: true, pointer: false, game_controller: false, touch: false };
 
 /// Whose input came, and whether each key went up; no key goes anywhere
 #[derive(Debug, Default)]
