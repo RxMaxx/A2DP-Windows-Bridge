@@ -256,6 +256,7 @@ flowchart LR
 Listenin üstündeki **Tüm ses cihazları**, tüm cihazlar için geçerli olan anahtarları içerir:
 
 - **Windows ses düzeyi eşitleme** (bkz. [Ses düzeyi](#volume))
+- **Ses düzeyi sınırı** (bkz. [Ses düzeyi](#volume))
 - **Çalmayı ses cihazının düğmeleriyle denetle** (bkz. [Kulaklık düğmeleri](#headphone-buttons))
 - **Otomatik olarak yeniden bağlan** (bkz. [Bağlantı zaman aşımları](#connection-timeouts))
 - **Başlangıçta son kullanılan cihaza bağlan** (bkz. [Yeniden bağlanma](#reconnecting))
@@ -627,6 +628,7 @@ Akış sırasında Giriş ekranındaki ve bildirim alanı penceresindeki **Ses d
 - Ses düzeyi 0'dayken BlueCaster sessizlik gönderir, çünkü birçok kulaklık en düşük ses düzeyinde bile hafifçe ses çıkarır.
 - Kaydırıcının üzerinde fare tekerleğini çevirerek ses düzeyini %2'lik adımlarla değiştirebilirsiniz.
 - Her cihazın ses düzeyi kaydedilir ve cihaz bağlandığında geri yüklenir.
+- **Ses düzeyi sınırı** (**Ses cihazları** ekranında), kulaklık ve hoparlörlerin çıkabileceği en yüksek ses düzeyini belirler. Varsayılan değer olan %100'de sınır yoktur. Ses düzeyi sınırı aşarsa BlueCaster sesi kısar. Sınırı yükseltmek ses düzeyini değiştirmez.
 
 #### Windows ses düzeyi eşitleme {#windows-volume-sync}
 

@@ -556,6 +556,7 @@ impl Render for DeviceCard {
         let p = *cx.palette();
         let stream = &snap.stream;
         let key = self.key.clone();
+        self.volume.update(cx, |v, cx| v.set_max_percent(crate::ui::stream::slider_max(&snap), cx));
 
         // The link quality while it streams: its views ask for the link's
         // samples only while on screen

@@ -20,6 +20,7 @@ use bluecaster_core::profiles::{self, Profile as CoreProfile};
 use bluecaster_core::receiver::{self, ReceiverClient};
 use bluecaster_core::settings::Settings as CoreSettings;
 use bluecaster_core::vendor;
+use bluecaster_core::volume_limit;
 use bluecaster_core::{
     CodecStopKind, IdleListen, LeStreamDetails, MicTarget, ScannedDevice, Service, ServiceEvent, SettingsTx,
     SourceRequest, StreamRequest, StreamState as CoreStreamState, VolumeSync, devices, le_sets, measure_mic,
@@ -472,6 +473,19 @@ impl ClassicVolumes {
         self.seen[i] = Some(volume);
         self.quiet_until[i] = at + CLASSIC_VOLUME_QUIET;
         self.asked[i] = true;
+    }
+
+    /// The volume limit (a level) as it is now: a speaker above it is on its
+    /// way down to it, as if set here: no move the others follow
+    fn hold(&mut self, now: [Option<u8>; 4], limit: u8, at: Instant) -> [Option<u8>; 4] {
+        let held = |v: Option<u8>| v.map(|v| v.min(limit));
+        for (i, v) in now.iter().enumerate() {
+            if v.max(&self.seen[i]).is_some_and(|v| v > limit) {
+                self.set(i, limit, at);
+            }
+        }
+        self.master = held(self.master);
+        now.map(held)
     }
 
     /// The volumes read: the first of `watched` that moved since, and by how
@@ -1000,6 +1014,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         unlisted_options_warned: s.unlisted_options_warned,
         volume_sync: s.volume_sync,
         volume_indicator: s.volume_indicator,
+        volume_limit: s.volume_limit,
         mute_output: s.mute_output,
         volume_mixer: s.volume_mixer,
         all_audio_devices: s.all_audio_devices,
@@ -1332,6 +1347,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.unlisted_options_warned = s.unlisted_options_warned;
     c.volume_sync = s.volume_sync;
     c.volume_indicator = s.volume_indicator;
+    c.volume_limit = s.volume_limit.filter(|p| *p < 100);
     c.mute_output = s.mute_output;
     c.volume_mixer = s.volume_mixer;
     c.all_audio_devices = s.all_audio_devices;
@@ -5588,6 +5604,7 @@ impl CoreState {
         if !here {
             let adapter = self.classic_adapter()?;
             self.classic.wake(&dir, &adapter).map_err(|e| classic_error(&e))?;
+            self.classic_rear_limit().await;
             self.classic_rear_up(&config, &rl, rr.as_deref(), &rear_codec, &src).await?;
         }
         // The front here: a stream before ends (its speaker may be the
@@ -5660,6 +5677,24 @@ impl CoreState {
         self.classic_watch_volumes();
         self.classic_clear_levels();
         Ok(())
+    }
+
+    /// Classic surround: the volume limit set here holds the second adapter's
+    /// speakers too, whose core has settings of its own
+    async fn classic_rear_limit(&self) {
+        let limit = self.service.settings().volume_limit;
+        let sent = async {
+            let snap = self.classic.call(Method::StateSnapshot).await?;
+            let mut settings: Settings = serde_json::from_value(snap["settings"].clone()).map_err(|e| e.to_string())?;
+            if settings.volume_limit != limit {
+                settings.volume_limit = limit;
+                self.classic.call(Method::SettingsSet { settings: Box::new(settings) }).await?;
+            }
+            Ok::<(), String>(())
+        };
+        if let Err(e) = sent.await {
+            tracing::warn!("classic surround: the volume limit did not reach the second adapter's core: {e}");
+        }
     }
 
     /// Classic surround: the rear on the second adapter's core: the mixer,
@@ -5836,14 +5871,15 @@ impl CoreState {
     }
 
     /// Classic surround: one speaker's volume (0..127), held from the main
-    /// speaker's following for a moment (its own report comes later)
+    /// speaker's following for a moment (its own report comes later); within
+    /// the volume limit
     async fn classic_set_volume(&self, i: usize, volume: u8) {
         let config = crate::classic::load_config(&self.config_dir());
         // The same range the poll keeps (classic_watch_volumes): with a main
         // speaker, or Windows carried while on, each stays 1..99 %. Otherwise
         // the poll would re-send a speaker stuck at 0 or 127 every tick.
         let kept_in_range = config.main_speaker().is_some() || !config.master_windows_off;
-        let volume = classic_in_range(volume, kept_in_range);
+        let volume = volume_limit::held(classic_in_range(volume, kept_in_range));
         {
             let mut w = self.classic_vol.lock().unwrap_or_else(|e| e.into_inner());
             if i < 4 {
@@ -5915,6 +5951,7 @@ impl CoreState {
     /// Classic surround: the four together to `volume`: each moves by as
     /// much as they do (their differences kept)
     async fn classic_volume_all(&self, volume: u8) {
+        let volume = volume_limit::held(volume);
         let now = self.classic_volumes().await;
         let was = {
             let mut w = self.classic_vol.lock().unwrap_or_else(|e| e.into_inner());
@@ -5958,12 +5995,13 @@ impl CoreState {
                 let now = me.classic_volumes().await;
                 // The four together: from FL's until set, shown again after
                 // a stream (re)start cleared it
-                let master = {
+                let (now, master) = {
                     let mut w = me.classic_vol.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = w.hold(now, volume_limit::limit_level(), Instant::now());
                     if w.master.is_none() {
                         w.master = now[0];
                     }
-                    w.master
+                    (now, w.master)
                 };
                 if let Some(v) = master {
                     me.classic_publish_master(v);
@@ -6005,6 +6043,7 @@ impl CoreState {
                 let master = {
                     let mut w = me.classic_vol.lock().unwrap_or_else(|e| e.into_inner());
                     let master = w.master.or(seen[0]).map(|v| (i16::from(v) + by).clamp(0, 127) as u8);
+                    let master = master.map(volume_limit::held);
                     w.master = master;
                     master
                 };
@@ -7473,6 +7512,7 @@ impl CoreState {
         }
         let chip = chip_changed(&base, &merged);
         let hotkey_changed = base.hotkeys != merged.hotkeys;
+        let limit_changed = base.volume_limit != merged.volume_limit;
         let le_toggled = base.le_audio() != merged.le_audio();
         let auto_toggled = base.auto_codec != merged.auto_codec;
         let filter_toggled = base.adapter_filter_on() != merged.adapter_filter_on();
@@ -7505,6 +7545,10 @@ impl CoreState {
         }
         if chip {
             me.reload_adapter();
+        }
+        if limit_changed && me.classic.is_running() {
+            let me = me.clone();
+            tokio::spawn(async move { me.classic_rear_limit().await });
         }
         // The adapter list is the one of the old rules
         if filter_toggled {
@@ -8525,6 +8569,9 @@ impl CoreState {
             Method::StreamVolumeStep { delta } => {
                 let stream = self.with_snapshot(|s| s.stream.clone());
                 let volume = volume_step(&stream, delta)?;
+                // A broadcast holds its own level under its own limit
+                let broadcast = bluecaster_core::broadcast_volume::live() || self.service.broadcast_is_current();
+                let volume = if broadcast { volume } else { volume_limit::held(volume) };
                 if stream.volume != Some(volume) {
                     tracing::debug!("IPC: stream.volume_step {delta}: volume {volume}");
                     self.request_volume(volume);
@@ -13745,6 +13792,34 @@ mod tests {
         assert_eq!(w.read(now, watched, later), None);
         let now = [Some(92), Some(90), Some(100), Some(100)];
         assert_eq!(w.read(now, [Some(1), Some(0)], later), Some((1, 10)));
+    }
+
+    #[test]
+    fn speakers_taken_down_to_the_limit_do_not_move_the_others() {
+        let t0 = Instant::now();
+        let later = t0 + CLASSIC_VOLUME_QUIET;
+        let watched = [Some(1), Some(0)];
+        let mut w = ClassicVolumes { master: Some(100), ..Default::default() };
+        let loud = [Some(100), Some(40), Some(20), None];
+        assert_eq!(w.hold(loud, 127, t0), loud);
+        assert_eq!(w.read(loud, watched, t0), None);
+        // The limit drops: the loud ones are on their way down, and so are
+        // the four together; one under it stays
+        let now = w.hold(loud, 25, t0);
+        assert_eq!((now, w.master), ([Some(25), Some(25), Some(20), None], Some(25)));
+        assert_eq!(w.read(now, watched, t0), None);
+        // Each there, one rounding it
+        let now = w.hold([Some(24), Some(25), Some(20), None], 25, later);
+        assert_eq!(w.read(now, watched, later), None);
+        // Turned down on the main speaker: the others follow as ever
+        let now = w.hold([Some(24), Some(15), Some(20), None], 25, later);
+        assert_eq!(w.read(now, watched, later), Some((1, -10)));
+        // Turned up past the limit there: held, not followed
+        let now = w.hold([Some(24), Some(60), Some(20), None], 25, later);
+        assert_eq!(w.read(now, watched, later), None);
+        // No limit again: nothing goes up
+        let now = w.hold([Some(24), Some(25), Some(20), None], 127, later + CLASSIC_VOLUME_QUIET);
+        assert_eq!((w.read(now, watched, later + CLASSIC_VOLUME_QUIET), w.master), (None, Some(25)));
     }
 
     #[test]

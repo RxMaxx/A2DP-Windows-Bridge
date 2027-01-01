@@ -3550,6 +3550,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // Headphone volume and a Windows volume act as one (volume_sync.rs)
     let mut volume_choice = crate::volume_sync::EndpointChoice::for_stream(&req.volume_sync, &source);
     let mut volume = volume_choice.clone().map(crate::volume_sync::VolumeSyncer::new);
+    let mut limit = crate::volume_limit::Guard::default();
     let mut output_mute = OutputMute::new();
     output_mute.tick(req.mutes_output(&source));
 
@@ -3666,6 +3667,10 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         }
         output_mute.tick(req.mutes_output(&current_source) && active.may_mute(headset.active()));
         let level = host.remote_volume();
+        if let Some(to) = limit.check(level) {
+            host.request_volume(to);
+        }
+        let level = level.map(crate::volume_limit::held);
         inner.remember_volume(&addr, level);
         crate::asha::set_beside_level(level);
 
@@ -4260,6 +4265,11 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 if stopped() {
                     break;
                 }
+            }
+            // The stack restores the last volume, from before a limit set
+            // while the headphones were away
+            if !fresh_stack && crate::volume_limit::limited() {
+                host.set_restore_volume(inner.first_connect_volume(&addr, &req));
             }
             // A new stack knows neither the device nor the stream: connect
             // and configure in full

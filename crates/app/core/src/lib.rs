@@ -104,4 +104,5 @@ pub mod probe_report;
 pub mod receiver;
 mod report;
 pub mod update;
+pub mod volume_limit;
 pub mod volume_sync;

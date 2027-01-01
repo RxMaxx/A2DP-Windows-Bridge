@@ -128,7 +128,8 @@ fn shown(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, ids: &[&'
     h.on(cx, w, move |window, _| ids.iter().map(|id| window.try_find(*id).is_some()).collect())
 }
 
-const EVERYONE: [&str; 5] = ["volume-sync", "volume-indicator", "media-keys", "auto-reconnect", "connect-at-startup"];
+const EVERYONE: [&str; 6] =
+    ["volume-sync", "volume-indicator", "volume-limit", "media-keys", "auto-reconnect", "connect-at-startup"];
 const AWAY: [&str; 3] = ["away-reconnect", "away-reconnect-minutes", "away-reconnect-count"];
 
 /// Volume Sync where the system's volume can be read: Windows, macOS and
@@ -180,7 +181,7 @@ fn out_of_range_reconnecting_is_set_in_developer_mode_only(cx: &mut TestAppConte
 
         // Settings first: everyone's rows, the tabs in developer mode only
         assert_eq!(shown(&mut h, cx, w, &["devices-settings-tabs"]), [developer], "developer mode {developer}");
-        assert_eq!(shown(&mut h, cx, w, &EVERYONE), [true; 5], "developer mode {developer}");
+        assert_eq!(shown(&mut h, cx, w, &EVERYONE), [true; 6], "developer mode {developer}");
         assert_eq!(shown(&mut h, cx, w, &AWAY), [false; 3], "developer mode {developer}");
 
         // The Developer tab: the out-of-range rows instead (a Developer tab
@@ -188,7 +189,7 @@ fn out_of_range_reconnecting_is_set_in_developer_mode_only(cx: &mut TestAppConte
         h.on(cx, w, |_, cx| d.update(cx, |d, cx| d.select_tab(SettingsTab::Developer, cx)));
         h.settle(cx);
         assert_eq!(shown(&mut h, cx, w, &AWAY), [developer; 3], "developer mode {developer}");
-        assert_eq!(shown(&mut h, cx, w, &EVERYONE), [!developer; 5], "developer mode {developer}");
+        assert_eq!(shown(&mut h, cx, w, &EVERYONE), [!developer; 6], "developer mode {developer}");
     }
 }
 

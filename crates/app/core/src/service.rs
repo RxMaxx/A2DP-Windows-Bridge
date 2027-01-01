@@ -2007,6 +2007,10 @@ impl Inner {
                         if let Some(inner) = weak.upgrade() {
                             let _ =
                                 inner.events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::Volume(v));
+                            // Turned down now, not at the session's next tick
+                            if v > crate::volume_limit::limit_level() {
+                                inner.wake_tick();
+                            }
                         }
                     }
                     HostEvent::Battery(v) => {
@@ -2356,9 +2360,11 @@ impl Inner {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).away_reconnect()
     }
 
+    /// The volume the device had last, within the volume limit
     pub fn saved_volume(&self, addr: &str) -> Option<u8> {
         let s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        s.saved_volumes.get(&addr.to_uppercase()).and_then(|&v| u8::try_from(v).ok())
+        let saved = s.saved_volumes.get(&addr.to_uppercase()).and_then(|&v| u8::try_from(v).ok());
+        saved.map(crate::volume_limit::held)
     }
 
     /// The current Windows volume (0..127) of the device a stream of `req`
@@ -2387,9 +2393,8 @@ impl Inner {
     /// so that an untouched Windows volume (or a virtual cable) at full does
     /// not blast a device that has nothing remembered on its first connection.
     pub fn first_connect_volume(&self, addr: &str, req: &StreamRequest) -> Option<u8> {
-        /// Never louder than this on a first connection with nothing remembered
-        const FIRST_CONNECT_MAX: u8 = 64;
-        self.saved_volume(addr).or_else(|| self.stream_windows_level(req).map(|v| v.min(FIRST_CONNECT_MAX)))
+        let windows = || self.stream_windows_level(req);
+        crate::volume_limit::start_level(self.saved_volume(addr), windows, crate::volume_limit::limit_level())
     }
 
     /// Keeps the headphones' volume for the next connection (saved with the
@@ -3166,6 +3171,7 @@ const GAME_PRESET: &str = "game_48";
 fn apply_dev_overrides(settings: &Settings) {
     // Not a developer option, but applied with them: at start and each change
     crate::volume_sync::set_show_indicator(settings.volume_sync && settings.volume_indicator);
+    crate::volume_limit::set_limit(settings.volume_limit);
     crate::stack::set_ctkd(true);
     crate::voice::set_own_cable(settings.own_cable());
     let dev = if settings.debug_mode { settings.dev_overrides } else { Default::default() };
@@ -3725,10 +3731,11 @@ impl Service {
     }
 
     /// Asks the device that plays for this volume (0 to 127): with AVRCP, or
-    /// over Bluetooth LE for LE Audio headphones (issue #86) and hearing aids
+    /// over Bluetooth LE for LE Audio headphones (issue #86) and hearing aids.
+    /// Within the volume limit.
     pub fn request_volume(&self, level: u8) {
         let Some(host) = self.host() else { return };
-        let level = level.min(127);
+        let level = crate::volume_limit::held(level);
         let over_le = self.le_stream().is_some() || self.plays_to_hearing_aids();
         if !(over_le && host.le_request_volume(level)) {
             host.request_volume(level);

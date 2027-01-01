@@ -283,6 +283,7 @@ fn set_up(host: &Arc<dyn Host>, req: &StreamRequest, stopped: &dyn Fn() -> bool)
         return Err(Msg::new("status.ready"));
     }
     let volume = crate::asha::saved_volume(req.device).unwrap_or(START_VOLUME);
+    let volume = volume.min(bt_api::asha::volume_of_level(crate::volume_limit::limit_level()));
     tracing::info!("ASHA: starting at volume {volume}");
     let stream =
         AshaStream::start(&**host, aids, volume, false, 0).map_err(|e| Msg::with("error.hearing_aid_stream", &[&e]))?;
@@ -365,6 +366,7 @@ pub(crate) fn run(inner: &Arc<Inner>, mut req: StreamRequest) {
     let mut mutes_output = req.mutes_output(&req.source);
     let mut output_mute = OutputMute::new();
     let mut shown_volume = None;
+    let mut limit = crate::volume_limit::Guard::default();
     // The hearing aids are muted for Windows' mute
     let mut muted = false;
     // For the missing one of a pair
@@ -405,6 +407,9 @@ pub(crate) fn run(inner: &Arc<Inner>, mut req: StreamRequest) {
         }
         if let Some(v) = volume.as_mut() {
             v.tick(sync_volume, &crate::volume_sync::LeHeadphones(&*host));
+        }
+        if let Some(level) = limit.check(host.le_remote_volume()) {
+            host.le_request_volume(level);
         }
         if let Some(level) = host.le_remote_volume().filter(|&l| Some(l) != shown_volume) {
             shown_volume = Some(level);

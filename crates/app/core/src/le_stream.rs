@@ -1494,6 +1494,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
     let mut sync_volume = source != SourceRequest::TestTone && req.volume_sync != VolumeSync::Off;
     let mut volume = crate::volume_sync::EndpointChoice::for_stream(&req.volume_sync, &source)
         .map(crate::volume_sync::VolumeSyncer::new);
+    let mut limit = crate::volume_limit::Guard::default();
     let mut mutes_output = req.mutes_output(&source);
     let mut output_mute = OutputMute::new();
     output_mute.tick(mutes_output);
@@ -1651,6 +1652,9 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
         }
         if let Some(v) = volume.as_mut() {
             v.tick(sync_volume, &crate::volume_sync::LeHeadphones(&*host));
+        }
+        if let Some(level) = limit.check(host.le_remote_volume()) {
+            host.le_request_volume(level);
         }
         if let Some(level) = host.le_remote_volume().filter(|&l| Some(l) != shown_volume) {
             shown_volume = Some(level);

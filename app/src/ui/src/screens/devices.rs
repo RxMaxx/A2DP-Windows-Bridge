@@ -227,6 +227,16 @@ fn all_settings(s: &Settings, cx: &gpui_kit::App) -> Vec<gpui_kit::Div> {
             ),
         ),
         (
+            true,
+            ui::field(
+                t("ui.dev.auracast_volume_limit"),
+                None,
+                None,
+                crate::ui::stream::volume_limit("volume-limit", s, false),
+                cx,
+            ),
+        ),
+        (
             offers.media_keys || offers.media_keys_feature && ui_model::view::developer::media_keys(s),
             ui::toggle(
                 "media-keys",

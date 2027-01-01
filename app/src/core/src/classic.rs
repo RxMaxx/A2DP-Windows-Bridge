@@ -162,6 +162,11 @@ impl Classic {
         self.lock().on
     }
 
+    /// The rear core's process runs (classic surround on or not)
+    pub fn is_running(&self) -> bool {
+        self.lock().child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+    }
+
     pub fn set_on(&self, on: bool) {
         self.lock().on = on;
     }
@@ -248,8 +253,7 @@ impl Classic {
 
     /// The rear core quits (Auracast's assistant needs the adapter back)
     pub async fn shutdown(&self) {
-        let running = self.lock().child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
-        if running {
+        if self.is_running() {
             tracing::info!("classic surround: the second adapter's core quits");
             if let Err(e) = self.call(Method::AppQuit).await {
                 tracing::debug!("classic surround: quit: {e}");

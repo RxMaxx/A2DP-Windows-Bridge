@@ -122,6 +122,34 @@ fn the_volume_stays_under_the_limit(cx: &mut TestAppContext) {
     assert_eq!(level(cx), Some(25));
 }
 
+/// The classic speakers have a limit of their own, by the same slider: none
+/// until one is set, whatever the broadcast's is
+#[gpui_kit::test]
+fn the_classic_speakers_have_their_own_limit(cx: &mut TestAppContext) {
+    let (mut h, w, view) = open(cx, false);
+    let classic = |h: &mut Harness, cx: &mut TestAppContext, on: bool| {
+        h.on(cx, w, |_, cx| {
+            view.update(cx, |a, cx| {
+                a.classic_on = on;
+                cx.notify();
+            })
+        });
+        h.settle(cx);
+    };
+    let end = |cx: &TestAppContext| cx.read(|cx| view.read(cx).volume.read(cx).slider_end(cx));
+    let shown = |h: &mut Harness, cx: &mut TestAppContext, id: &'static str| {
+        h.on(cx, w, move |window, _| window.try_find(id).is_some())
+    };
+    assert_eq!(end(cx), 20);
+    assert!(!shown(&mut h, cx, "classic-volume-limit"));
+    classic(&mut h, cx, true);
+    assert!(shown(&mut h, cx, "classic-volume-limit"));
+    assert_eq!(end(cx), 100);
+    h.edit(cx, |s| s["settings"]["volume_limit"] = json!(40));
+    h.settle(cx);
+    assert_eq!(end(cx), 40);
+}
+
 #[gpui_kit::test]
 fn an_open_form_follows_its_source_over_a_driver_update(cx: &mut TestAppContext) {
     let (mut h, w, view) = open(cx, false);

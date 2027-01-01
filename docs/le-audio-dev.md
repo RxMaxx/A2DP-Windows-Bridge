@@ -1583,7 +1583,10 @@ broadcasts).
     not change the level.
   - With Follow Windows, only the broadcast is capped. Windows keeps its own
     volume, even above the limit.
-  - It does not apply to the receivers' own volumes or to classic surround.
+  - It does not apply to the receivers' own volumes.
+  - Headphones and speakers, classic surround included, have a limit of their
+    own (`volume_limit`, `core::volume_limit`), which is `null` by default: a
+    default of 20 would have turned down everyone's headphones.
 - **Follow Windows** (`auracast.set_follow_volume`, `stream.start_broadcast`'s
   `follow_volume`; `auracast.follow_volume` reads it): the level and the
   Windows volume of the device the audio comes from act as one

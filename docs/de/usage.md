@@ -256,6 +256,7 @@ Der **Kopfhörer-Equalizer** unten im Dialog steuert den eigenen Equalizer der O
 **Alle Audiogeräte** über der Liste enthält die Schalter, die für jedes Gerät gelten:
 
 - **Windows-Lautstärke-Sync** (siehe [Lautstärke](#volume))
+- **Lautstärkebegrenzung** (siehe [Lautstärke](#volume))
 - **Wiedergabe über die Tasten des Audiogeräts steuern** (siehe [Kopfhörertasten](#headphone-buttons))
 - **Automatisch wieder verbinden** (siehe [Zeitüberschreitungen beim Verbinden](#connection-timeouts))
 - **Beim Start mit dem zuletzt verwendeten Gerät verbinden** (siehe [Erneut verbinden](#reconnecting))
@@ -627,6 +628,7 @@ Während des Streamings stellt der Regler **Lautstärke** auf Start und im Flyou
 - Bei Lautstärke 0 sendet BlueCaster Stille, denn viele Kopfhörer spielen bei ihrer niedrigsten Lautstärke noch leise.
 - Mit dem Mausrad über dem Regler ändern Sie die Lautstärke in Schritten von 2 %.
 - Die Lautstärke jedes Geräts wird gespeichert und beim Verbinden wiederhergestellt.
+- Die **Lautstärkebegrenzung** (unter **Audiogeräte**) legt fest, wie laut Kopfhörer und Lautsprecher höchstens spielen. Bei 100 %, der Standardeinstellung, gibt es keine Begrenzung. Spielt ein Gerät lauter, regelt BlueCaster es herunter. Wenn Sie die Begrenzung anheben, bleibt die Lautstärke unverändert.
 
 #### Windows-Lautstärke-Sync {#windows-volume-sync}
 
