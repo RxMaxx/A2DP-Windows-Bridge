@@ -661,7 +661,10 @@ pub fn codec_tree(
     // One branch per profile (BAP Low Latency / High Reliability / Balanced,
     // then the BAP conversational duplex, then GMAP), kept separate; the GMAP
     // duplex and microphone (source) branches follow.
+    // The user's own (custom) branches lead, then the catalogue profiles.
     for (id, label, leaves) in [
+        ("le/custom_sink", "Custom (sink)", custom_sink),
+        ("le/custom_duplex", "Custom (sink+mic)", custom_duplex),
         ("le/lowlat", "BAP Low Latency", lowlat),
         ("le/media", "BAP High Reliability", media),
         ("le/balanced", "BAP Balanced", balanced),
@@ -670,8 +673,6 @@ pub fn codec_tree(
         ("le/game", "GMAP", game),
         ("le/game_mic", "GMAP + mic (duplex)", game_mic),
         ("le/mic", "Microphone (source)", mic),
-        ("le/custom_sink", "Custom (sink)", custom_sink),
-        ("le/custom_duplex", "Custom (sink+mic)", custom_duplex),
     ] {
         out.push(branch(id, label, 1, fold(leaves.iter().map(|n| n.color))));
         out.extend(leaves);

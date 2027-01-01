@@ -336,6 +336,27 @@ pub fn open_text_file(cx: &App) -> Task<Result<Option<String>, String>> {
     })
 }
 
+/// Reads a .json file picked in the Open dialog -> its text, None when
+/// cancelled (a test never opens the dialog); the error's text when it failed
+pub fn open_json_file(cx: &App) -> Task<Result<Option<String>, String>> {
+    let pick = pick_open_path("json", cx);
+    cx.background_spawn(async move {
+        let Some(path) = pick.await? else { return Ok(None) };
+        ui_host::shell::read_text(&path).map(Some)
+    })
+}
+
+/// Saves `text` to a .json file picked in the Save dialog, `name` suggested ->
+/// false when cancelled (a test never opens the dialog); the error's text when
+/// it failed
+pub fn save_json_file(name: &str, text: String, cx: &App) -> Task<Result<bool, String>> {
+    let pick = pick_save_path(name, "json", cx);
+    cx.background_spawn(async move {
+        let Some(path) = pick.await? else { return Ok(false) };
+        ui_host::shell::write_text(&path, &text).map(|()| true)
+    })
+}
+
 /// Asks where a settings backup goes (the Save dialog, `name` suggested)
 /// -> the path, None when cancelled; the error's text when the dialog
 /// failed
