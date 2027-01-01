@@ -415,6 +415,12 @@ pub fn codec_test_file(config: &Path) -> PathBuf {
     devices_dir(config).join("codec_test.json")
 }
 
+/// The codec tester's user-saved ("custom") LC3 presets: one JSON file per
+/// preset, the portable format for later import/export.
+pub fn codec_presets_dir(config: &Path) -> PathBuf {
+    config.join("codec_presets")
+}
+
 /// The services each classic device listed last (issue #86)
 pub fn device_services_file(config: &Path) -> PathBuf {
     devices_dir(config).join("device_services.json")

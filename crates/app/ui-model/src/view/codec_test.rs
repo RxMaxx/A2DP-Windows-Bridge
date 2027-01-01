@@ -14,7 +14,7 @@
 //! pulls a working codec down to yellow. Orange takes precedence over
 //! green/yellow: any unstable scan surfaces as orange.
 
-use ipc::{CodecScan, CodecVerdict, DeviceScans};
+use ipc::{CodecScan, CodecVerdict, CustomCodecPreset, DeviceScans};
 
 /// The colour a codec rolls up to across a device's scans.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +99,22 @@ impl Tally {
             RollupColor::Red
         }
     }
+}
+
+/// The one displayed colour of a custom (user-saved) preset, folded over its
+/// per-adapter verdicts: green when it worked on every adapter it was tried on,
+/// yellow when it works on some but not all ("not everywhere"), orange if any
+/// adapter proved unstable, red when tried but never worked, grey when untested.
+/// For a duplex preset the sink and microphone results fold into the one colour.
+pub fn custom_rollup(preset: &CustomCodecPreset) -> RollupColor {
+    let mut t = Tally::default();
+    for v in preset.verdicts.values() {
+        t.add(v.sink);
+        if let Some(m) = v.mic {
+            t.add(m);
+        }
+    }
+    t.color()
 }
 
 /// The colour of one LC3 matrix cell (preset × mic × game) across a device's

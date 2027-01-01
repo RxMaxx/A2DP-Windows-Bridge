@@ -370,6 +370,7 @@ mod tests {
         AdapterInfo::export_all(&cfg).unwrap();
         Method::export_all(&cfg).unwrap();
         CodecPresetQos::export_all(&cfg).unwrap();
+        CustomCodecPreset::export_all(&cfg).unwrap();
         FirmwareFile::export_all(&cfg).unwrap();
         ReceiverState::export_all(&cfg).unwrap();
         MicTestState::export_all(&cfg).unwrap();

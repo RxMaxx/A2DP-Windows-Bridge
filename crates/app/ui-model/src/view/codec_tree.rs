@@ -9,9 +9,9 @@
 //! only on `ipc`, so those lists are kept here by hand — keep them in step with
 //! those crates when a codec or preset is added.
 
-use ipc::CodecTestStore;
+use ipc::{CodecTestStore, CustomCodecPreset, CustomLc3Qos};
 
-use crate::view::codec_test::{RollupColor, classic_rollup, lc3_mic_rollup, lc3_rollup, voice_rollup};
+use crate::view::codec_test::{RollupColor, classic_rollup, custom_rollup, lc3_mic_rollup, lc3_rollup, voice_rollup};
 
 /// What a leaf tests: a specific classic codec, voice codec, or LC3 preset.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +25,11 @@ pub enum TestTarget {
     /// (microphone) preset paired with the sink in a duplex cell of the sink×mic
     /// matrix; `None` keeps the automatic pairing.
     Lc3 { preset: String, mic: bool, game: bool, mic_preset: Option<String> },
+    /// A user-saved ("custom") LC3 preset, by its name (unique per device). The
+    /// screen looks the name up in the device's stored presets to force, edit or
+    /// export it; it carries its own QoS and Audio Context, so there is no shape
+    /// to encode here.
+    CustomLc3 { name: String },
     /// A profile listed for completeness but not testable yet (no force path):
     /// the 44.1 kHz BAP presets, which the LC3 encoder cannot encode yet. The
     /// leaf shows but cannot be forced.
@@ -119,6 +124,43 @@ fn max_tl(short: bool, short_ms: u32, long_ms: u32) -> u32 {
 /// A millisecond count without a trailing `.0` ("40", "62.5").
 fn fmt_ms(x: f64) -> String {
     if x.fract() == 0.0 { format!("{}", x as u64) } else { format!("{x}") }
+}
+
+/// The frame-duration label of a raw QoS ("7.5" for 7500 µs, else "10").
+fn frame_label(frame_us: u16) -> &'static str {
+    if frame_us == 7500 { "7.5" } else { "10" }
+}
+
+/// kbps of one raw QoS direction: octets·8 bits per frame over the frame
+/// duration. Integer (`0` for a zero frame), matching `preset_parts`.
+fn qos_kbps(q: &CustomLc3Qos) -> u32 {
+    if q.frame_us == 0 { 0 } else { u32::from(q.octets) * 8 * 1000 / u32::from(q.frame_us) }
+}
+
+/// The sink direction's total latency ms label: frame + max transport + PD.
+fn qos_total_ms(q: &CustomLc3Qos) -> String {
+    let dur = f64::from(q.frame_us) / 1000.0;
+    fmt_ms(dur + f64::from(q.max_transport_latency_ms) + f64::from(q.presentation_delay_us) / 1000.0)
+}
+
+/// The characteristics line of a custom preset, built from its stored QoS (not
+/// a catalogue name): the same shape as [`preset_detail`] / [`duplex_detail`].
+fn custom_detail(p: &CustomCodecPreset) -> String {
+    let q = &p.sink;
+    let rate = q.rate_hz / 1000;
+    let dur = frame_label(q.frame_us);
+    let mtl = q.max_transport_latency_ms;
+    let pd = q.presentation_delay_us / 1000;
+    match &p.mic {
+        Some(m) => format!(
+            "{rate}|{} kHz · {dur} ms · {}|{} kbps · {} ms ({dur}+{mtl}+{pd})",
+            m.rate_hz / 1000,
+            qos_kbps(q),
+            qos_kbps(m),
+            qos_total_ms(q),
+        ),
+        None => format!("{rate} kHz · {dur} ms · {} kbps · {} ms ({dur}+{mtl}+{pd})", qos_kbps(q), qos_total_ms(q)),
+    }
 }
 
 /// One row of the tester tree, flattened with `depth` for indentation.
@@ -384,7 +426,13 @@ fn fold<I: IntoIterator<Item = RollupColor>>(colors: I) -> RollupColor {
 /// `game_mode` (Developer > LC3 > Game Mode) adds the vendor game codec leaf
 /// `game_48` under Game, but only together with `dev_mode` — its encoder runs
 /// only then, so testing it otherwise is meaningless.
-pub fn codec_tree(store: &CodecTestStore, identity: &str, dev_mode: bool, game_mode: bool) -> Vec<CodecNode> {
+pub fn codec_tree(
+    store: &CodecTestStore,
+    identity: &str,
+    dev_mode: bool,
+    game_mode: bool,
+    customs: &[CustomCodecPreset],
+) -> Vec<CodecNode> {
     let device = store.devices.get(&identity.trim().to_uppercase());
     let classic_color = |key: &str| device.map_or(RollupColor::Grey, |d| classic_rollup(d, key));
     let voice_color = |key: &str| device.map_or(RollupColor::Grey, |d| voice_rollup(d, key));
@@ -572,6 +620,28 @@ pub fn codec_tree(store: &CodecTestStore, identity: &str, dev_mode: bool, game_m
     };
     let lowlat_mic = bap_duplex(LE_LOWLAT_DUPLEX, "lowlat_mic");
     let balanced_mic = bap_duplex(LE_BALANCED_DUPLEX, "balanced_mic");
+    // User ("custom") presets, saved per device: sink-only and sink+mic duplex.
+    // Each leaf's single colour folds over the preset's per-adapter verdicts, so
+    // yellow reads as "works on some adapters, not all". Each preset carries its
+    // own Audio Context — there is no shared branch context for these.
+    let custom_leaf = |p: &CustomCodecPreset, sub: &str| -> CodecNode {
+        let color = custom_rollup(p);
+        CodecNode {
+            id: format!("le/{sub}/{}", p.name),
+            label: p.name.clone(),
+            depth: 2,
+            branch: false,
+            color,
+            mic_color: None,
+            known: color != RollupColor::Grey,
+            detail: custom_detail(p),
+            target: Some(TestTarget::CustomLc3 { name: p.name.clone() }),
+        }
+    };
+    let custom_sink: Vec<CodecNode> =
+        customs.iter().filter(|p| !p.duplex).map(|p| custom_leaf(p, "custom_sink")).collect();
+    let custom_duplex: Vec<CodecNode> =
+        customs.iter().filter(|p| p.duplex).map(|p| custom_leaf(p, "custom_duplex")).collect();
     let le_color = fold(
         lowlat
             .iter()
@@ -582,6 +652,8 @@ pub fn codec_tree(store: &CodecTestStore, identity: &str, dev_mode: bool, game_m
             .chain(&game)
             .chain(&game_mic)
             .chain(&mic)
+            .chain(&custom_sink)
+            .chain(&custom_duplex)
             .map(|n| n.color),
     );
     out.push(branch("le", "LE Audio (LC3)", 0, le_color));
@@ -598,6 +670,8 @@ pub fn codec_tree(store: &CodecTestStore, identity: &str, dev_mode: bool, game_m
         ("le/game", "GMAP", game),
         ("le/game_mic", "GMAP + mic (duplex)", game_mic),
         ("le/mic", "Microphone (source)", mic),
+        ("le/custom_sink", "Custom (sink)", custom_sink),
+        ("le/custom_duplex", "Custom (sink+mic)", custom_duplex),
     ] {
         out.push(branch(id, label, 1, fold(leaves.iter().map(|n| n.color))));
         out.extend(leaves);
@@ -649,7 +723,7 @@ mod tests {
 
     #[test]
     fn has_the_three_type_branches_and_le_subbranches() {
-        let tree = codec_tree(&CodecTestStore::default(), "AA", false, false);
+        let tree = codec_tree(&CodecTestStore::default(), "AA", false, false, &[]);
         for id in [
             "classic",
             "voice",
@@ -732,7 +806,7 @@ mod tests {
             // The cell belongs to a specific sink×mic pairing.
             cell.mic_preset = Some("48_2_gs".into());
         }
-        let tree = codec_tree(&store, "AA", false, false);
+        let tree = codec_tree(&store, "AA", false, false, &[]);
         let dup = find(&tree, "le/game_mic/48_4_gr__48_2_gs");
         assert_eq!(dup.color, RollupColor::Green);
         assert_eq!(dup.mic_color, Some(RollupColor::Orange));
@@ -740,9 +814,9 @@ mod tests {
 
     #[test]
     fn developer_only_codecs_appear_only_in_developer_mode() {
-        let plain = codec_tree(&CodecTestStore::default(), "AA", false, false);
+        let plain = codec_tree(&CodecTestStore::default(), "AA", false, false, &[]);
         assert!(!plain.iter().any(|n| n.id == "classic/opus05" || n.id == "classic/ssc"));
-        let dev = codec_tree(&CodecTestStore::default(), "AA", true, false);
+        let dev = codec_tree(&CodecTestStore::default(), "AA", true, false, &[]);
         assert!(dev.iter().any(|n| n.id == "classic/opus05"));
         assert!(dev.iter().any(|n| n.id == "classic/ssc"));
     }
@@ -752,7 +826,7 @@ mod tests {
         // game_48 is the vendor game codec: present only when both developer mode
         // and Game Mode are on; it carries a testable LC3 game target.
         let find_game = |dev, game| {
-            codec_tree(&CodecTestStore::default(), "AA", dev, game).into_iter().find(|n| n.id == "le/game/game_48")
+            codec_tree(&CodecTestStore::default(), "AA", dev, game, &[]).into_iter().find(|n| n.id == "le/game/game_48")
         };
         assert!(find_game(false, false).is_none());
         assert!(find_game(true, false).is_none()); // Game Mode off
@@ -771,7 +845,9 @@ mod tests {
         // same gate as the sink-only vendor leaf, under Game + mic (duplex), and
         // carries a with-microphone game target plus a mic colour.
         let find_dup = |dev, game| {
-            codec_tree(&CodecTestStore::default(), "AA", dev, game).into_iter().find(|n| n.id == "le/game_mic/game_48")
+            codec_tree(&CodecTestStore::default(), "AA", dev, game, &[])
+                .into_iter()
+                .find(|n| n.id == "le/game_mic/game_48")
         };
         assert!(find_dup(false, false).is_none());
         assert!(find_dup(true, false).is_none());
@@ -791,7 +867,7 @@ mod tests {
             vec![("48_6_2", false, false, CodecVerdict::Negotiated)],
             vec![("ldac", CodecVerdict::Declared)],
         );
-        let tree = codec_tree(&store, "aa", false, false); // identity lookup is case-insensitive
+        let tree = codec_tree(&store, "aa", false, false, &[]); // identity lookup is case-insensitive
         let media = find(&tree, "le/media/48_6_2");
         assert_eq!(media.color, RollupColor::Green);
         assert!(media.known);
@@ -814,19 +890,19 @@ mod tests {
         // One green media preset, the rest untested -> the Media branch is green
         // (every *known* leaf works); the LE branch likewise rolls up green.
         let store = store_with(vec![("48_6_2", false, false, CodecVerdict::Negotiated)], vec![]);
-        let tree = codec_tree(&store, "AA", false, false);
+        let tree = codec_tree(&store, "AA", false, false, &[]);
         assert_eq!(find(&tree, "le/media").color, RollupColor::Green);
         assert_eq!(find(&tree, "le").color, RollupColor::Green);
         // A failed classic codec next to a declared one -> yellow is not reached
         // (no work), red wins over declared at the branch.
         let store2 = store_with(vec![], vec![("sbc", CodecVerdict::Failed), ("aac", CodecVerdict::Declared)]);
-        let tree2 = codec_tree(&store2, "AA", false, false);
+        let tree2 = codec_tree(&store2, "AA", false, false, &[]);
         assert_eq!(find(&tree2, "classic").color, RollupColor::Red);
     }
 
     #[test]
     fn unknown_device_is_all_grey() {
-        let tree = codec_tree(&CodecTestStore::default(), "ZZ", false, false);
+        let tree = codec_tree(&CodecTestStore::default(), "ZZ", false, false, &[]);
         assert!(tree.iter().all(|n| n.color == RollupColor::Grey && !n.known));
     }
 
@@ -855,5 +931,75 @@ mod tests {
         assert_eq!(duplex_detail("48_6_gr", "48_2_gs"), "48|48 kHz · 10 ms · 124|80 kbps · 40 ms (10+20+10)");
         // An unknown microphone shape falls back to the sink's own line.
         assert_eq!(duplex_detail("48_6_gr", "nonsense"), "48 kHz · 10 ms · 124 kbps · 40 ms (10+20+10)");
+    }
+
+    #[test]
+    fn custom_branches_split_sink_and_duplex_and_fold_one_colour() {
+        use ipc::{CodecAudioContext, CustomPresetVerdict};
+
+        let qos = || CustomLc3Qos {
+            rate_hz: 48000,
+            frame_us: 7500,
+            octets: 125,
+            rtn: 5,
+            max_transport_latency_ms: 15,
+            presentation_delay_us: 40000,
+        };
+        let mk = |name: &str, duplex: bool, verdicts: Vec<(&str, CodecVerdict, Option<CodecVerdict>)>| {
+            let mut m = std::collections::BTreeMap::new();
+            for (a, sink, mic) in verdicts {
+                m.insert(a.to_string(), CustomPresetVerdict { sink, mic });
+            }
+            CustomCodecPreset {
+                name: name.into(),
+                device: "AA".into(),
+                duplex,
+                sink: qos(),
+                mic: duplex.then(qos),
+                context: CodecAudioContext::Media,
+                verdicts: m,
+            }
+        };
+        let customs = vec![
+            // Sink-only, worked on every adapter tried -> green.
+            mk("all good", false, vec![("a1", CodecVerdict::Heard, None), ("a2", CodecVerdict::Negotiated, None)]),
+            // Sink-only, works on one adapter but fails on another -> yellow.
+            mk("partial", false, vec![("a1", CodecVerdict::Heard, None), ("a2", CodecVerdict::Failed, None)]),
+            // Sink-only, never tested -> grey, not known.
+            mk("fresh", false, vec![]),
+            // Duplex preset.
+            mk("game pair", true, vec![("a1", CodecVerdict::Negotiated, Some(CodecVerdict::Negotiated))]),
+        ];
+        let tree = codec_tree(&CodecTestStore::default(), "AA", false, false, &customs);
+
+        assert!(find(&tree, "le/custom_sink").branch);
+        assert!(find(&tree, "le/custom_duplex").branch);
+
+        let green = find(&tree, "le/custom_sink/all good");
+        assert!(!green.branch);
+        assert_eq!(green.target, Some(TestTarget::CustomLc3 { name: "all good".into() }));
+        assert_eq!(green.color, RollupColor::Green);
+        assert!(green.mic_color.is_none());
+        assert_eq!(green.detail, "48 kHz · 7.5 ms · 133 kbps · 62.5 ms (7.5+15+40)");
+
+        assert_eq!(find(&tree, "le/custom_sink/partial").color, RollupColor::Yellow);
+        let fresh = find(&tree, "le/custom_sink/fresh");
+        assert_eq!(fresh.color, RollupColor::Grey);
+        assert!(!fresh.known);
+
+        let dup = find(&tree, "le/custom_duplex/game pair");
+        assert!(!dup.branch);
+        assert_eq!(dup.target, Some(TestTarget::CustomLc3 { name: "game pair".into() }));
+        // One folded colour per leaf — a duplex preset is not split in two.
+        assert!(dup.mic_color.is_none());
+        assert_eq!(dup.color, RollupColor::Green);
+
+        // Sink and duplex presets stay in their own branch.
+        assert!(tree.iter().all(|n| n.id != "le/custom_sink/game pair"));
+        assert!(tree.iter().all(|n| n.id != "le/custom_duplex/all good"));
+
+        for n in &tree {
+            assert_eq!(n.branch, n.target.is_none());
+        }
     }
 }

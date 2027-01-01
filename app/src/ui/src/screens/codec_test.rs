@@ -16,10 +16,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AsyncApp, ClickEvent, Context, DismissEvent, Div, Entity, Focusable as _, Hsla, InteractiveElement as _,
+    AppContext as _, AsyncApp, ClickEvent, Context, DismissEvent, Div, Entity, Focusable as _, Hsla, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, anchored, deferred, div, px,
 };
@@ -100,6 +101,26 @@ impl Default for QosFilter {
     }
 }
 
+/// Which of a direction's six QoS fields the last "Fill empty fields" set from
+/// a standard preset, so "Revert" can put exactly those back to "Any" (leaving
+/// the user's own values). Transient — cleared on Fill, Revert, or when the
+/// direction's preset is changed by hand.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct FieldMask {
+    rate: bool,
+    frame: bool,
+    octets: bool,
+    rtn: bool,
+    mtl: bool,
+    pd: bool,
+}
+
+impl FieldMask {
+    fn any(self) -> bool {
+        self.rate || self.frame || self.octets || self.rtn || self.mtl || self.pd
+    }
+}
+
 /// The manual codec test: a sink (render) direction, a microphone (source)
 /// direction, or both (a duplex), each a [`QosFilter`] plus the ready-made
 /// preset chosen when its filter is not fully set; under one Audio Context, and
@@ -166,6 +187,14 @@ static SAVED_UI: Mutex<Option<SavedUi>> = Mutex::new(None);
 /// The headphone mic-monitor level (dB): a fixed, comfortable level for a quick
 /// listen — Measurements has the fine control.
 const MIC_MONITOR_DB: i8 = -6;
+
+/// Longest a custom preset's name may be (UTF-16 units, as the box counts).
+const CUSTOM_NAME_MAX: usize = 40;
+
+/// The preset name the core's `force_custom` streams a custom QoS under
+/// (mirrors `codec_test_force_custom`'s `SINK_NAME`), so a probe target of this
+/// name lets the snapshot tell a custom stream is up.
+const CUSTOM_SINK_NAME: &str = "lc3_custom";
 
 /// How often to refresh the microphone level meter.
 const METER_POLL: Duration = Duration::from_millis(120);
@@ -295,16 +324,36 @@ pub struct CodecTest {
     sweep_note: Option<String>,
     /// Scrolls the codec tree's own frame, independent of the page.
     tree_scroll: ScrollHandle,
+    /// The chosen device's user-saved ("custom") LC3 presets, reloaded with the
+    /// store. They feed the two Custom branches of the tree.
+    customs: Vec<ipc::CustomCodecPreset>,
+    /// The name box for saving / editing a custom preset from the manual panel.
+    name_input: Entity<InputState>,
+    /// When set, the manual panel is editing this custom preset (Save overwrites
+    /// it, renaming when the name box changed); `None` = creating a new one.
+    editing: Option<String>,
+    /// Which sink fields the last Fill set from a preset (for Revert).
+    sink_filled: FieldMask,
+    /// Which microphone fields the last Fill set from a preset (for Revert).
+    mic_filled: FieldMask,
     _subs: Vec<Subscription>,
 }
 
 impl CodecTest {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> CodecTest {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> CodecTest {
         let core = app::core(cx);
-        let subs = vec![cx.observe(&core, |this, _, cx| {
+        let mut subs = vec![cx.observe(&core, |this, _, cx| {
             this.pick_default_device(cx);
             cx.notify();
         })];
+        // The name box for saving / editing a custom preset.
+        let name_input =
+            cx.new(|cx| InputState::new(window, cx).validate(|s, _| s.encode_utf16().count() <= CUSTOM_NAME_MAX));
+        subs.push(cx.subscribe_in(&name_input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { .. } => this.save_custom(window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        }));
         let mut this = CodecTest {
             core,
             store: CodecTestStore::default(),
@@ -329,6 +378,11 @@ impl CodecTest {
             sweep: None,
             sweep_note: None,
             tree_scroll: ScrollHandle::new(),
+            customs: Vec::new(),
+            name_input,
+            editing: None,
+            sink_filled: FieldMask::default(),
+            mic_filled: FieldMask::default(),
             _subs: subs,
         };
         // Restore the tab state from an earlier instance (the user left the
@@ -811,28 +865,61 @@ impl CodecTest {
             )));
         // Fully set → the exact-custom mode (no picker); otherwise append the
         // matching-preset picker to the end of the same filter row.
+        let mask = if is_mic { self.mic_filled } else { self.sink_filled };
         if f.all_set() {
+            // Fully set (exact custom). Offer Revert when Fill set these fields,
+            // so the user can drop back to a preset filter and pick another.
+            if mask.any() {
+                return row.child(
+                    div().flex().flex_col().gap(theme::S1).justify_end().child(
+                        ui::button(format!("manual-{dir}-revert"), t("ui.codec_test.m_revert"), ButtonKind::Subtle)
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| this.revert_filled(is_mic, cx))),
+                    ),
+                );
+            }
             return row;
         }
         let choices = preset_choices(&self.catalogue, &f);
-        row.child(div().flex().flex_col().gap(theme::S1).w(px(240.)).child(label("ui.codec_test.m_preset")).child(
-            ui::select_labelled(
-                format!("manual-{dir}-preset"),
-                t("ui.codec_test.m_preset"),
-                &preset,
-                choices,
-                busy,
-                cx.listener(move |this, v: &String, _, cx| {
-                    if is_mic {
-                        this.manual.mic_preset = v.clone();
-                    } else {
-                        this.manual.sink_preset = v.clone();
-                    }
-                    this.persist();
-                    cx.notify();
-                }),
+        let has_preset = !preset.is_empty();
+        let row =
+            row.child(div().flex().flex_col().gap(theme::S1).w(px(240.)).child(label("ui.codec_test.m_preset")).child(
+                ui::select_labelled(
+                    format!("manual-{dir}-preset"),
+                    t("ui.codec_test.m_preset"),
+                    &preset,
+                    choices,
+                    busy,
+                    cx.listener(move |this, v: &String, _, cx| {
+                        if is_mic {
+                            this.manual.mic_preset = v.clone();
+                            this.mic_filled = FieldMask::default();
+                        } else {
+                            this.manual.sink_preset = v.clone();
+                            this.sink_filled = FieldMask::default();
+                        }
+                        this.persist();
+                        cx.notify();
+                    }),
+                ),
+            ));
+        // Fill the "Any" fields from the chosen preset (Any -> real values), and
+        // Revert exactly what the last Fill set.
+        row.child(
+            div().flex().flex_col().gap(theme::S1).justify_end().child(
+                ui::inline()
+                    .child(
+                        ui::button(format!("manual-{dir}-fill"), t("ui.codec_test.m_fill"), ButtonKind::Subtle)
+                            .disabled(busy || !has_preset)
+                            .on_click(cx.listener(move |this, _, _, cx| this.fill_empty(is_mic, cx))),
+                    )
+                    .child(
+                        ui::button(format!("manual-{dir}-revert"), t("ui.codec_test.m_revert"), ButtonKind::Subtle)
+                            .disabled(busy || !mask.any())
+                            .on_click(cx.listener(move |this, _, _, cx| this.revert_filled(is_mic, cx))),
+                    ),
             ),
-        ))
+        )
     }
 
     /// The manual QoS panel shown above the tree: direction toggles, the sink
@@ -972,6 +1059,31 @@ impl CodecTest {
             );
         }
         body = body.child(context).child(run);
+        // Save the panel as a user (custom) preset, or overwrite the one being
+        // edited. A custom preset always has a sink; the microphone side is kept
+        // when that direction is on (a duplex).
+        let named = !self.name_input.read(cx).value().trim().is_empty();
+        let can_save = sink_qos.is_some() && named && !self.device.is_empty() && !busy;
+        let mut save_row =
+            ui::inline().child(Input::new(&self.name_input).aria_label(t("ui.codec_test.m_name")).w(px(220.))).child(
+                ui::button("manual-save-custom", t("ui.codec_test.m_save_custom"), ButtonKind::Default)
+                    .disabled(!can_save)
+                    .on_click(cx.listener(|this, _, window, cx| this.save_custom(window, cx))),
+            );
+        if let Some(name) = self.editing.clone() {
+            save_row = save_row
+                .child(
+                    div()
+                        .text_size(theme::FS_SMALL)
+                        .text_color(palette.text_3)
+                        .child(ui::text(t("ui.codec_test.m_editing").replace("{name}", &name))),
+                )
+                .child(
+                    ui::button("manual-cancel-edit", t("ui.codec_test.m_cancel"), ButtonKind::Subtle)
+                        .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
+                );
+        }
+        body = body.child(save_row);
         // The presets that actually took, explicitly, for sink and microphone.
         if let Some(applied) = self.applied_presets(cx) {
             body = body.child(
@@ -1044,6 +1156,515 @@ impl CodecTest {
         self.core.read(cx).snap().and_then(|s| s.adapter.active.as_ref().map(|a| a.display_name.clone()))
     }
 
+    /// Reload the chosen device's custom presets (called with the store).
+    fn reload_customs(&mut self, cx: &mut Context<Self>) {
+        if self.device.is_empty() {
+            self.customs.clear();
+            cx.notify();
+            return;
+        }
+        let device = self.device.clone();
+        let task = app::request::<Vec<ipc::CustomCodecPreset>>(Method::CodecTestCustomList { device }, cx);
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            if let Ok(list) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.customs = list;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The custom preset a node id names, if it is a custom leaf.
+    fn custom_name_of(&self, id: &str) -> Option<String> {
+        self.customs
+            .iter()
+            .find(|p| {
+                let sub = if p.duplex { "custom_duplex" } else { "custom_sink" };
+                id == format!("le/{sub}/{}", p.name)
+            })
+            .map(|p| p.name.clone())
+    }
+
+    /// The custom preset the selected leaf names, if any.
+    fn selected_custom_name(&self) -> Option<String> {
+        self.custom_name_of(self.selected.as_deref()?)
+    }
+
+    /// Test a custom preset: force its stored QoS (the same transient path as
+    /// the manual panel), watch whether the link comes up and stays up, and
+    /// record the verdict for the current BT adapter. One preset may work on one
+    /// dongle and not another, so the result is kept per adapter.
+    fn test_custom(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(preset) = self.customs.iter().find(|p| p.name == name).cloned() else { return };
+        if self.device.is_empty() || self.busy {
+            return;
+        }
+        let duplex = preset.mic.is_some();
+        let test = ipc::CustomLc3Test {
+            sink: Some(preset.sink),
+            mic: preset.mic,
+            audio_context: preset.context,
+            suppress_classic: false,
+        };
+        // The forced custom stream reports the sink as `CUSTOM_SINK_NAME`, so a
+        // probe target of that name lets `force_progress` tell "up" from "not".
+        let probe = CodecTestTarget::Lc3 {
+            preset: CUSTOM_SINK_NAME.into(),
+            mic: duplex,
+            game: false,
+            mic_preset: None,
+            audio_context: preset.context,
+        };
+        let resume_tone = self.playing;
+        self.busy = true;
+        self.playing = false;
+        cx.notify();
+        let stability = self.stability_dwell(cx);
+        let device = self.device.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let Ok(force) = this.update(cx, |_, cx| {
+                app::run(
+                    app::request::<serde_json::Value>(
+                        Method::CodecTestForceCustom { device: device.clone(), test },
+                        cx,
+                    ),
+                    cx,
+                )
+            }) else {
+                return;
+            };
+            force.await;
+            let outcome = observe_custom(&this, cx, &probe, stability).await;
+            if let Some(verdict) = custom_verdict(outcome) {
+                let mic = duplex.then_some(verdict);
+                let Ok(mark) = this.update(cx, |_, cx| {
+                    app::run(
+                        app::request::<serde_json::Value>(
+                            Method::CodecTestCustomMark {
+                                device: device.clone(),
+                                name: name.clone(),
+                                sink: verdict,
+                                mic,
+                            },
+                            cx,
+                        ),
+                        cx,
+                    )
+                }) else {
+                    return;
+                };
+                mark.await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                if resume_tone {
+                    this.play(true, cx);
+                }
+                this.reload_customs(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Record a manual verdict for a custom preset on the current adapter.
+    fn mark_custom(&mut self, name: String, verdict: CodecVerdict, cx: &mut Context<Self>) {
+        if self.device.is_empty() {
+            return;
+        }
+        let duplex = self.customs.iter().find(|p| p.name == name).map(|p| p.mic.is_some()).unwrap_or(false);
+        let device = self.device.clone();
+        let mic = duplex.then_some(verdict);
+        let task = app::run(
+            app::request::<serde_json::Value>(Method::CodecTestCustomMark { device, name, sink: verdict, mic }, cx),
+            cx,
+        );
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            task.await;
+            let _ = this.update(cx, |this, cx| this.reload_customs(cx));
+        })
+        .detach();
+    }
+
+    /// Save the manual panel as a custom preset under the name box's text
+    /// (overwriting, and renaming, when editing an existing one). A custom
+    /// preset always has a sink; the microphone side is saved when that
+    /// direction is on (a duplex). The preset keeps the panel's Audio Context.
+    fn save_custom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.device.is_empty() {
+            return;
+        }
+        let name = self.name_input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let m = self.manual.clone();
+        let Some(sink) = self.dir_qos(m.sink_on, &m.sink, &m.sink_preset) else { return };
+        let duplex = m.mic_on;
+        let mic = if duplex { self.dir_qos(true, &m.mic, &m.mic_preset) } else { None };
+        if duplex && mic.is_none() {
+            return;
+        }
+        let preset = ipc::CustomCodecPreset {
+            name: name.clone(),
+            device: self.device.to_uppercase(),
+            duplex,
+            sink,
+            mic,
+            context: m.context,
+            verdicts: BTreeMap::new(),
+        };
+        let device = self.device.clone();
+        // A rename (editing, name changed) also removes the old file.
+        let old = self.editing.take().filter(|o| *o != name);
+        let save = app::run(
+            app::request::<serde_json::Value>(Method::CodecTestCustomSave { device: device.clone(), preset }, cx),
+            cx,
+        );
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            save.await;
+            if let Some(old) = old
+                && let Ok(del) = this.update(cx, |_, cx| {
+                    app::run(
+                        app::request::<serde_json::Value>(Method::CodecTestCustomDelete { device, name: old }, cx),
+                        cx,
+                    )
+                })
+            {
+                del.await;
+            }
+            let _ = this.update(cx, |this, cx| this.reload_customs(cx));
+        })
+        .detach();
+        self.name_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.persist();
+        cx.notify();
+    }
+
+    /// Fill a direction's "Any" fields from the standard preset chosen in its
+    /// picker (Any -> real values), remembering which it set so Revert can undo
+    /// just those.
+    fn fill_empty(&mut self, is_mic: bool, cx: &mut Context<Self>) {
+        let (preset, f0) = if is_mic {
+            (self.manual.mic_preset.clone(), self.manual.mic)
+        } else {
+            (self.manual.sink_preset.clone(), self.manual.sink)
+        };
+        let Some(p) = self.catalogue.iter().find(|p| p.name == preset && f0.matches(p)).cloned() else { return };
+        let (f, mask) = if is_mic {
+            (&mut self.manual.mic, &mut self.mic_filled)
+        } else {
+            (&mut self.manual.sink, &mut self.sink_filled)
+        };
+        if f.rate_hz.is_none() {
+            f.rate_hz = Some(p.rate_hz);
+            mask.rate = true;
+        }
+        if f.frame_us.is_none() {
+            f.frame_us = Some(p.frame_us);
+            mask.frame = true;
+        }
+        if f.octets.is_none() {
+            f.octets = Some(p.octets);
+            mask.octets = true;
+        }
+        if f.rtn.is_none() {
+            f.rtn = Some(p.rtn);
+            mask.rtn = true;
+        }
+        if f.mtl_ms.is_none() {
+            f.mtl_ms = Some(p.max_transport_latency_ms);
+            mask.mtl = true;
+        }
+        if f.pd_us.is_none() {
+            f.pd_us = Some(p.presentation_delay_us);
+            mask.pd = true;
+        }
+        self.persist();
+        cx.notify();
+    }
+
+    /// Put back to "Any" exactly the fields the last Fill set, so another preset
+    /// can be chosen. The user's own values are left.
+    fn revert_filled(&mut self, is_mic: bool, cx: &mut Context<Self>) {
+        let (f, mask) = if is_mic {
+            (&mut self.manual.mic, &mut self.mic_filled)
+        } else {
+            (&mut self.manual.sink, &mut self.sink_filled)
+        };
+        if mask.rate {
+            f.rate_hz = None;
+        }
+        if mask.frame {
+            f.frame_us = None;
+        }
+        if mask.octets {
+            f.octets = None;
+        }
+        if mask.rtn {
+            f.rtn = None;
+        }
+        if mask.mtl {
+            f.mtl_ms = None;
+        }
+        if mask.pd {
+            f.pd_us = None;
+        }
+        *mask = FieldMask::default();
+        self.revalidate_preset(is_mic);
+        self.persist();
+        cx.notify();
+    }
+
+    /// Load a custom preset into the manual panel for editing: its sink (and
+    /// microphone) QoS, its Audio Context, and its name in the box; Save then
+    /// overwrites it.
+    fn load_custom_for_edit(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.customs.iter().find(|p| p.name == name).cloned() else { return };
+        let to_filter = |q: &ipc::CustomLc3Qos| QosFilter {
+            rate_hz: Some(q.rate_hz),
+            frame_us: Some(q.frame_us),
+            octets: Some(q.octets),
+            rtn: Some(q.rtn),
+            mtl_ms: Some(q.max_transport_latency_ms),
+            pd_us: Some(q.presentation_delay_us),
+        };
+        self.manual.sink_on = true;
+        self.manual.sink = to_filter(&p.sink);
+        self.manual.sink_preset.clear();
+        self.manual.mic_on = p.mic.is_some();
+        if let Some(m) = &p.mic {
+            self.manual.mic = to_filter(m);
+            self.manual.mic_preset.clear();
+        }
+        self.manual.context = p.context;
+        self.sink_filled = FieldMask::default();
+        self.mic_filled = FieldMask::default();
+        self.editing = Some(name.clone());
+        self.name_input.update(cx, |s, cx| s.set_value(name, window, cx));
+        self.persist();
+        cx.notify();
+    }
+
+    /// Leave edit mode without saving (clears the name box).
+    fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = None;
+        self.name_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        cx.notify();
+    }
+
+    /// Delete a custom preset (no confirmation here — the menu confirms first).
+    fn delete_custom(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.device.is_empty() {
+            return;
+        }
+        if self.editing.as_deref() == Some(name.as_str()) {
+            self.editing = None;
+        }
+        if self.selected_custom_name().as_deref() == Some(name.as_str()) {
+            self.selected = None;
+        }
+        let device = self.device.clone();
+        let task = app::run(app::request::<serde_json::Value>(Method::CodecTestCustomDelete { device, name }, cx), cx);
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            task.await;
+            let _ = this.update(cx, |this, cx| this.reload_customs(cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Export a custom preset's settings (verdicts dropped) to a file the user
+    /// chooses in the Save dialog — the portable format for sharing.
+    fn export_preset(&self, name: String, cx: &mut Context<Self>) {
+        let Some(mut preset) = self.customs.iter().find(|p| p.name == name).cloned() else { return };
+        preset.verdicts.clear();
+        let Ok(text) = serde_json::to_string_pretty(&preset) else { return };
+        let pick = crate::system::pick_save_path(&safe_file_stem(&name), "json", cx);
+        cx.spawn(async move |_this: WeakEntity<Self>, _cx| {
+            if let Ok(Some(path)) = pick.await {
+                let _ = ui_host::shell::write_text(&path, &text);
+            }
+        })
+        .detach();
+    }
+
+    /// Copy a standard catalogue leaf into a custom preset: the sink (and, for a
+    /// duplex leaf, microphone) QoS from the catalogue, the branch's Audio
+    /// Context, and a unique name from the leaf's label. Source-only microphone
+    /// leaves have no sink to copy, so they are skipped.
+    fn copy_leaf_to_custom(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.device.is_empty() {
+            return;
+        }
+        let Some(node) = ui_model::view::codec_tree::codec_tree(
+            &self.store,
+            &self.device,
+            self.dev_mode(cx),
+            self.vendor_game_on(cx),
+            &self.customs,
+        )
+        .into_iter()
+        .find(|n| n.id == id) else {
+            return;
+        };
+        let Some(TestTarget::Lc3 { preset, mic, game: _, mic_preset }) = node.target else { return };
+        let qos_of = |name: &str| {
+            self.catalogue.iter().find(|p| p.name == name).map(|p| ipc::CustomLc3Qos {
+                rate_hz: p.rate_hz,
+                frame_us: p.frame_us,
+                octets: p.octets,
+                rtn: p.rtn,
+                max_transport_latency_ms: p.max_transport_latency_ms,
+                presentation_delay_us: p.presentation_delay_us,
+            })
+        };
+        let (sink, mic_qos, duplex, label) = if mic {
+            let Some(mp) = mic_preset else { return }; // source-only mic leaf: no sink
+            let (Some(s), Some(m)) = (qos_of(&preset), qos_of(&mp)) else { return };
+            (s, Some(m), true, format!("{preset} + {mp}"))
+        } else {
+            let Some(s) = qos_of(&preset) else { return };
+            (s, None, false, preset.clone())
+        };
+        let branch = id.rsplit_once('/').map_or("", |(b, _)| b);
+        let context = self.effective_context(branch);
+        let preset = ipc::CustomCodecPreset {
+            name: self.unique_custom_name(&label),
+            device: self.device.to_uppercase(),
+            duplex,
+            sink,
+            mic: mic_qos,
+            context,
+            verdicts: BTreeMap::new(),
+        };
+        let device = self.device.clone();
+        let save = app::run(app::request::<serde_json::Value>(Method::CodecTestCustomSave { device, preset }, cx), cx);
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            save.await;
+            let _ = this.update(cx, |this, cx| this.reload_customs(cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A name not already used by another custom preset of this device: `base`,
+    /// or `base (2)`, `base (3)`, ...
+    fn unique_custom_name(&self, base: &str) -> String {
+        if !self.customs.iter().any(|p| p.name == base) {
+            return base.to_string();
+        }
+        for n in 2..1000 {
+            let c = format!("{base} ({n})");
+            if !self.customs.iter().any(|p| p.name == c) {
+                return c;
+            }
+        }
+        base.to_string()
+    }
+
+    /// The right-click menu of a custom leaf: Test, Edit, Rename, Export, Delete
+    /// (with a confirm step), plus the manual verdict marks for the current
+    /// adapter.
+    fn open_custom_menu(
+        &mut self,
+        id: String,
+        name: String,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let busy = self.busy;
+        let weak = cx.entity().downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            let (wt, we, wr, wx, wdel) = (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone());
+            let (n_t, n_e, n_r, n_x, n_d) = (name.clone(), name.clone(), name.clone(), name.clone(), name.clone());
+            let (at_del, id_del) = (at, id.clone());
+            let mut menu = menu
+                .item(menu_command(t("ui.codec_test.menu_test").into(), busy).on_click(move |_: &ClickEvent, _, cx| {
+                    let n = n_t.clone();
+                    let _ = wt.update(cx, |this, cx| this.test_custom(n, cx));
+                }))
+                .item(menu_command(t("ui.codec_test.menu_edit").into(), false).on_click(
+                    move |_: &ClickEvent, _, cx| {
+                        let n = n_e.clone();
+                        let _ = we.update_in(cx, |this, window, cx| this.load_custom_for_edit(n, window, cx));
+                    },
+                ))
+                .item(menu_command(t("ui.codec_test.menu_rename").into(), false).on_click(
+                    move |_: &ClickEvent, _, cx| {
+                        let n = n_r.clone();
+                        let _ = wr.update_in(cx, |this, window, cx| this.load_custom_for_edit(n, window, cx));
+                    },
+                ))
+                .item(menu_command(t("ui.codec_test.menu_export").into(), false).on_click(
+                    move |_: &ClickEvent, _, cx| {
+                        let n = n_x.clone();
+                        let _ = wx.update(cx, |this, cx| this.export_preset(n, cx));
+                    },
+                ))
+                .item(menu_command(t("ui.codec_test.menu_delete").into(), false).on_click(
+                    move |_: &ClickEvent, _, cx| {
+                        let (n, id, at) = (n_d.clone(), id_del.clone(), at_del);
+                        let _ = wdel.update_in(cx, |this, window, cx| this.open_delete_confirm(id, n, at, window, cx));
+                    },
+                ))
+                .separator();
+            for (key, verdict) in [
+                ("ui.codec_test.menu_not_tested", CodecVerdict::Untested),
+                ("ui.codec_test.menu_fails", CodecVerdict::Failed),
+                ("ui.codec_test.menu_unstable", CodecVerdict::Unstable),
+                ("ui.codec_test.menu_negotiated", CodecVerdict::Negotiated),
+                ("ui.codec_test.menu_works", CodecVerdict::Heard),
+            ] {
+                let wmark = weak.clone();
+                let nm = name.clone();
+                menu = menu.item(menu_command(t(key).into(), false).on_click(move |_: &ClickEvent, _, cx| {
+                    let nm = nm.clone();
+                    let _ = wmark.update(cx, |this, cx| this.mark_custom(nm, verdict, cx));
+                }));
+            }
+            menu
+        });
+        menu.focus_handle(cx).focus(window, cx);
+        self.menu_sub = Some(cx.subscribe_in(&menu, window, |this: &mut Self, _, _: &DismissEvent, _, cx| {
+            this.menu = None;
+            cx.notify();
+        }));
+        self.menu = Some((menu, at));
+        cx.notify();
+    }
+
+    /// The confirm step for deleting a custom preset: a small menu with one
+    /// destructive item, so a delete is never a single stray click.
+    fn open_delete_confirm(
+        &mut self,
+        _id: String,
+        name: String,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.entity().downgrade();
+        let label = t("ui.codec_test.menu_delete_confirm").replace("{name}", &name);
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            let wdel = weak.clone();
+            let n = name.clone();
+            menu.item(menu_command(label.clone().into(), false).on_click(move |_: &ClickEvent, _, cx| {
+                let n = n.clone();
+                let _ = wdel.update(cx, |this, cx| this.delete_custom(n, cx));
+            }))
+        });
+        menu.focus_handle(cx).focus(window, cx);
+        self.menu_sub = Some(cx.subscribe_in(&menu, window, |this: &mut Self, _, _: &DismissEvent, _, cx| {
+            this.menu = None;
+            cx.notify();
+        }));
+        self.menu = Some((menu, at));
+        cx.notify();
+    }
+
     /// The chosen device's recorded scans.
     fn scans(&self) -> Option<&DeviceScans> {
         let key = self.device.to_uppercase();
@@ -1056,6 +1677,7 @@ impl CodecTest {
             if let Ok(store) = task.await {
                 let _ = this.update(cx, |this, cx| {
                     this.store = store;
+                    this.reload_customs(cx);
                     // Fill the tree on first sight of a device: a declared scan
                     // reads advertised capabilities only (no audio), so it is
                     // safe to run unprompted. It records an entry even when the
@@ -1367,6 +1989,7 @@ impl CodecTest {
             &self.device,
             self.dev_mode(cx),
             self.vendor_game_on(cx),
+            &self.customs,
         )
         .into_iter()
         .filter(|n| show_all || n.branch || n.known)
@@ -1512,6 +2135,7 @@ impl CodecTest {
             &self.device,
             self.dev_mode(cx),
             self.vendor_game_on(cx),
+            &self.customs,
         )
         .into_iter()
         .find(|n| n.id == id)?;
@@ -1526,7 +2150,10 @@ impl CodecTest {
                 Some(CodecTestTarget::Lc3 { preset, mic, game, mic_preset, audio_context })
             }
             TestTarget::Voice(codec) => Some(CodecTestTarget::Voice { codec }),
-            TestTarget::Stub => None,
+            // Custom presets force their own stored QoS, not a named target, so
+            // they never go through the standard force/mark path (see
+            // [`Self::test_custom`]); and 44.1 kHz stubs have no force path.
+            TestTarget::CustomLc3 { .. } | TestTarget::Stub => None,
         }
     }
 
@@ -1610,6 +2237,12 @@ impl CodecTest {
     /// stops the test tone; if the tone was on, resume it so it keeps playing
     /// across tests — but never start it unasked over the user's own audio.
     fn test_leaf(&mut self, cx: &mut Context<Self>) {
+        // A custom preset forces its own stored QoS and records a per-adapter
+        // verdict — a separate path from the catalogue's named targets.
+        if let Some(name) = self.selected_custom_name() {
+            self.test_custom(name, cx);
+            return;
+        }
         let Some(target) = self.selected_target(cx) else { return };
         if self.device.is_empty() || self.busy {
             return;
@@ -1719,32 +2352,45 @@ impl CodecTest {
         let show_all = self.show_all;
         // Every leaf of the branch is forced under the branch's Audio Context.
         let audio_context = self.effective_context(branch_id);
-        ui_model::view::codec_tree::codec_tree(&self.store, &self.device, self.dev_mode(cx), self.vendor_game_on(cx))
-            .into_iter()
-            .filter(|n| !n.branch && (show_all || n.known))
-            .filter(|n| {
-                n.id.len() > branch_id.len() && n.id.starts_with(branch_id) && n.id.as_bytes()[branch_id.len()] == b'/'
-            })
-            .filter_map(|n| {
-                let target = match n.target? {
-                    TestTarget::Classic(codec) => CodecTestTarget::Classic { codec },
-                    TestTarget::Lc3 { preset, mic, game, mic_preset } => {
-                        CodecTestTarget::Lc3 { preset, mic, game, mic_preset, audio_context }
-                    }
-                    TestTarget::Voice(codec) => CodecTestTarget::Voice { codec },
-                    TestTarget::Stub => return None,
-                };
-                Some((n.id, target, n.color))
-            })
-            .collect()
+        ui_model::view::codec_tree::codec_tree(
+            &self.store,
+            &self.device,
+            self.dev_mode(cx),
+            self.vendor_game_on(cx),
+            &self.customs,
+        )
+        .into_iter()
+        .filter(|n| !n.branch && (show_all || n.known))
+        .filter(|n| {
+            n.id.len() > branch_id.len() && n.id.starts_with(branch_id) && n.id.as_bytes()[branch_id.len()] == b'/'
+        })
+        .filter_map(|n| {
+            let target = match n.target? {
+                TestTarget::Classic(codec) => CodecTestTarget::Classic { codec },
+                TestTarget::Lc3 { preset, mic, game, mic_preset } => {
+                    CodecTestTarget::Lc3 { preset, mic, game, mic_preset, audio_context }
+                }
+                TestTarget::Voice(codec) => CodecTestTarget::Voice { codec },
+                // Custom presets and 44.1 kHz stubs have no sweep target.
+                TestTarget::CustomLc3 { .. } | TestTarget::Stub => return None,
+            };
+            Some((n.id, target, n.color))
+        })
+        .collect()
     }
 
     /// The display label of a node id.
     fn node_label(&self, id: &str, cx: &Context<Self>) -> Option<String> {
-        ui_model::view::codec_tree::codec_tree(&self.store, &self.device, self.dev_mode(cx), self.vendor_game_on(cx))
-            .into_iter()
-            .find(|n| n.id == id)
-            .map(|n| n.label)
+        ui_model::view::codec_tree::codec_tree(
+            &self.store,
+            &self.device,
+            self.dev_mode(cx),
+            self.vendor_game_on(cx),
+            &self.customs,
+        )
+        .into_iter()
+        .find(|n| n.id == id)
+        .map(|n| n.label)
     }
 
     /// Stage 3: sweep a whole branch — every forceable leaf under it, in order.
@@ -1999,6 +2645,12 @@ impl CodecTest {
     /// Build and open the right-click menu for the leaf with this id: run the
     /// test, start/stop the signal, and mark it working or not.
     fn open_leaf_menu(&mut self, id: String, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        // A custom (user-saved) leaf has its own menu with edit / rename /
+        // export / delete, not the catalogue's force/mark menu.
+        if let Some(name) = self.custom_name_of(&id) {
+            self.open_custom_menu(id, name, at, window, cx);
+            return;
+        }
         let Some(target) = self.target_of(&id, cx) else {
             // A stub leaf (no force path yet, e.g. the voice/call codecs): open a
             // menu with one disabled note so the right-click is not silent.
@@ -2019,10 +2671,13 @@ impl CodecTest {
         // (or any op) is busy; the manual marks below stay available so the user
         // can correct an already-tested leaf mid-run.
         let busy = self.busy;
+        // Only LC3 sink / duplex leaves can seed a custom preset (copy their QoS).
+        let is_lc3 = matches!(target, CodecTestTarget::Lc3 { .. });
         let weak = cx.entity().downgrade();
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             let (wt, wcont, wsound) = (weak.clone(), weak.clone(), weak.clone());
             let id_cont = id.clone();
+            let id_copy = id.clone();
             let sound_label = if playing { t("ui.codec_test.menu_stop") } else { t("ui.codec_test.menu_start") };
             let mut menu = menu
                 .item(menu_command(t("ui.codec_test.menu_test").into(), busy).on_click(move |_: &ClickEvent, _, cx| {
@@ -2037,8 +2692,18 @@ impl CodecTest {
                 ))
                 .item(menu_command(sound_label.into(), busy).on_click(move |_: &ClickEvent, _, cx| {
                     let _ = wsound.update(cx, |this, cx| this.play_leaf(!playing, cx));
-                }))
-                .separator();
+                }));
+            // Copy a catalogue preset into a user (custom) preset, to tweak and save.
+            if is_lc3 {
+                let wcopy = weak.clone();
+                menu = menu.item(menu_command(t("ui.codec_test.menu_copy_custom").into(), false).on_click(
+                    move |_: &ClickEvent, _, cx| {
+                        let id = id_copy.clone();
+                        let _ = wcopy.update(cx, |this, cx| this.copy_leaf_to_custom(id, cx));
+                    },
+                ));
+            }
+            let mut menu = menu.separator();
             // Every status the user may set by hand, except Advertised/Declared
             // (which can only come from the device's capabilities). "Not tested"
             // auto-resolves to Advertised on an advertised preset in the core.
@@ -2316,6 +2981,55 @@ fn outcome_override(outcome: ForceOutcome) -> Option<CodecVerdict> {
         ForceOutcome::Wrong | ForceOutcome::Refused => Some(CodecVerdict::Failed),
         ForceOutcome::Stable | ForceOutcome::Gone => None,
     }
+}
+
+/// Watch a just-forced custom stream come up (or not), then hold the stability
+/// dwell — the single-attempt counterpart of [`force_streaming`] for the custom
+/// (force_custom) path, which has no named catalogue target. `probe` names the
+/// synthetic `lc3_custom` sink so [`CodecTest::force_progress`] can tell "up".
+async fn observe_custom(
+    this: &WeakEntity<CodecTest>,
+    cx: &mut AsyncApp,
+    probe: &CodecTestTarget,
+    stability: Duration,
+) -> ForceOutcome {
+    let stop = AtomicBool::new(false);
+    let mut waited = Duration::ZERO;
+    while waited < FORCE_WAIT {
+        cx.background_executor().timer(FORCE_POLL).await;
+        waited += FORCE_POLL;
+        match this.update(cx, |this, cx| this.force_progress(probe, cx)) {
+            Ok(ForceProgress::Up) => return dwell(this, cx, probe, &stop, stability).await,
+            Ok(ForceProgress::Failed) => return ForceOutcome::Refused,
+            // A different stream, or still negotiating: keep waiting.
+            Ok(ForceProgress::WrongCodec | ForceProgress::Waiting) => {}
+            Err(_) => return ForceOutcome::Gone, // the screen is gone
+        }
+    }
+    ForceOutcome::Gone
+}
+
+/// The verdict a custom test's outcome records: a stable link negotiated,
+/// an unstable one dropped, a refusal / wrong-codec failed; a plain timeout
+/// (`Gone`) records nothing (leave the adapter's cell as it was).
+fn custom_verdict(outcome: ForceOutcome) -> Option<CodecVerdict> {
+    match outcome {
+        ForceOutcome::Stable => Some(CodecVerdict::Negotiated),
+        ForceOutcome::Unstable => Some(CodecVerdict::Unstable),
+        ForceOutcome::Refused | ForceOutcome::Wrong => Some(CodecVerdict::Failed),
+        ForceOutcome::Gone => None,
+    }
+}
+
+/// A file-name-safe stem from a preset name (the suggested export file name);
+/// the user can change it in the Save dialog.
+fn safe_file_stem(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
+        .collect();
+    let s = s.trim().to_string();
+    if s.is_empty() { "preset".into() } else { s }
 }
 
 /// A small round dot of the rollup colour; `known` false draws it hollow (no

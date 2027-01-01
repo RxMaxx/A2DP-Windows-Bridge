@@ -10361,6 +10361,47 @@ impl CoreState {
                 self.codec_test_force_custom(&device, &test)?;
                 Ok(Value::Null)
             }
+            Method::CodecTestCustomList { device } => {
+                self.developer_only()?;
+                Ok(json(&bluecaster_core::codec_custom::list_for(&self.config_dir(), &device)))
+            }
+            Method::CodecTestCustomSave { device, mut preset } => {
+                self.developer_only()?;
+                // The owning device comes from the request, not the payload.
+                preset.device = bluecaster_core::codec_test::identity_key(&device);
+                bluecaster_core::codec_custom::save(&self.config_dir(), &preset)
+                    .map_err(|_| err("codec_test.custom_failed", "error.codec_test_custom"))?;
+                Ok(Value::Null)
+            }
+            Method::CodecTestCustomDelete { device, name } => {
+                self.developer_only()?;
+                bluecaster_core::codec_custom::delete(&self.config_dir(), &device, &name)
+                    .map_err(|_| err("codec_test.custom_failed", "error.codec_test_custom"))?;
+                Ok(Value::Null)
+            }
+            Method::CodecTestCustomMark { device, name, sink, mic } => {
+                self.developer_only()?;
+                let (_, snap) = self.snapshot();
+                let adapter = match &snap.adapter.active {
+                    Some(a) => ipc::ScanAdapter {
+                        vid: a.vid,
+                        pid: a.pid,
+                        chip: a.display_name.clone(),
+                        instance_id: snap.adapter.active_instance.clone().unwrap_or_default(),
+                    },
+                    None => ipc::ScanAdapter { vid: 0, pid: 0, chip: String::new(), instance_id: String::new() },
+                };
+                let key = bluecaster_core::codec_custom::adapter_key(&adapter);
+                bluecaster_core::codec_custom::set_verdict(
+                    &self.config_dir(),
+                    &device,
+                    &name,
+                    &key,
+                    ipc::CustomPresetVerdict { sink, mic },
+                )
+                .map_err(|_| err("codec_test.custom_failed", "error.codec_test_custom"))?;
+                Ok(Value::Null)
+            }
             Method::CodecPresetCatalogue => {
                 self.developer_only()?;
                 Ok(json(&codec_preset_catalogue()))

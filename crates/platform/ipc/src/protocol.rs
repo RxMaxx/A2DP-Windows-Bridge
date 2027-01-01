@@ -3038,6 +3038,42 @@ pub struct CodecPresetQos {
     pub presentation_delay_us: u32,
 }
 
+/// A custom preset's test result on one BT adapter: the sink (playback)
+/// direction, and the microphone for a duplex preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CustomPresetVerdict {
+    pub sink: CodecVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub mic: Option<CodecVerdict>,
+}
+
+/// A user-saved ("custom") LC3 preset of the codec tester: a named sink (and,
+/// for a duplex, microphone) QoS with its own Audio Context, kept per device
+/// (headphones) as one JSON file per preset in `codec_presets/`. `verdicts`
+/// records the result reached on each BT adapter (keyed by an adapter id), so
+/// the single displayed colour can tell "works everywhere" from "works
+/// somewhere"; it is local bookkeeping and is cleared before an export.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CustomCodecPreset {
+    /// User-given name; also the file stem.
+    pub name: String,
+    /// The owning device's identity address (upper-case): presets are per device.
+    pub device: String,
+    /// false = sink only, true = sink + microphone (duplex).
+    #[serde(default)]
+    pub duplex: bool,
+    pub sink: CustomLc3Qos,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub mic: Option<CustomLc3Qos>,
+    #[serde(default)]
+    pub context: CodecAudioContext,
+    /// Per-adapter result (adapter id -> verdict); local, cleared on export.
+    #[serde(default)]
+    pub verdicts: std::collections::BTreeMap<String, CustomPresetVerdict>,
+}
+
 /// The adapter a scan ran on: VID:PID, the chip's name and the Windows
 /// instance id (so two of the same model are told apart).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -6057,6 +6093,28 @@ pub enum Method {
     /// frame, octets, RTN, transport latency and presentation delay. -> null
     #[serde(rename = "codec_test.force_custom")]
     CodecTestForceCustom { device: String, test: CustomLc3Test },
+    /// Codec tester: the user's saved custom LC3 presets for `device` (an
+    /// identity address), read from codec_presets/. -> Vec<CustomCodecPreset>
+    #[serde(rename = "codec_test.custom_list")]
+    CodecTestCustomList { device: String },
+    /// Codec tester: create or overwrite a custom preset (the preset's own
+    /// `name`/`device` identify the file). -> null
+    #[serde(rename = "codec_test.custom_save")]
+    CodecTestCustomSave { device: String, preset: CustomCodecPreset },
+    /// Codec tester: delete `device`'s custom preset named `name`. -> null
+    #[serde(rename = "codec_test.custom_delete")]
+    CodecTestCustomDelete { device: String, name: String },
+    /// Codec tester: record a custom preset's test result on the current BT
+    /// adapter (the core stamps the active adapter's id). `mic` is the duplex
+    /// microphone verdict, `None` for a sink-only preset. -> null
+    #[serde(rename = "codec_test.custom_mark")]
+    CodecTestCustomMark {
+        device: String,
+        name: String,
+        sink: CodecVerdict,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mic: Option<CodecVerdict>,
+    },
     /// Codec tester: the built-in LC3 preset catalogue with full QoS, for the
     /// manual panel's filters and preset picker. -> Vec<CodecPresetQos>
     #[serde(rename = "codec_test.preset_catalogue")]

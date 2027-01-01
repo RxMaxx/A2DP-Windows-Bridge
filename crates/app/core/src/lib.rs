@@ -21,6 +21,7 @@ mod buds;
 mod capture_path;
 pub mod classic_measure;
 pub mod codec_catalogue;
+pub mod codec_custom;
 pub mod codec_test;
 pub mod compat;
 pub mod crash_report;
