@@ -651,11 +651,72 @@ impl Render for Flyout {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
     use ipc::{ErrorInfo, Msg};
+    use serde_json::{Value, json};
 
     use super::Flyout;
-    use crate::testing::{Harness, snapshot};
+    use crate::testing::{Answer, Harness, click_at, device, profile, snapshot};
+
+    const OFF: &str = "00:A2:D0:00:00:02";
+    const ON: &str = "00:A2:D0:00:00:05";
+
+    /// Two saved devices, the stream of the first one in `state`
+    fn two_devices(state: &str, message: &str) -> Value {
+        let mut s = snapshot();
+        s["devices"] = json!([device(OFF, "Off"), device(ON, "On")]);
+        s["profiles"] = json!([profile("Off", OFF, "Off", json!({})), profile("On", ON, "On", json!({}))]);
+        s["active_profile"] = "Off".into();
+        s["stream"] = json!({"state": state, "message": {"key": message, "args": []}, "profile": "Off"});
+        s
+    }
+
+    fn choose_second(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle) {
+        h.on(cx, w, |window, cx| window.click("device-switcher", cx));
+        let second = h.on(cx, w, |window, _| window.find_all("choice")[1].bounds().center());
+        h.on(cx, w, |window, cx| click_at(window, second, cx));
+    }
+
+    fn device_shown(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle) -> String {
+        h.on(cx, w, |window, _| window.find("device-switcher").label().unwrap_or_default().to_owned())
+    }
+
+    /// The device that did not answer is left for another one, which the big
+    /// button then connects (issue #1296)
+    #[gpui_kit::test]
+    fn another_device_is_chosen_after_a_failed_connection(cx: &mut TestAppContext) {
+        let mut h = Harness::start(cx, two_devices("error", "error.connect_no_answer"));
+        h.answer("profile.set_active", Answer::Ok(Value::Null));
+        h.answer("stream.start", Answer::Ok(Value::Null));
+        let (w, _) = h.open(cx, |window, cx| cx.new(|cx| Flyout::new(window, cx)));
+        assert!(device_shown(&mut h, cx, w).ends_with("Off"));
+        choose_second(&mut h, cx, w);
+        assert_eq!(h.calls("profile.set_active"), [json!({"name": "On"})]);
+        assert!(h.calls("stream.start").is_empty(), "chosen, not connected yet, as with nothing streaming");
+        // What the core makes of it (CoreState::leave_failed_stream)
+        h.edit(cx, |s| {
+            s["active_profile"] = "On".into();
+            s["stream"] = json!({"state": "idle", "message": {"key": "status.ready", "args": []}});
+        });
+        assert!(device_shown(&mut h, cx, w).ends_with("On"));
+        h.on(cx, w, |window, cx| window.click("connect", cx));
+        assert_eq!(h.calls("stream.start"), [json!({"profile": "On"})]);
+    }
+
+    /// While BlueCaster still tries one device, choosing another one
+    /// connects to that one instead
+    #[gpui_kit::test]
+    fn another_device_is_chosen_while_connecting(cx: &mut TestAppContext) {
+        for (state, message) in [("connecting", "status.connecting"), ("reconnecting", "status.connection_lost")] {
+            let mut h = Harness::start(cx, two_devices(state, message));
+            h.answer("stream.start", Answer::Ok(Value::Null));
+            let (w, _) = h.open(cx, |window, cx| cx.new(|cx| Flyout::new(window, cx)));
+            choose_second(&mut h, cx, w);
+            assert_eq!(h.calls("stream.start"), [json!({"profile": "On"})], "{state}");
+            assert!(h.calls("profile.set_active").is_empty(), "{state}");
+        }
+    }
 
     /// A failed Connect shows until the stream moves on; a new connection to
     /// a core whose stream did not is no such change
