@@ -75,7 +75,10 @@ resolvable ones, see [Private addresses](#private-addresses).
   kernel driver configuration. Version 0.9.8.0 or later is recommended. With these
   versions, BlueCaster attaches the controller in low-latency receive mode, because the
   default receive mode in 0.9.8.1 can cause a blue screen when a Bluetooth adapter is
-  attached. Older versions also work, but have only one receive mode.
+  attached. Older versions also work, but have only one receive mode. While usbip-win2 is
+  missing, **Install** below the switch downloads version 0.9.8.1 from its GitHub release,
+  checks the file's SHA-256 and runs the setup silently (`app/src/core/src/usbip.rs`).
+  Only the driver and the client are installed, and Windows asks for administrator rights first.
 
 ## How it works
 

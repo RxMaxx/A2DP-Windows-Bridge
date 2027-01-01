@@ -86,6 +86,7 @@ Turning the feature off:
 | Guard against held keys | `input-helper/src/windows/guard.rs`, `win-sys/src/hid_guard.rs`, `crates/app/core/src/hid.rs` |
 | Where input goes (this process, the input helper, or counted only) | `hid-types/src/lib.rs`, `crates/profiles/input-helper`, `win-sys/src/input_desktop.rs` |
 | Magic Keyboard shown in Windows as a USB keyboard (separate switch, one model only, needs usbip-win2) | `hci-transport/src/usb_hid.rs`, `crates/app/core/src/hid.rs` |
+| Install button for usbip-win2 | `app/src/core/src/usbip.rs`, `app/src/ui/src/ui/usbip_row.rs` |
 | Setting, device list, confirmation, keeping the stack up | `crates/app/core/src/hid.rs` |
 | IPC (`hid.*`), settings rules | `crates/platform/ipc/src/protocol.rs`, `core/src/state.rs` |
 | UI | `ui/src/screens/hid_host.rs`, `hid_enable_dialog.rs` |

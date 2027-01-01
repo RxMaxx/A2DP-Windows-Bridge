@@ -168,6 +168,9 @@ fn timeout_for(method: &str, params: &Value) -> Duration {
         // VB-Audio's setup, then up to 10 s for the output to come or go
         // (issue #86: with 5 s the UI showed a failure while it installed)
         "audio.install_vb_cable" | "audio.uninstall_cable" => Duration::from_secs(300),
+        // The setup fetched (240 s limit), the administrator prompt, then
+        // the drivers
+        "adapter.install_usbip" => Duration::from_secs(900),
         // Up to two files, each fetched with a 30 s limit, then the
         // adapters are listed again
         "adapter.download_firmware" => Duration::from_secs(90),

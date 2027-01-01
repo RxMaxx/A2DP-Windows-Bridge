@@ -27,6 +27,7 @@ use crate::core::Core;
 use crate::screens::adapter::key_id;
 use crate::screens::diagnostics::sharing_panel::sharing_banner;
 use crate::theme::{self, ActivePalette as _};
+use crate::ui::usbip_row::UsbipRow;
 use crate::ui::{self, ButtonKind, Choice, IconName, icon};
 
 /// Share with Windows: a change of its settings, with the adapter it opens
@@ -56,6 +57,7 @@ fn add_shared_peer(address: String, name: String, cx: &App) {
 pub struct SharedRadio {
     core: Entity<Core>,
     shared_input: Entity<InputState>,
+    usbip_row: Entity<UsbipRow>,
     shared_scanning: bool,
     shared_found: Option<Vec<NearbyLeDevice>>,
 }
@@ -71,7 +73,8 @@ impl SharedRadio {
             _ => {}
         })
         .detach();
-        SharedRadio { core, shared_input, shared_scanning: false, shared_found: None }
+        let usbip_row = cx.new(UsbipRow::new);
+        SharedRadio { core, shared_input, usbip_row, shared_scanning: false, shared_found: None }
     }
 
     /// Share with Windows: a scan for BLE advertisers beside the classic stack
@@ -255,6 +258,7 @@ impl SharedRadio {
         Some(
             ui::section(t("ui.adapter.shared_radio"), None, cx)
                 .child(toggle)
+                .child(self.usbip_row.clone())
                 .children(shared_radio_banner(s, status).map(|b| sharing_banner(b, cx)))
                 .child(ui::field(t(adapter_label), None, None, adapter_select, cx))
                 .child(all)

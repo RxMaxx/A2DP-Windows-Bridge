@@ -35,6 +35,7 @@ pub mod receivers;
 pub mod signal_chain;
 pub mod stream;
 pub mod tws_pair;
+pub mod usbip_row;
 pub mod wheel;
 
 use std::cell::{Cell, RefCell};

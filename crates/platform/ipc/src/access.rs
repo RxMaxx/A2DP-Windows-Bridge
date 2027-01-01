@@ -175,11 +175,12 @@ pub fn access(m: &Method) -> Access {
         Method::AudioDevices
         | Method::AudioInputDevices
         | Method::AudioOwnMicrophone
+        | Method::AdapterUsbip
         | Method::AudioApps
         | Method::AudioMixer
         | Method::AudioMixerSet { .. } => Open,
         // Installs or removes a driver
-        Method::AudioInstallVbCable | Method::AudioUninstallCable { .. } => Admin,
+        Method::AudioInstallVbCable | Method::AudioUninstallCable { .. } | Method::AdapterInstallUsbip => Admin,
         // The log names a request, never its arguments, which can hold codes
         // and keys (the core's server). A device's address can be in it.
         Method::DiagSubscribe { .. } => Open,

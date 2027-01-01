@@ -5543,6 +5543,15 @@ pub enum Method {
     /// -> AudioApp[]
     #[serde(rename = "audio.apps")]
     AudioApps,
+    /// -> bool or null: usbip-win2, which shows Windows the shared adapter
+    /// and input devices, is installed (null: this system has none)
+    #[serde(rename = "adapter.usbip")]
+    AdapterUsbip,
+    /// Downloads usbip-win2's setup and runs it (UAC prompt); refused while
+    /// a stream runs, as all USB devices are gone for a few seconds -> bool:
+    /// Windows needs a restart to finish
+    #[serde(rename = "adapter.install_usbip")]
+    AdapterInstallUsbip,
     /// Downloads VB-Audio's VB-CABLE pack and installs it (UAC prompt)
     /// -> bool: VB-CABLE is among Windows' outputs now (false: Windows may
     /// need a restart first)

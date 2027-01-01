@@ -3108,6 +3108,11 @@ fn restart_after_save(stream: &StreamStatus, saved: &str) -> bool {
         && stream.profile.as_deref() == Some(saved)
 }
 
+/// A stream plays or is about to
+fn playing(stream: &StreamStatus) -> bool {
+    !matches!(stream.state, StreamState::Idle | StreamState::Error)
+}
+
 /// The stream of profile `name` is connecting (or connecting again)
 fn connecting(stream: &StreamStatus, name: &str) -> bool {
     matches!(stream.state, StreamState::Connecting | StreamState::Reconnecting)
@@ -9784,6 +9789,17 @@ impl CoreState {
                     });
                     let list: Vec<AudioDevice> = devices.into_iter().map(audio_device).collect();
                     Ok(json(&list))
+                }))
+                .await
+            }
+            Method::AdapterUsbip => blocking(Box::new(|_| Ok(json(&crate::usbip::installed())))).await,
+            Method::AdapterInstallUsbip => {
+                blocking(Box::new(|me| {
+                    // Its setup restarts the USB hubs, the adapter's too
+                    if playing(&me.snapshot().1.stream) {
+                        return Err(err("usbip.streaming", "error.usbip_streaming"));
+                    }
+                    Ok(json(&crate::usbip::install()?))
                 }))
                 .await
             }

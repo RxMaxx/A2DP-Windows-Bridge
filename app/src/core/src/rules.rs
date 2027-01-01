@@ -315,6 +315,7 @@ mod tests {
             Method::AdapterProbe { instance_id: "x".into() },
             Method::AdapterRunScript { instance_id: "x".into(), script: String::new(), allow_writes: false },
             Method::AudioInstallVbCable,
+            Method::AdapterInstallUsbip,
             Method::AudioUninstallCable { hifi: false },
             Method::DiagCaptureStart,
             Method::DiagBundle(None),
