@@ -3589,6 +3589,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let mut health = StreamHealth::start(host.stats().clone(), format.sample_rate, active.health());
     let mut idle = pipeline::idle_suspend::IdleSuspend::new(codec::dev::overrides().idle_suspend_secs);
     let mut resync = pipeline::loss_resync::LossResync::from_env();
+    let mut slow_incoming = pipeline::slow_incoming::SlowIncoming::default();
     let mut link_rate = crate::link_clock_rate::LinkClockRate::default();
     if resync.pct() > 0 {
         tracing::info!(
@@ -4015,6 +4016,15 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                     resync_stream(&*host, "asked for by hand");
                 } else if let Some(share) = resync.tick(Instant::now(), lost, made) {
                     resync_stream(&*host, &format!("the link is clean again after losing {share}% of the audio"));
+                } else if inner.reconnects(req.device)
+                    && slow_incoming.tick(Instant::now(), drops, made, stats.link().by_device, stats.radio().rssi)
+                {
+                    tracing::warn!(
+                        "stream: the link the headphones opened carries less than the audio needs although the signal \
+                         is good; dropping it to connect from this PC"
+                    );
+                    // The next round finds the connection lost
+                    host.drop_acl_link(Duration::from_secs(2));
                 }
             }
         } else if headset.link_lost(inner) {

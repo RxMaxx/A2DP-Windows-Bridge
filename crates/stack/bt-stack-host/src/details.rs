@@ -119,7 +119,11 @@ fn note(l: &mut Link, detail: &Detail) {
             d.mode = mode;
             d.sniff_interval_slots = sniff.then_some(interval);
         }
-        Detail::Rssi(_) | Detail::Channels { .. } | Detail::StaysCentral(_) | Detail::ShortPoll(_) => {}
+        Detail::Rssi(_)
+        | Detail::Channels { .. }
+        | Detail::StaysCentral(_)
+        | Detail::ShortPoll(_)
+        | Detail::PacketTypes(..) => {}
     }
 }
 
@@ -149,6 +153,9 @@ fn log(detail: &Detail, playing: bool) {
         }
         Detail::ShortPoll(0) => tracing::info!("link details: poll interval of 7.5 ms accepted"),
         Detail::ShortPoll(s) => tracing::info!("link details: short poll interval refused (0x{s:02X})"),
+        Detail::PacketTypes(s, types) => {
+            tracing::info!("ACL packet types of the link: 0x{types:04x} (status 0x{s:02X})")
+        }
         Detail::StaysCentral(None) => tracing::info!("role switch to central: no answer within 1000 ms"),
         Detail::StaysCentral(Some(s)) => tracing::info!("role switch to central not taken (0x{s:02X})"),
         _ => {}

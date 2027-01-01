@@ -121,6 +121,7 @@ impl State {
         d.piconet_clock_unavailable = self.clock_missing || !self.controller.commands.read_clock();
         if let Some(l) = link {
             d.central = Some(l.central);
+            d.by_device = Some(l.by_device);
             d.role_changes = l.role_changes;
             d.encryption_key_size = l.key_size;
         }

@@ -61,7 +61,10 @@ pub(crate) enum LinkRead {
     /// Change Connection Packet Type with every type BTstack asks for at
     /// set-up, after a voice link (eSCO) ended: a controller can stay on
     /// slower packets afterwards (issue #86, A2DP at under half its rate
-    /// after some eSCO links, the next eSCO link fixing it again)
+    /// after some eSCO links, the next eSCO link fixing it again). Also once
+    /// a stream starts on a link the device opened: only Create Connection
+    /// names packet types, accepting a connection does not
+    /// ([`Acl::types_due`])
     PacketTypes,
     /// Write Link Policy Settings without sniff, while a stream runs and
     /// from a voice link's end until the stream runs again. Earbuds ask
@@ -154,6 +157,11 @@ struct Acl {
     central_asked: Option<Instant>,
     /// Switch Role was asked for on this link already (once per link)
     central_tried: bool,
+    /// The device opened the link, and the controller was not told its
+    /// packet types since (or since the roles were switched): they go out
+    /// with the next stream start. A Barrot adapter carried 82 packets/s on
+    /// each such link and 187 on those the PC opened (issue #1298)
+    types_due: bool,
     /// An LE link: only its remote version is read. A dual-mode device has
     /// the same address on its classic link, which address lookups mean.
     le: bool,
@@ -196,10 +204,15 @@ impl LinkTracker {
         self.supported.is_none_or(|s| s[octet] & (1 << bit) != 0)
     }
 
-    /// A link came up (Connection Complete, success)
-    pub fn connected(&mut self, stack: &Stack, handle: u16, addr: [u8; 6]) {
-        let d =
-            LinkDetails { central: stack.acl_role_central(handle), mode: Some(LinkMode::Active), ..Default::default() };
+    /// A link came up (Connection Complete, success), opened by the device
+    /// or by this PC
+    pub fn connected(&mut self, stack: &Stack, handle: u16, addr: [u8; 6], by_device: bool) {
+        let d = LinkDetails {
+            central: stack.acl_role_central(handle),
+            by_device: Some(by_device),
+            mode: Some(LinkMode::Active),
+            ..Default::default()
+        };
         self.links.insert(
             handle,
             Acl {
@@ -210,6 +223,7 @@ impl LinkTracker {
                 clock_wanted: false,
                 central_asked: None,
                 central_tried: false,
+                types_due: by_device,
                 le: false,
             },
         );
@@ -230,6 +244,7 @@ impl LinkTracker {
                 clock_wanted: false,
                 central_asked: None,
                 central_tried: false,
+                types_due: false,
                 le: true,
             },
         );
@@ -301,8 +316,9 @@ impl LinkTracker {
         }
     }
 
-    /// The stream started: the per-stream counts start over, and sniff is
-    /// refused while it runs ([`LinkRead::SniffOff`])
+    /// The stream started: the per-stream counts start over, sniff is
+    /// refused while it runs ([`LinkRead::SniffOff`]), and a link the device
+    /// opened gets its packet types ([`Acl::types_due`])
     pub fn stream_started(&mut self, handle: Option<u16>) {
         if let Some(acl) = handle.and_then(|h| self.links.get_mut(&h)) {
             acl.d.role_changes = 0;
@@ -311,6 +327,13 @@ impl LinkTracker {
         }
         if let Some(h) = handle {
             self.allow_sniff(h, false);
+            self.give_packet_types(h);
+        }
+    }
+
+    fn give_packet_types(&mut self, handle: u16) {
+        if self.links.get_mut(&handle).is_some_and(|acl| std::mem::take(&mut acl.types_due)) {
+            self.queue(LinkRead::PacketTypes, handle);
         }
     }
 
@@ -645,6 +668,7 @@ impl LinkTracker {
                     // The piconet is the other device's now, and so is its
                     // clock: the reading is of the old one
                     acl.d.piconet_clock = None;
+                    acl.types_due |= acl.d.by_device == Some(true);
                 }
                 acl.d.central = Some(central);
                 acl.central_asked = None;
@@ -657,6 +681,9 @@ impl LinkTracker {
                 if read_clock {
                     self.queue(LinkRead::PiconetClock, handle);
                 }
+                if streaming {
+                    self.give_packet_types(handle);
+                }
                 true
             }
             HCI_EVENT_CONNECTION_PACKET_TYPE_CHANGED => {
@@ -668,7 +695,7 @@ impl LinkTracker {
             }
             HCI_EVENT_MAX_SLOTS_CHANGED => {
                 let (Some(handle), Some(slots)) = (le16(p, 2), u8_at(p, 4)) else { return false };
-                tracing::debug!("ACL link 0x{:04x}: up to {slots}-slot packets", handle & 0x0FFF);
+                tracing::info!("ACL link 0x{:04x}: up to {slots}-slot packets", handle & 0x0FFF);
                 false
             }
             HCI_EVENT_MODE_CHANGE => {
@@ -765,10 +792,18 @@ mod tests {
                 clock_wanted: false,
                 central_asked: None,
                 central_tried: false,
+                types_due: false,
                 le: false,
             },
         );
         t
+    }
+
+    fn role_change(addr: [u8; 6], role: u8) -> Vec<u8> {
+        let mut p = vec![HCI_EVENT_ROLE_CHANGE, 8, 0];
+        p.extend(addr.iter().rev());
+        p.push(role);
+        p
     }
 
     fn command_complete(opcode: u16, ret: &[u8]) -> Vec<u8> {
@@ -944,6 +979,42 @@ mod tests {
         assert!(!t.on_hci(HCI_EVENT_COMMAND_STATUS, &p, true));
         t.voice_link_ended(0x0B, false);
         assert!(t.reads.is_empty());
+    }
+
+    /// Issue #1298: accepting a connection names no packet types
+    #[test]
+    fn a_link_the_device_opened_gets_its_packet_types_with_the_stream() {
+        let types = (LinkRead::PacketTypes, 0x0B);
+        let by_device = |by_device: bool| {
+            let mut t = tracker_with(0x0B, [1; 6]);
+            let acl = t.links.get_mut(&0x0B).unwrap();
+            (acl.d.by_device, acl.d.central, acl.types_due) = (Some(by_device), Some(!by_device), by_device);
+            t
+        };
+        let mut t = by_device(true);
+        // The headphones hand over the central's role before the stream
+        assert!(t.on_hci(HCI_EVENT_ROLE_CHANGE, &role_change([1; 6], 0), false));
+        assert!(!t.reads.contains(&types));
+        t.stream_started(Some(0x0B));
+        assert!(t.reads.contains(&types));
+        // Once: not with each start
+        t.reads.clear();
+        t.stream_stopped(Some(0x0B));
+        t.stream_started(Some(0x0B));
+        assert!(!t.reads.contains(&types));
+        // The roles switched while it plays: again, at once
+        assert!(t.on_hci(HCI_EVENT_ROLE_CHANGE, &role_change([1; 6], 1), true));
+        assert!(t.reads.contains(&types));
+        // The same role told again is no switch
+        t.reads.clear();
+        assert!(t.on_hci(HCI_EVENT_ROLE_CHANGE, &role_change([1; 6], 1), true));
+        assert!(!t.reads.contains(&types));
+
+        // A link the PC opened named them when it was created
+        let mut t = by_device(false);
+        t.on_hci(HCI_EVENT_ROLE_CHANGE, &role_change([1; 6], 1), false);
+        t.stream_started(Some(0x0B));
+        assert!(!t.reads.contains(&types));
     }
 
     #[test]

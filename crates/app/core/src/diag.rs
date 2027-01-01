@@ -1927,7 +1927,12 @@ fn link_lines(out: &mut String, ls: &LinkStats, rates: Option<AudioRates>) {
     if let Some(state) = crate::link::link_state_text(&link) {
         let _ = writeln!(
             out,
-            "  Link: {state}; this stream: {} role change(s), {} sniff entr{}",
+            "  Link: {state}{}; this stream: {} role change(s), {} sniff entr{}",
+            match link.by_device {
+                Some(true) => ", opened by the device",
+                Some(false) => ", opened by this PC",
+                None => "",
+            },
             link.role_changes,
             link.sniff_entries,
             if link.sniff_entries == 1 { "y" } else { "ies" }
@@ -3308,6 +3313,7 @@ mod tests {
             }),
             remote_features: Some(media_queue::RemoteFeatures([0x03, 0, 0, 0x06, 0x80, 0x01, 0, 0])),
             central: Some(true),
+            by_device: Some(true),
             role_changes: 1,
             mode: Some(media_queue::LinkMode::Active),
             encryption_key_size: Some(16),
@@ -3389,7 +3395,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "  Link: central, active, key 16 bytes, supervision timeout 5000 ms; this stream: 1 role change(s), 0 sniff entries\n"
+                "  Link: central, active, key 16 bytes, supervision timeout 5000 ms, opened by the device; this stream: 1 role change(s), 0 sniff entries\n"
             ),
             "{text}"
         );

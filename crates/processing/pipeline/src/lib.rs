@@ -33,6 +33,7 @@ pub mod mix;
 pub mod packetizer;
 pub mod path_thread;
 pub mod say;
+pub mod slow_incoming;
 mod spatial;
 #[cfg(test)]
 mod stack_tests;
