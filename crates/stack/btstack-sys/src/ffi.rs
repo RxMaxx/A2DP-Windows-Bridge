@@ -57,6 +57,10 @@ unsafe extern "C" {
     pub fn bluecaster_hid_host_descriptor(hid_cid: u16, out: *mut u8, max: u16) -> u16;
     pub fn bluecaster_hid_host_send_output(hid_cid: u16, report_id: u16, data: *const u8, len: u16) -> u8;
     pub fn bluecaster_hid_host_output_closed(hid_cid: u16);
+    pub fn bluecaster_hid_host_set_feature(hid_cid: u16, report_id: u16, data: *const u8, len: u16) -> u8;
+    pub fn bluecaster_hid_host_get_feature(hid_cid: u16, report_id: u16) -> u8;
+    pub fn bluecaster_hid_host_state(hid_cid: u16) -> i32;
+    pub fn bluecaster_hid_host_give_up(hid_cid: u16);
     pub fn bluecaster_rfcomm_init();
     pub fn bluecaster_rfcomm_deinit();
     pub fn bluecaster_rfcomm_create_channel(addr: *const u8, server_channel: u8, out_cid: *mut u16) -> u8;

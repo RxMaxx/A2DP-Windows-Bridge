@@ -31,6 +31,7 @@ pub const PAGE_KEYBOARD: u16 = 0x07;
 pub const PAGE_LED: u16 = 0x08;
 pub const PAGE_BUTTON: u16 = 0x09;
 pub const PAGE_CONSUMER: u16 = 0x0C;
+pub const PAGE_DIGITIZER: u16 = 0x0D;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DescriptorError {
@@ -163,6 +164,9 @@ pub struct ReportDescriptor {
     pub report_bits: BTreeMap<u8, u32>,
     /// The output report with the keyboard lights; None: the device has none
     pub led_output: Option<LedOutput>,
+    /// It has an application of the digitizer page: a touchpad, touchscreen
+    /// or pen
+    pub touch: bool,
 }
 
 /// LED page usages of Num Lock, Caps Lock and Scroll Lock, in the order of
@@ -331,6 +335,10 @@ impl ReportDescriptor {
                                 return Err(DescriptorError::CollectionsTooDeep);
                             }
                             let inside = collections.last().copied().unwrap_or(false);
+                            if data == COLLECTION_APPLICATION {
+                                let touch = |u: &UsageSpec| (u.nth(0) >> 16) as u16 == PAGE_DIGITIZER;
+                                out.touch |= locals.usages.first().is_some_and(touch);
+                            }
                             collections.push(if data == COLLECTION_APPLICATION {
                                 locals.usages.first().is_some_and(|u| GAME_CONTROLLERS.contains(&u.nth(0)))
                             } else {

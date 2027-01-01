@@ -26,6 +26,7 @@ use crate::events::{addr_at, addr_str, event_type, hci_error_string, le16, le24,
 use crate::l2cap::L2cap;
 use crate::le::core::LeCore;
 use crate::le::iso_send::TIMER_ISO;
+use crate::le::modules::hogp::HogpModule;
 use crate::link_details::{self, LinkTracker};
 use crate::link_keys::FileLinkKeyStore;
 use crate::media::{MediaPacket, RTP_HEADER_SIZE};
@@ -3368,10 +3369,29 @@ impl HostApp {
         }
     }
 
+    /// What Windows sent the devices it sees as USB devices, and what still
+    /// waits for them
+    pub(crate) fn flush_bridge(&mut self, stack: &Stack) {
+        let Some(bridge) = self.setup.hid_engine.borrow().bridge() else { return };
+        let mut le = self.le.as_mut().filter(|le| le.initialized());
+        while let Some((addr, service, report)) = bridge.take() {
+            if let Some(report) = self.hid.send_to(stack, addr, report)
+                && let Some(le) = &mut le
+            {
+                le.run(stack, move |ctx| HogpModule::to_device(ctx, addr, service, report));
+            }
+        }
+        self.hid.send_all_waiting(stack);
+        if let Some(le) = le {
+            le.run(stack, HogpModule::send_waiting);
+        }
+    }
+
     /// Windows' lock keys read; every keyboard that shows other lights is
     /// sent them (also one connected since the last tick whose report could
     /// not go out yet)
     fn hid_leds_tick(&mut self, stack: &Stack) {
+        self.flush_bridge(stack);
         let any = {
             let mut engine = self.setup.hid_engine.borrow_mut();
             engine.poll_leds();
@@ -3383,7 +3403,7 @@ impl HostApp {
         self.hid.flush_usb_output(stack);
         self.hid.sync_leds(stack);
         if let Some(le) = self.le.as_mut().filter(|le| le.initialized()) {
-            le.run(stack, crate::le::modules::hogp::HogpModule::sync_leds);
+            le.run(stack, HogpModule::sync_leds);
         }
     }
 }

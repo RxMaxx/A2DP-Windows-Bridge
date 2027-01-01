@@ -130,9 +130,9 @@ impl Check {
         if self.addrs.iter().any(|a| delivered(a).is_some_and(|at| at >= self.started)) {
             return Verdict::Confirmed;
         }
-        // Nobody is left without input by a gamepad that plays nothing: it
+        // Nobody is left without input by a gamepad or touch device: it
         // stays without the check
-        if self.kind.is_some_and(|k| k.game_controller && !k.keyboard && !k.pointer) {
+        if self.kind.is_some_and(|k| (k.game_controller || k.touch) && !k.keyboard && !k.pointer) {
             return Verdict::Confirmed;
         }
         match self.deadline {

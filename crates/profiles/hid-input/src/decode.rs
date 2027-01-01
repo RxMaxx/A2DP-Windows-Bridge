@@ -72,6 +72,7 @@ pub struct Decoder {
     // How many fields hold each press
     held: BTreeMap<Press, u32>,
     leds: Option<crate::LedOutput>,
+    touch: bool,
 }
 
 /// Boot protocol keyboard: modifiers, reserved byte, 6 key array
@@ -139,6 +140,7 @@ impl Decoder {
             fields: BTreeMap::new(),
             held: BTreeMap::new(),
             leds: descriptor.led_output,
+            touch: descriptor.touch,
         }
     }
 
@@ -252,7 +254,7 @@ impl Decoder {
 
     /// What the device's input reports carry: keys, a pointer, or both
     pub fn kind(&self) -> InputKind {
-        let mut kind = InputKind::default();
+        let mut kind = InputKind { touch: self.touch, ..InputKind::default() };
         let page_of = |u: u32| (u >> 16) as u16;
         let id_of = |u: u32| (u & 0xFFFF) as u16;
         for field in self.reports.values().flatten().filter(|f| !f.flags.constant) {
@@ -401,15 +403,21 @@ mod tests {
 
     #[test]
     fn kind_comes_from_the_descriptor() {
-        const KEYS: InputKind = InputKind { keyboard: true, pointer: false, game_controller: false };
-        const POINTER: InputKind = InputKind { keyboard: false, pointer: true, game_controller: false };
+        const KEYS: InputKind = InputKind { keyboard: true, pointer: false, game_controller: false, touch: false };
+        const POINTER: InputKind = InputKind { keyboard: false, pointer: true, game_controller: false, touch: false };
         let kind = |d: &[u8]| Decoder::from_descriptor(d).unwrap().kind();
         assert_eq!(kind(KEYBOARD), KEYS);
         assert_eq!(kind(MOUSE), POINTER);
-        assert_eq!(kind(COMBO), InputKind { keyboard: true, pointer: true, game_controller: false });
-        assert_eq!(kind(GAMEPAD_AND_MOUSE), InputKind { keyboard: false, pointer: true, game_controller: true });
+        assert_eq!(kind(COMBO), InputKind { keyboard: true, pointer: true, game_controller: false, touch: false });
+        assert_eq!(
+            kind(GAMEPAD_AND_MOUSE),
+            InputKind { keyboard: false, pointer: true, game_controller: true, touch: false }
+        );
         assert_eq!(Decoder::boot_mouse().kind(), POINTER);
         assert_eq!(Decoder::boot_keyboard().kind(), KEYS);
+        // A touchpad's own application, beside the mouse it can be too
+        let touch = [&[0x05, 0x0D, 0x09, 0x05, 0xA1, 0x01, 0xC0], MOUSE].concat();
+        assert_eq!(kind(&touch), InputKind { touch: true, ..POINTER });
         // Consumer keys alone are neither
         let consumer = [0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x75, 0x10, 0x95, 0x01, 0x09, 0xE9, 0x81, 0x02, 0xC0];
         assert_eq!(kind(&consumer), InputKind::default());

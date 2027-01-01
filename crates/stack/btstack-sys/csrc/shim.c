@@ -430,11 +430,15 @@ void bluecaster_avrcp_init(void) {
 /* The report descriptors of the connected devices, read over SDP */
 static uint8_t hid_descriptor_storage[4096];
 
-/* Output reports (the keyboard lights): hid_host_send_report keeps the
- * pointer until the interrupt channel can send, so each link has its own
- * copy here. A report sent again before the last one went out replaces it. */
+/* Output and feature reports: BTstack keeps the pointer until the channel
+ * can send, so each link has its own copy here. An output report sent again
+ * before the last one went out replaces it; nothing else is sent before. */
 #define BLUECASTER_HID_OUTPUT_LINKS 8
-#define BLUECASTER_HID_OUTPUT_MAX 64
+#define BLUECASTER_HID_OUTPUT_MAX 255
+
+/* hid_host.c, as build.rs patches it */
+int bluecaster_hid_host_state(uint16_t hid_cid);
+
 static struct {
     uint16_t cid;
     uint8_t data[BLUECASTER_HID_OUTPUT_MAX];
@@ -496,19 +500,42 @@ uint16_t bluecaster_hid_host_descriptor(uint16_t hid_cid, uint8_t *out, uint16_t
     return len;
 }
 
-/* An output report on the interrupt channel; report_id 0xFFFF: the device
- * has no report IDs */
-uint8_t bluecaster_hid_host_send_output(uint16_t hid_cid, uint16_t report_id, const uint8_t *data, uint16_t len) {
+/* The copy of a report for a link; NULL: no link is left */
+static uint8_t *hid_output_copy(uint16_t hid_cid, const uint8_t *data, uint16_t len) {
     int slot = -1;
-    if (hid_cid == 0 || len > BLUECASTER_HID_OUTPUT_MAX) return ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS;
     for (int i = 0; i < BLUECASTER_HID_OUTPUT_LINKS; i++) {
         if (hid_output[i].cid == hid_cid) { slot = i; break; }
         if (slot < 0 && hid_output[i].cid == 0) slot = i;
     }
-    if (slot < 0) return ERROR_CODE_MEMORY_CAPACITY_EXCEEDED;
+    if (slot < 0) return NULL;
     hid_output[slot].cid = hid_cid;
     memcpy(hid_output[slot].data, data, len);
-    return hid_host_send_report(hid_cid, report_id, hid_output[slot].data, len);
+    return hid_output[slot].data;
+}
+
+/* An output report on the interrupt channel; report_id 0xFFFF: the device
+ * has no report IDs */
+uint8_t bluecaster_hid_host_send_output(uint16_t hid_cid, uint16_t report_id, const uint8_t *data, uint16_t len) {
+    if (hid_cid == 0 || len > BLUECASTER_HID_OUTPUT_MAX) return ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS;
+    if (bluecaster_hid_host_state(hid_cid) < 0) return ERROR_CODE_COMMAND_DISALLOWED;
+    data = hid_output_copy(hid_cid, data, len);
+    if (data == NULL) return ERROR_CODE_MEMORY_CAPACITY_EXCEEDED;
+    return hid_host_send_report(hid_cid, report_id, data, len);
+}
+
+/* Sets a feature report on the control channel: HID_SUBEVENT_SET_REPORT_RESPONSE
+ * follows; report_id as above */
+uint8_t bluecaster_hid_host_set_feature(uint16_t hid_cid, uint16_t report_id, const uint8_t *data, uint16_t len) {
+    if (hid_cid == 0 || len > BLUECASTER_HID_OUTPUT_MAX) return ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS;
+    if (bluecaster_hid_host_state(hid_cid) != 0) return ERROR_CODE_COMMAND_DISALLOWED;
+    data = hid_output_copy(hid_cid, data, len);
+    if (data == NULL) return ERROR_CODE_MEMORY_CAPACITY_EXCEEDED;
+    return hid_host_send_set_report(hid_cid, HID_REPORT_TYPE_FEATURE, report_id, data, (uint8_t) len);
+}
+
+/* Asks for one: HID_SUBEVENT_GET_REPORT_RESPONSE follows */
+uint8_t bluecaster_hid_host_get_feature(uint16_t hid_cid, uint16_t report_id) {
+    return hid_host_send_get_report(hid_cid, HID_REPORT_TYPE_FEATURE, report_id);
 }
 
 /* The link is closed: its output copy is free again */

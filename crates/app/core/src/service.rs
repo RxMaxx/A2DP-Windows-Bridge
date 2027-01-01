@@ -3513,6 +3513,7 @@ impl Service {
         }
         self.hid_setting_changed(old.hid_host());
         self.inner.hid_virtual_keyboard_changed(old.virtual_keyboard());
+        self.inner.hid_bridge_changed(&old);
         self.apply_pc_link();
         self.apply_game_settings(&old);
     }

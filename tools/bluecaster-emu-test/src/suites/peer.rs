@@ -4,7 +4,7 @@
 use super::{Needs, Suite, needs_windows};
 use crate::case::{Case, Steps};
 use crate::peer::cases::Listed::{All, Another, PrivateAddress};
-use crate::peer::cases::PeerCase::{self, DryRun, Gamepad, Input, Push, Share};
+use crate::peer::cases::PeerCase::{self, AsUsb, DryRun, Gamepad, Input, Push, Share};
 use crate::peer::cases::ShareCase;
 use crate::peer::cases::Shared::{Files, FilesToWindows, Keyboard, Nothing};
 
@@ -12,6 +12,8 @@ use crate::peer::cases::Shared::{Files, FilesToWindows, Keyboard, Nothing};
 const CASES: &[(&str, PeerCase)] = &[
     ("peer-push", Push),
     ("peer-gamepad", Gamepad),
+    ("peer-gamepad-usb", AsUsb { scenario: "gamepad-usb", device: "--hid-device" }),
+    ("peer-gamepad-usb-le", AsUsb { scenario: "gamepad-usb-le", device: "--hid-le-device" }),
     ("peer-typing", Input { scenario: "typing", seconds: 14, device: "--hid-device", recorded: true }),
     ("peer-typing-le", Input { scenario: "typing-le", seconds: 16, device: "--hid-le-device", recorded: true }),
     ("peer-lights", Input { scenario: "lights", seconds: 12, device: "--hid-device", recorded: false }),
@@ -79,6 +81,7 @@ mod tests {
                 Share(case) => case.plays(&name),
                 Push => name == "push",
                 Gamepad => name == "gamepad",
+                AsUsb { scenario, .. } => *scenario == name,
                 DryRun => false,
             };
             assert!(CASES.iter().any(has_it), "{name}");

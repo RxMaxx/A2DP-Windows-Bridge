@@ -58,6 +58,12 @@ pub enum PeerCase {
     Push,
     /// Two peers, a gamepad and one in the PC's place. Needs no core
     Gamepad,
+    /// The gamepad as BlueCaster shows it to Windows over USB; a recorder
+    /// stands in for Windows
+    AsUsb {
+        scenario: &'static str,
+        device: &'static str,
+    },
     /// The peer types, and BlueCaster counts or records its input
     Input {
         scenario: &'static str,
@@ -218,6 +224,7 @@ pub fn run(stage: &Stage, case: PeerCase) -> Result<Outcome, String> {
     match case {
         PeerCase::Push => push(stage),
         PeerCase::Gamepad => gamepad(stage),
+        PeerCase::AsUsb { scenario, device } => as_usb(stage, scenario, device),
         PeerCase::Input { scenario, seconds, device, recorded } => input(stage, scenario, seconds, device, recorded),
         PeerCase::DryRun => dry_run(stage),
         PeerCase::Share(case) => share(stage, &case),
@@ -390,6 +397,43 @@ fn gamepad(stage: &Stage) -> Result<Outcome, String> {
     }
     programs.iter_mut().for_each(Running::stop);
     Ok(Outcome { failures, detail: format!("{} reports, {} arrived", sent.len(), got.len()), skipped: None })
+}
+
+/// BlueCaster shows the gamepad as it is, passes on every report, and its
+/// feature and output reports the other way
+fn as_usb(stage: &Stage, scenario: &str, device: &str) -> Result<Outcome, String> {
+    const SECONDS: u32 = 12;
+    let record = stage.out.join("record.txt");
+    let Device { mut programs, client, port, .. } = device_beside(stage, "peer")?;
+    let mut args = ["--cli", device, PEER_ADDRESS, "--hid-test"].map(String::from).to_vec();
+    args.extend([SECONDS.to_string(), "--hci-tcp".into(), local(port), "--hci-capture-keep".into(), "audio".into()]);
+    args.extend(["--hci-capture".into(), stage.out.join("bluecaster.pklg").to_string_lossy().into_owned()]);
+    args.extend(["--hid-usb-record".into(), record.to_string_lossy().into_owned()]);
+    let mut core = stage.core("bluecaster", &stage.out.join("config"), &args, &[("BLUECASTER_LOG", "debug")])?;
+    let played = play(stage, scenario, &BTreeMap::from([("peer", &client)]));
+    let exit = core.finish(Duration::from_secs(u64::from(SECONDS) + 30));
+    let sent = reports(&client, json!({"dir": "sent", "kind": "input_report"}));
+    client.close();
+    programs.iter_mut().for_each(Running::stop);
+    if read_text(&stage.out.join("bluecaster.log")).contains("--hid-usb-record needs a debug build") {
+        return Ok(release_build(stage, "--hid-usb-record"));
+    }
+    let mut failures: Vec<String> = played.err().into_iter().collect();
+    if !exit.ok() {
+        failures.push(exited(exit));
+    }
+    let sent = sent?;
+    let mut expected = vec!["hid 1209:0001".to_string(), "feature 05 0a 0b 0c 0d".into()];
+    expected.extend(sent.iter().map(|r| format!("input {r}")));
+    expected.push("unplugged".into());
+    let mut got: Vec<_> = read_text(&record).lines().map(String::from).collect();
+    // The feature report may come before or after an input report
+    got.sort();
+    expected.sort();
+    if got != expected || sent.is_empty() {
+        failures.push(format!("recorded {got:?}, expected {expected:?}"));
+    }
+    Ok(Outcome { failures, detail: format!("{} reports shown to the recorder", sent.len()), skipped: None })
 }
 
 fn dry_run(stage: &Stage) -> Result<Outcome, String> {

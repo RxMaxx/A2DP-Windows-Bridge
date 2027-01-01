@@ -26,6 +26,8 @@ pub mod source;
 pub mod tcp;
 pub mod usb;
 #[cfg(windows)]
+pub mod usb_device;
+#[cfg(windows)]
 pub mod usb_hid;
 pub mod usb_link;
 
