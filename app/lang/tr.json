@@ -511,6 +511,7 @@
   "capture.volume_sync": "Windows ses düzeyi eşitleme",
   "capture.volume_sync_system": "Sistem ses düzeyi eşitleme",
   "capture.volume_indicator": "Ses cihazında ses düzeyi değiştirildiğinde Windows ses düzeyi göstergesini göster",
+  "capture.switch_calls_output": "Varsayılan iletişim cihazını varsayılan çıkışla birlikte değiştir",
   "capture.volume_sync_missing": "%s (bağlı değil)",
   "capture.no_virtual_device": "Sanal ses cihazı bulunamadı",
   "capture.no_app_playing": "Ses çalan uygulama yok",

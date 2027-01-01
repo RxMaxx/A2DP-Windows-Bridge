@@ -566,7 +566,7 @@ Mit einem virtuellen Gerät oder einem Soundgerät macht BlueCaster das ausgewä
 
 - Endet das Streaming, stellt BlueCaster das vorherige Standardgerät wieder her.
 - Um Ihre eigene Standardausgabe zu behalten (etwa mit Voicemeeter), deaktivieren Sie **Standard** neben der Liste **Ausgabequelle**.
-- Das Standardkommunikationsgerät (von Telefonie-Apps verwendet) ändert BlueCaster nicht.
+- Das Standardkommunikationsgerät (von Telefonie-Apps verwendet) bleibt unverändert. Soll BlueCaster es zusammen mit der Standardausgabe umstellen, aktivieren Sie **Audiogeräte > Standardkommunikationsgerät zusammen mit der Standardausgabe umstellen**. Auch dieses Gerät stellt BlueCaster danach wieder zurück. Das Standardmikrofon bleibt gleich.
 - Manche Apps spielen weiter auf dem vorherigen Gerät, bis sie neu gestartet werden.
 - Wird BlueCaster unerwartet beendet, stellen Sie das Standardgerät in den Soundeinstellungen von Windows zurück.
 

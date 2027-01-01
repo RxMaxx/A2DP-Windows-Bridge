@@ -83,7 +83,7 @@ fn default_output_switching_can_be_turned_off_outside_developer_mode(cx: &mut Te
             {"id": "{aux}", "name": "Voicemeeter Aux Input", "is_default": false, "is_virtual": false}
         ])),
     );
-    let (w, _) = h.open_sized(cx, (900., 700.), |window, cx| cx.new(|cx| Devices::new(window, cx)));
+    let (w, _) = h.open_sized(cx, (900., 760.), |window, cx| cx.new(|cx| Devices::new(window, cx)));
     h.settle(cx);
 
     // The Default checkbox beside Output Source is there without developer
@@ -128,8 +128,15 @@ fn shown(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, ids: &[&'
     h.on(cx, w, move |window, _| ids.iter().map(|id| window.try_find(*id).is_some()).collect())
 }
 
-const EVERYONE: [&str; 6] =
-    ["volume-sync", "volume-indicator", "volume-limit", "media-keys", "auto-reconnect", "connect-at-startup"];
+const EVERYONE: [&str; 7] = [
+    "volume-sync",
+    "volume-indicator",
+    "volume-limit",
+    "switch-calls-output",
+    "media-keys",
+    "auto-reconnect",
+    "connect-at-startup",
+];
 const AWAY: [&str; 3] = ["away-reconnect", "away-reconnect-minutes", "away-reconnect-count"];
 
 /// Volume Sync where the system's volume can be read: Windows, macOS and
@@ -149,6 +156,27 @@ fn volume_sync_shows_where_the_system_has_it(cx: &mut TestAppContext) {
     }
     const { assert!(Offers::WINDOWS.volume_sync) };
     assert_eq!(Offers::PORTABLE.volume_sync, cfg!(any(target_os = "macos", target_os = "linux")));
+}
+
+/// The output for calls is switched too only when asked for, and only
+/// Windows has one (issue #1308)
+#[gpui_kit::test]
+fn the_output_for_calls_is_switched_on_request(cx: &mut TestAppContext) {
+    use crate::offers::Offers;
+    let mut h = Harness::start(cx, snapshot());
+    let (w, d) = h.open_sized(cx, (900., 700.), |window, cx| cx.new(|cx| Devices::new(window, cx)));
+    for (offers, there) in [(Offers::PORTABLE, false), (Offers::WINDOWS, true)] {
+        cx.update(|cx| {
+            crate::host::set_offers(offers, cx);
+            d.update(cx, |_, cx| cx.notify());
+        });
+        h.settle(cx);
+        assert_eq!(shown(&mut h, cx, w, &["switch-calls-output"]), [there]);
+    }
+    h.on(cx, w, |window, cx| window.click("switch-calls-output", cx));
+    h.settle(cx);
+    let saved = h.calls("settings.set").last().expect("the settings were saved")["settings"].clone();
+    assert_eq!(saved["switch_calls_output"], json!(true), "it was off");
 }
 
 /// The headphones' buttons, where the system's players can be reached
@@ -181,7 +209,7 @@ fn out_of_range_reconnecting_is_set_in_developer_mode_only(cx: &mut TestAppConte
 
         // Settings first: everyone's rows, the tabs in developer mode only
         assert_eq!(shown(&mut h, cx, w, &["devices-settings-tabs"]), [developer], "developer mode {developer}");
-        assert_eq!(shown(&mut h, cx, w, &EVERYONE), [true; 6], "developer mode {developer}");
+        assert_eq!(shown(&mut h, cx, w, &EVERYONE), [true; 7], "developer mode {developer}");
         assert_eq!(shown(&mut h, cx, w, &AWAY), [false; 3], "developer mode {developer}");
 
         // The Developer tab: the out-of-range rows instead (a Developer tab
@@ -189,7 +217,7 @@ fn out_of_range_reconnecting_is_set_in_developer_mode_only(cx: &mut TestAppConte
         h.on(cx, w, |_, cx| d.update(cx, |d, cx| d.select_tab(SettingsTab::Developer, cx)));
         h.settle(cx);
         assert_eq!(shown(&mut h, cx, w, &AWAY), [developer; 3], "developer mode {developer}");
-        assert_eq!(shown(&mut h, cx, w, &EVERYONE), [!developer; 6], "developer mode {developer}");
+        assert_eq!(shown(&mut h, cx, w, &EVERYONE), [!developer; 7], "developer mode {developer}");
     }
 }
 

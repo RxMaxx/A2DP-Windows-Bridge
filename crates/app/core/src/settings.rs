@@ -354,6 +354,10 @@ pub struct Settings {
     /// A broadcast has its own, [`DevDebug::auracast_volume_limit`], which
     /// starts at 20 %: a default here would turn down everyone's headphones.
     pub volume_limit: Option<u8>,
+    /// A session that makes its device Windows' default output also makes it
+    /// the default communications device, for playback only (issue #1308; off
+    /// by default: calls keep their own device). See default_output.rs.
+    pub switch_calls_output: bool,
     /// The default output device is muted while streaming, while debug_mode
     /// is on too (issues #86, #223). A key of its own: the `mute_output` of
     /// earlier versions was on by default.
@@ -839,6 +843,7 @@ impl Default for Settings {
             volume_sync: true,
             volume_indicator: false,
             volume_limit: None,
+            switch_calls_output: false,
             mute_output: false,
             volume_mixer: false,
             all_audio_devices: false,
@@ -1327,6 +1332,16 @@ mod tests {
         assert_eq!(DevDebug::default().auracast_volume_limit, default_auracast_volume_limit());
         assert_eq!(DevDebug::default().auracast_volume_limit, Some(20));
         assert_eq!(Settings::default().dev_debug.auracast_volume_limit, Some(20));
+    }
+
+    /// Calls keep their own device, also with the settings of an older version
+    /// (issue #1308)
+    #[test]
+    fn the_output_for_calls_is_switched_only_when_asked_for() {
+        assert!(!serde_json::from_str::<Settings>("{}").unwrap().switch_calls_output);
+        let on = Settings { switch_calls_output: true, ..Settings::default() };
+        let again: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(again.switch_calls_output);
     }
 
     #[test]

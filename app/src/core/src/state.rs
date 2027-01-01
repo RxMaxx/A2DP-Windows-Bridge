@@ -1015,6 +1015,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         volume_sync: s.volume_sync,
         volume_indicator: s.volume_indicator,
         volume_limit: s.volume_limit,
+        switch_calls_output: s.switch_calls_output,
         mute_output: s.mute_output,
         volume_mixer: s.volume_mixer,
         all_audio_devices: s.all_audio_devices,
@@ -1348,6 +1349,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.volume_sync = s.volume_sync;
     c.volume_indicator = s.volume_indicator;
     c.volume_limit = s.volume_limit.filter(|p| *p < 100);
+    c.switch_calls_output = s.switch_calls_output;
     c.mute_output = s.mute_output;
     c.volume_mixer = s.volume_mixer;
     c.all_audio_devices = s.all_audio_devices;
@@ -11123,6 +11125,22 @@ mod tests {
         ] {
             assert!(!custom_qos_fits(&bad), "{bad:?}");
         }
+    }
+
+    /// The output for calls (issue #1308): the window's switch is saved and
+    /// shown again, off until then, also for a window that does not know it
+    #[test]
+    fn the_output_for_calls_follows_the_window() {
+        crate::os::install();
+        let base = CoreSettings::default();
+        let mut ui = to_ipc_settings(&base);
+        assert!(!ui.switch_calls_output);
+        ui.switch_calls_output = true;
+        let saved = merge_settings(&base, &ui);
+        assert!(saved.switch_calls_output && to_ipc_settings(&saved).switch_calls_output);
+        let mut older = serde_json::to_value(to_ipc_settings(&base)).unwrap();
+        older.as_object_mut().unwrap().remove("switch_calls_output");
+        assert!(!serde_json::from_value::<Settings>(older).unwrap().switch_calls_output);
     }
 
     #[cfg(windows)]

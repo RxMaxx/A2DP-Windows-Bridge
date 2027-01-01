@@ -3172,6 +3172,7 @@ fn apply_dev_overrides(settings: &Settings) {
     // Not a developer option, but applied with them: at start and each change
     crate::volume_sync::set_show_indicator(settings.volume_sync && settings.volume_indicator);
     crate::volume_limit::set_limit(settings.volume_limit);
+    crate::default_output::set_calls(settings.switch_calls_output);
     crate::stack::set_ctkd(true);
     crate::voice::set_own_cable(settings.own_cable());
     let dev = if settings.debug_mode { settings.dev_overrides } else { Default::default() };
@@ -4721,10 +4722,10 @@ impl Service {
         self.end_scan();
         // The running session leaves Windows' default output switched when
         // this one switches it to the same device (issue #203)
-        stream::expect_default_switch(req.source.default_switch());
+        crate::default_output::expect_default_switch(req.source.default_switch());
         crate::mute_output::expect_session(req.mutes_output(&req.source));
         self.stop_session();
-        stream::expect_default_switch(None);
+        crate::default_output::expect_default_switch(None);
         crate::mute_output::expect_session(false);
         // Saved in the profile, so in `req` too: left over from a session
         // that ended before it took it
@@ -4769,7 +4770,7 @@ impl Service {
                     tracing::error!("the streaming session panicked");
                     inner.notify(StreamState::Error, Msg::new("error.btstack_crash_stream"));
                 }
-                stream::restore_unclaimed_default();
+                crate::default_output::restore_unclaimed_default();
                 crate::mute_output::unmute_unclaimed();
                 *inner.session_ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                 inner.running.store(false, Ordering::Release);

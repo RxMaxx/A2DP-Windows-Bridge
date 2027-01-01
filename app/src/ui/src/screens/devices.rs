@@ -237,6 +237,21 @@ fn all_settings(s: &Settings, cx: &gpui_kit::App) -> Vec<gpui_kit::Div> {
             ),
         ),
         (
+            offers.calls_output,
+            ui::toggle(
+                "switch-calls-output",
+                t("capture.switch_calls_output"),
+                None,
+                s.switch_calls_output,
+                false,
+                |v, _, cx| {
+                    let v = *v;
+                    app::save_settings(move |s| s.switch_calls_output = v, cx);
+                },
+                cx,
+            ),
+        ),
+        (
             offers.media_keys || offers.media_keys_feature && ui_model::view::developer::media_keys(s),
             ui::toggle(
                 "media-keys",

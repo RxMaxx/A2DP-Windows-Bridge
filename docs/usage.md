@@ -565,7 +565,7 @@ With a virtual device or a sound device, BlueCaster makes the selected device th
 
 - When streaming stops, BlueCaster switches back to the previous default device.
 - To keep your own default output (with Voicemeeter, for example), clear **Default** beside the **Output Source** list.
-- BlueCaster does not change the default communication device (used by calling apps).
+- The default communications device (used by calling apps) does not change. To switch it together with the default output, turn on **Audio Devices > Switch the default communications device together with the default output**. When streaming stops, BlueCaster switches back to the previous communications device too. The default microphone does not change.
 - Some apps keep playing on the previous device until they are restarted.
 - If BlueCaster exits unexpectedly, change the default device back in Windows Sound settings.
 

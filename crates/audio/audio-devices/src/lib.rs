@@ -80,7 +80,9 @@ pub use devices::{
     mix_format, mix_rate, paired_capture_device, render_devices, set_default_capture_device, set_default_render_device,
 };
 #[cfg(windows)]
-pub use devices::{capture_stable_ids, render_stable_ids};
+pub use devices::{
+    capture_stable_ids, default_communications_device, render_stable_ids, set_default_communications_device,
+};
 #[cfg(windows)]
 pub use error::APP_CAPTURE_MIN_BUILD;
 pub use error::CaptureError;
@@ -111,4 +113,17 @@ pub fn render_stable_ids() -> Vec<StableId> {
 #[cfg(not(windows))]
 pub fn capture_stable_ids() -> Vec<StableId> {
     Vec::new()
+}
+
+/// ID of the output device calls use by default: only Windows keeps one apart
+/// from the default output
+#[cfg(not(windows))]
+pub fn default_communications_device() -> Option<String> {
+    None
+}
+
+/// Make `id` the output device calls use by default: only on Windows
+#[cfg(not(windows))]
+pub fn set_default_communications_device(_id: &str) -> Result<(), CaptureError> {
+    Err(CaptureError::Unsupported("switching the default output device for calls"))
 }

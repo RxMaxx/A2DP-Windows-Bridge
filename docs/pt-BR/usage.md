@@ -566,7 +566,7 @@ Com um dispositivo virtual ou um dispositivo de som, o BlueCaster torna o dispos
 
 - Quando a transmissão para, o BlueCaster volta para o dispositivo padrão anterior.
 - Para manter sua própria saída padrão (com o Voicemeeter, por exemplo), desmarque **Padrão** ao lado da lista **Fonte de saída**.
-- O BlueCaster não muda o dispositivo de comunicação padrão (usado por aplicativos de chamada).
+- O dispositivo de comunicação padrão (usado por aplicativos de chamada) não muda. Para mudá-lo junto com a saída padrão, ative **Dispositivos de áudio > Mudar o dispositivo de comunicação padrão junto com a saída padrão**. Depois, o BlueCaster também volta para o dispositivo de comunicação anterior. O microfone padrão continua o mesmo.
 - Alguns aplicativos continuam reproduzindo no dispositivo anterior até serem reiniciados.
 - Se o BlueCaster fechar inesperadamente, volte o dispositivo padrão nas configurações de Som do Windows.
 

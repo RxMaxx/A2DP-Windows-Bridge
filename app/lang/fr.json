@@ -511,6 +511,7 @@
   "capture.volume_sync": "Synchro du volume Windows",
   "capture.volume_sync_system": "Synchro du volume système",
   "capture.volume_indicator": "Afficher l'indicateur de volume de Windows quand le volume est modifié depuis l'appareil audio",
+  "capture.switch_calls_output": "Changer le périphérique de communication par défaut en même temps que la sortie par défaut",
   "capture.volume_sync_missing": "%s (non connecté)",
   "capture.no_virtual_device": "Aucun périphérique audio virtuel trouvé",
   "capture.no_app_playing": "Aucune application ne lit d'audio",
