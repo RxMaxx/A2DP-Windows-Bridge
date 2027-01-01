@@ -4551,6 +4551,24 @@ impl Service {
         }
     }
 
+    /// Another device was chosen after a session failed: as after
+    /// [`Service::disconnect`], a Bluetooth restart does not connect the one
+    /// that failed again, nor does it count as the answer to Connect when it
+    /// connects by itself ([`Inner::just_failed`]). Nothing happens unless the
+    /// last session failed.
+    pub fn forget_failed_session(&self) {
+        let _control = self.lock_control();
+        {
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if *state != StreamState::Error {
+                return;
+            }
+            *state = StreamState::Idle;
+        }
+        tracing::info!("another device chosen: the failed connection is over");
+        self.forget_session();
+    }
+
     fn forget_session(&self) {
         *self.last_request.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -6807,6 +6825,20 @@ mod tests {
         while rx.try_recv().is_ok() {}
         s.inner.on_device_connected(addr);
         assert_eq!(rx.try_recv().unwrap(), ServiceEvent::DeviceBack(addr));
+        // Not once another device was chosen (issue #1296), nor does a
+        // Bluetooth restart connect it again then
+        *s.last_request.lock().unwrap() = Some(request());
+        s.forget_failed_session();
+        assert_eq!(s.state(), StreamState::Idle);
+        assert!(s.last_request.lock().unwrap().is_none());
+        s.inner.on_device_connected(addr);
+        assert!(rx.try_recv().is_err());
+        // A session that did not fail stays
+        *s.last_request.lock().unwrap() = Some(request());
+        s.inner.notify(StreamState::Connecting, Msg::new("status.initializing"));
+        s.forget_failed_session();
+        assert_eq!(s.state(), StreamState::Connecting);
+        assert!(s.last_request.lock().unwrap().is_some());
         // Not after a session that ended well
         s.inner.notify(StreamState::Idle, Msg::new("status.ready"));
         while rx.try_recv().is_ok() {}
