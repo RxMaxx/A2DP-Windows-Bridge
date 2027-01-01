@@ -13,6 +13,7 @@ bluecaster-emu --controller [HOST:]PORT|vhci ADDRESS [--capture FILE] [--secure-
                [--link-quality N] [--sco-buffers BYTES PACKETS] [--sco-clock-ppm N]
                [--first-answer-delay MS]
                [--drop PERCENT] [--stall MS/SECONDS] [--silent-links N] [--detach-after SECONDS]
+               [--incoming-rate N]
                [--controller ...] [--control [HOST:]PORT] [--token TOKEN]
 
   --controller [HOST:]PORT ADDRESS
@@ -37,6 +38,7 @@ bluecaster-emu --controller [HOST:]PORT|vhci ADDRESS [--capture FILE] [--secure-
   --stall MS/SECONDS          media packets for it wait for MS milliseconds every SECONDS seconds, then come at once
   --silent-links N            nothing reaches it on the first N connections
   --detach-after SECONDS      the first connection with media ends after this much of it, and only its sender is told
+  --incoming-rate N           on connections the other side opened, its host gets rid of only N packets a second
   --control [HOST:]PORT       serves the control channel at this address (0: any free port)
   --token TOKEN               the token control clients must send (or set BLUECASTER_EMU_TOKEN); required unless HOST is
                               this PC
@@ -119,7 +121,8 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             | "--drop"
             | "--stall"
             | "--silent-links"
-            | "--detach-after" => {
+            | "--detach-after"
+            | "--incoming-rate" => {
                 let last =
                     parsed.controllers.last_mut().ok_or_else(|| format!("{arg} belongs after a --controller"))?;
                 match arg.as_str() {
@@ -179,6 +182,12 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
                         let after = value()?;
                         last.radio.detach_after =
                             Some(seconds(&after).ok_or_else(|| format!("--detach-after {after}: not a time"))?);
+                    }
+                    "--incoming-rate" => {
+                        let rate = value()?;
+                        let number = rate.parse().ok().filter(|n| (1..=1000).contains(n));
+                        let number: u32 = number.ok_or_else(|| format!("--incoming-rate {rate}: not 1 to 1000"))?;
+                        last.radio.incoming_pace = Some(Duration::from_secs(1) / number);
                     }
                     "--le" => _ = last.le.get_or_insert_default(),
                     "--le-legacy" => last.le.get_or_insert_default().extended_advertising = false,
@@ -346,11 +355,24 @@ mod tests {
             Ok::<_, String>(args.controllers[0].radio.clone())
         };
         let ms = Duration::from_millis;
-        let all = "--drop 2.5 --stall 400/6 --silent-links 2 --detach-after 1.5";
-        let wanted =
-            Radio { drop: 0.025, stall: Some((ms(400), ms(6000))), silent_links: 2, detach_after: Some(ms(1500)) };
+        let all = "--drop 2.5 --stall 400/6 --silent-links 2 --detach-after 1.5 --incoming-rate 80";
+        let wanted = Radio {
+            drop: 0.025,
+            stall: Some((ms(400), ms(6000))),
+            silent_links: 2,
+            detach_after: Some(ms(1500)),
+            incoming_pace: Some(ms(12) + Duration::from_micros(500)),
+        };
         assert_eq!(radio(all), Ok(wanted));
-        for wrong in ["--drop 101", "--drop x", "--stall 400", "--stall 7000/6", "--stall 0/0", "--detach-after 0"] {
+        for wrong in [
+            "--drop 101",
+            "--drop x",
+            "--stall 400",
+            "--stall 7000/6",
+            "--stall 0/0",
+            "--detach-after 0",
+            "--incoming-rate 0",
+        ] {
             assert!(radio(wrong).is_err(), "{wrong}");
         }
     }

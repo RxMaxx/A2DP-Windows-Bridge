@@ -191,6 +191,12 @@ pub enum Event {
         status: u8,
         handle: u16,
     },
+    /// The answer to Change Connection Packet Type
+    PacketTypes {
+        status: u8,
+        handle: u16,
+        types: u16,
+    },
     ModeChange {
         status: u8,
         handle: u16,
@@ -257,6 +263,9 @@ impl std::fmt::Debug for Event {
             }
             Event::QosSetup { status, handle } => {
                 write!(f, "QosSetup(status 0x{status:02X}, handle 0x{handle:04X})")
+            }
+            Event::PacketTypes { status, handle, types } => {
+                write!(f, "PacketTypes(status 0x{status:02X}, handle 0x{handle:04X}, 0x{types:04X})")
             }
             Event::ModeChange { handle, mode, .. } => write!(f, "ModeChange(handle 0x{handle:04X}, mode {mode})"),
         }
@@ -358,6 +367,7 @@ impl Event {
             0x14 => {
                 Event::ModeChange { status: p.u8()?, handle: handle(&mut p)?, mode: p.u8()?, interval: p.u16_le()? }
             }
+            0x1D => Event::PacketTypes { status: p.u8()?, handle: handle(&mut p)?, types: p.u16_le()? },
             code => Event::Other { code },
         })
     }
@@ -503,6 +513,10 @@ mod tests {
         assert_eq!(
             Event::parse(&[0x14, 6, 0, 1, 0, 2, 0x20, 3]).unwrap(),
             Event::ModeChange { status: 0, handle: 1, mode: 2, interval: 800 }
+        );
+        assert_eq!(
+            Event::parse(&[0x1D, 5, 0, 1, 0, 0x18, 0xCC]).unwrap(),
+            Event::PacketTypes { status: 0, handle: 1, types: 0xCC18 }
         );
         let mut qos = vec![0x0D, 21, 0x11, 1, 0];
         qos.resize(23, 0);

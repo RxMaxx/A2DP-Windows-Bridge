@@ -32,6 +32,7 @@ pub mod event {
     pub const LINK_KEY_NOTIFICATION: u8 = 0x18;
     pub const DATA_BUFFER_OVERFLOW: u8 = 0x1A;
     pub const READ_CLOCK_OFFSET_COMPLETE: u8 = 0x1C;
+    pub const CONNECTION_PACKET_TYPE_CHANGED: u8 = 0x1D;
     pub const INQUIRY_RESULT_WITH_RSSI: u8 = 0x22;
     pub const READ_REMOTE_EXTENDED_FEATURES_COMPLETE: u8 = 0x23;
     pub const SYNCHRONOUS_CONNECTION_COMPLETE: u8 = 0x2C;

@@ -36,6 +36,7 @@ commands! {
     REJECT_CONNECTION_REQUEST 0x040A Some((1, 1)), Status;
     LINK_KEY_REQUEST_REPLY 0x040B Some((1, 2)), Complete;
     LINK_KEY_REQUEST_NEGATIVE_REPLY 0x040C Some((1, 3)), Complete;
+    CHANGE_CONNECTION_PACKET_TYPE 0x040F Some((1, 6)), Status;
     AUTHENTICATION_REQUESTED 0x0411 Some((1, 7)), Status;
     SET_CONNECTION_ENCRYPTION 0x0413 Some((2, 0)), Status;
     REMOTE_NAME_REQUEST 0x0419 Some((2, 3)), Status;

@@ -53,6 +53,7 @@ free port. These options apply to the preceding `--controller`:
 | `--stall MS/SECONDS` | Holds received media packets back for MS milliseconds, once every SECONDS seconds. Then they all arrive at once. |
 | `--silent-links N` | The first N connections go silent right after they come up. |
 | `--detach-after SECONDS` | Ends the first connection that carries media after SECONDS seconds of media. Only the sender is notified. |
+| `--incoming-rate N` | Lets the host send only N packets per second on connections that the other side opened. |
 
 Connect BlueCaster with `--hci-tcp 127.0.0.1:9001`. When a host disconnects, its
 adapter behaves as if it had been unplugged.
