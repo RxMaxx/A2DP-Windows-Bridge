@@ -208,6 +208,7 @@ mod tests {
             sink: qos(),
             mic: None,
             context: CodecAudioContext::Media,
+            show_in_codecs: false,
             verdicts: Default::default(),
         }
     }

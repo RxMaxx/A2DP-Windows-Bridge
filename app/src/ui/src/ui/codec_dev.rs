@@ -6,12 +6,13 @@
 //! show it in the warning colour.
 
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, Window,
-    div, px,
+    AnyElement, App, Div, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, Window, div, px,
 };
 use ipc::Settings;
 use ui_model::i18n::t;
@@ -257,7 +258,10 @@ pub fn panel(
                         },
                         cx,
                     ))
-                });
+                })
+                // Custom presets (the codec tester's "show in codecs" ones): the
+                // switch, the marked list, and New into the tester.
+                .child(custom_presets_block(d, cx));
             let body = body.child(super::hint(t("ui.codecs.dev_le_hint"), cx));
             match entry.filter(|e| e.le_audio) {
                 // Theirs, then everyone's: each group under its own title
@@ -277,6 +281,65 @@ pub fn panel(
         }
         Some(CodecOverrides::Opus) | None => body,
     }
+}
+
+/// The LC3 Developer tab's "Custom presets" block, under Game Mode: the on/off
+/// switch, and when on the marked presets (name + device + a one-line QoS) with
+/// a New button into the codec tester. The New button closes the codec card's
+/// settings dialog first (a no-op when the tab is shown inline, not in a modal),
+/// so the tester is not left behind a stale dialog. Mirrors
+/// `dev_debug.le_custom_presets`.
+fn custom_presets_block(d: &ipc::DevDebug, cx: &App) -> Div {
+    let mut el = div().flex().flex_col().gap(theme::S3).child(super::toggle(
+        "dev-le-custom-presets",
+        t("ui.dev.le_custom_presets"),
+        Some(t("ui.dev.le_custom_presets_hint").into()),
+        d.le_custom_presets,
+        false,
+        |v: &bool, _, cx| {
+            let v = *v;
+            app::save_settings(move |s| s.dev_debug.le_custom_presets = v, cx);
+        },
+        cx,
+    ));
+    if d.le_custom_presets {
+        let customs = app::core(cx).read(cx).snap().map(|s| s.custom_codecs.clone()).unwrap_or_default();
+        if customs.is_empty() {
+            el = el.child(super::hint(t("ui.dev.le_custom_presets_empty"), cx));
+        } else {
+            for p in &customs {
+                let sub = format!("{} · {}", p.device, custom_qos_summary(p));
+                el = el.child(div().flex().flex_col().gap(px(2.)).child(SharedString::from(p.name.clone())).child(
+                    div().text_size(theme::FS_SMALL).text_color(cx.palette().text_3).child(SharedString::from(sub)),
+                ));
+            }
+        }
+        el = el.child(div().child(
+            super::button("dev-le-custom-new", t("ui.dev.le_custom_new"), super::ButtonKind::Default).on_click(
+                |_, window, cx| {
+                    window.close_dialog(cx);
+                    app::open_codec_test(String::new(), None, cx);
+                },
+            ),
+        ));
+    }
+    el
+}
+
+/// A custom preset's sink QoS as one line: "48 kHz · 10 ms · 120 B · RTN 2 · 20 ms".
+fn custom_qos_summary(p: &ipc::CustomCodecPreset) -> String {
+    let q = &p.sink;
+    let khz = if q.rate_hz.is_multiple_of(1000) {
+        format!("{} kHz", q.rate_hz / 1000)
+    } else {
+        format!("{:.1} kHz", q.rate_hz as f32 / 1000.0)
+    };
+    let frame = if q.frame_us == 7_500 { "7.5 ms".to_string() } else { format!("{} ms", q.frame_us / 1000) };
+    let mut s = format!("{khz} · {frame} · {} B · RTN {} · {} ms", q.octets, q.rtn, q.max_transport_latency_ms);
+    if p.duplex {
+        s.push_str(" · +mic");
+    }
+    s
 }
 
 /// Game Mode's own settings, in its card's settings (no Developer tab

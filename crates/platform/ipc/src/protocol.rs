@@ -2112,6 +2112,16 @@ pub struct Profile {
     /// LE Audio: these headphones' microphone preset; "": Auto
     #[serde(default)]
     pub le_mic_preset: String,
+    /// LE Audio: the chosen custom preset's sink carrier (a "show in codecs"
+    /// preset applied as the device's codec); "": none. Independent of
+    /// `le_preset`/`le_low_latency`/`le_game` — it does not touch the standard
+    /// LC3 cards. See [`custom_preset_carrier`].
+    #[serde(default)]
+    pub le_custom: String,
+    /// LE Audio: the chosen custom preset's microphone carrier for a duplex;
+    /// "": sink-only. See [`custom_preset_mic_carrier`].
+    #[serde(default)]
+    pub le_custom_mic: String,
     /// LE Audio: left and right swapped; a change takes effect while it
     /// streams
     #[serde(default)]
@@ -2685,6 +2695,10 @@ pub struct DevDebug {
     /// list it (a build with the le-game-codec feature only)
     #[serde(default)]
     pub le_game_mode: bool,
+    /// Custom LC3 presets offered as selectable codec cards on the Codecs
+    /// screen, and listed in the Developer LC3 "Custom presets" section.
+    #[serde(default)]
+    pub le_custom_presets: bool,
     /// Game Mode's flush timeout C->P in ISO intervals (1..=8); 0: the
     /// default ([`LE_GAME_FLUSH_TIMEOUT_DEFAULT`])
     #[serde(default)]
@@ -2741,6 +2755,7 @@ impl Default for DevDebug {
             le_mic_game_any_chip: false,
             le_mic_retry_same_link: false,
             le_game_mode: false,
+            le_custom_presets: false,
             le_game_flush_timeout: 0,
             le_game_presentation_ms: 0,
             process_priority: ProcessPriority::default(),
@@ -3069,9 +3084,45 @@ pub struct CustomCodecPreset {
     pub mic: Option<CustomLc3Qos>,
     #[serde(default)]
     pub context: CodecAudioContext,
+    /// Offer this preset as a selectable codec card on the device's Codecs
+    /// screen (and list it in the Developer LC3 "Custom presets" section).
+    #[serde(default)]
+    pub show_in_codecs: bool,
     /// Per-adapter result (adapter id -> verdict); local, cleared on export.
     #[serde(default)]
     pub verdicts: std::collections::BTreeMap<String, CustomPresetVerdict>,
+}
+
+/// A file/name-safe token: ASCII alphanumerics, '-' and '_' kept, every other
+/// run collapsed to one '_'; empty -> "x". Matches the core's preset-file
+/// sanitiser closely enough for a stable, unique carrier key.
+fn sanitize_token(s: &str) -> String {
+    let mut out = String::new();
+    let mut last_us = false;
+    for c in s.trim().chars() {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            out.push(c.to_ascii_lowercase());
+            last_us = false;
+        } else if !last_us {
+            out.push('_');
+            last_us = true;
+        }
+    }
+    let t = out.trim_matches('_').to_string();
+    if t.is_empty() { "x".into() } else { t }
+}
+
+/// The planner-table name a "show in codecs" preset is registered under, so a
+/// profile's `le_preset` can select it as the device's codec. Globally unique
+/// per (device identity, preset name), and distinct from the tester's transient
+/// `lc3_custom` / `lc3_custom_mic` carriers. Core and UI compute it identically.
+pub fn custom_preset_carrier(device: &str, name: &str) -> String {
+    format!("lc3_user_{}_{}", sanitize_token(device), sanitize_token(name))
+}
+
+/// The microphone carrier for a duplex "show in codecs" preset.
+pub fn custom_preset_mic_carrier(device: &str, name: &str) -> String {
+    format!("{}_mic", custom_preset_carrier(device, name))
 }
 
 /// The adapter a scan ran on: VID:PID, the chip's name and the Windows
@@ -3797,6 +3848,11 @@ pub struct Snapshot {
     /// Empty: a core before the catalogue.
     #[serde(default)]
     pub codec_catalogue: Vec<CodecCard>,
+    /// The "show in codecs" custom LC3 presets (all devices): offered as
+    /// selectable codec cards and listed in the Developer LC3 section.
+    /// Updated by `Event::CustomCodecs` when a preset is saved or deleted.
+    #[serde(default)]
+    pub custom_codecs: Vec<CustomCodecPreset>,
 }
 
 /// Headphones that have worked without trouble (Snapshot.works_report)
@@ -4622,6 +4678,9 @@ pub enum Event {
     },
     /// Boxed: by far the largest event
     Settings(Box<Settings>),
+    /// The "show in codecs" custom LC3 presets changed (a preset saved, deleted,
+    /// or its flag toggled).
+    CustomCodecs(Vec<CustomCodecPreset>),
     Update(UpdateState),
     /// Subscription (diag.subscribe link)
     Link(LinkSample),
@@ -8029,6 +8088,7 @@ mod tests {
             tray_menu: None,
             tray: false,
             codec_catalogue: vec![CodecCard { id: "sbc".into(), ..Default::default() }],
+            custom_codecs: Vec::new(),
         })
         .unwrap();
         snap.as_object_mut().unwrap().remove("le_scanning");
@@ -8269,7 +8329,8 @@ mod tests {
             r#""volume_sync":"auto","volume_device_id":"","volume_device_name":"","max_media_payload":1023,"#,
             r#""le_audio":false,"hearing_aid":false,"hearing_aid_beside":"","hearing_aid_delay_ms":0,"#,
             r#""hearing_aid_volume":-20,"le_low_latency":false,"le_game":false,"mic_gain_db":0,"le_preset":"","#,
-            r#""le_call_preset":"","le_call_game":false,"le_mic_preset":"","le_swap_channels":false,"#,
+            r#""le_call_preset":"","le_call_game":false,"le_mic_preset":"","le_custom":"","le_custom_mic":"","#,
+            r#""le_swap_channels":false,"#,
             r#""le_alone_channel":"","headset_mic":"off","mic_device_id":"","mic_device_name":"","#,
             r#""mic_muted":false,"mic_default_input":true,"voice_codec":"","mic_rate":0,"le_mic_side":"","#,
             r#""mic_processing":{"enabled":false,"gain_db":0,"suppression":0,"gate_db":-80,"compressor":0},"#,

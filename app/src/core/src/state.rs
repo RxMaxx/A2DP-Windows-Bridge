@@ -717,6 +717,8 @@ fn to_ipc_profile(p: &CoreProfile, legacy: u16) -> Profile {
         le_call_preset: p.le_call_preset.clone(),
         le_call_game: p.le_call_game,
         le_mic_preset: p.le_mic_preset.clone(),
+        le_custom: p.le_custom.clone(),
+        le_custom_mic: p.le_custom_mic.clone(),
         le_swap_channels: p.le_swap_channels,
         le_alone_channel: p.le_alone_channel.clone(),
         headset_mic: p.headset_mic.clone(),
@@ -921,6 +923,8 @@ fn merge_profile(base: Option<&CoreProfile>, p: &Profile) -> CoreProfile {
     c.le_call_preset = if p.le_audio { p.le_call_preset.trim().to_owned() } else { String::new() };
     c.le_call_game = p.le_audio && p.le_call_game;
     c.le_mic_preset = if p.le_audio { p.le_mic_preset.trim().to_owned() } else { String::new() };
+    c.le_custom = if p.le_audio { p.le_custom.trim().to_owned() } else { String::new() };
+    c.le_custom_mic = if p.le_audio { p.le_custom_mic.trim().to_owned() } else { String::new() };
     c.le_swap_channels = p.le_swap_channels;
     c.le_alone_channel = bluecaster_core::le_channels::saved_key(&p.le_alone_channel);
     // Normalized: anything but "on" / "auto" is "off"
@@ -1117,6 +1121,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             le_game_context: s.dev_debug.le_game_context,
             le_mic_game_any_chip: s.dev_debug.le_mic_game_any_chip,
             le_game_mode: s.dev_debug.le_game_mode,
+            le_custom_presets: s.dev_debug.le_custom_presets,
             le_game_flush_timeout: s.dev_debug.le_game_flush_timeout,
             le_game_presentation_ms: s.dev_debug.le_game_presentation_ms,
             le_mic_retry_same_link: s.dev_debug.le_mic_retry_same_link,
@@ -1237,6 +1242,7 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.le_game_context = b.le_game_context;
     d.le_mic_game_any_chip = b.le_mic_game_any_chip;
     d.le_game_mode = b.le_game_mode;
+    d.le_custom_presets = b.le_custom_presets;
     d.le_game_flush_timeout = b.le_game_flush_timeout;
     d.le_game_presentation_ms = b.le_game_presentation_ms;
     d.le_mic_retry_same_link = b.le_mic_retry_same_link;
@@ -1460,6 +1466,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         le_game_context: s.dev_debug.le_game_context,
         le_mic_game_any_chip: s.dev_debug.le_mic_game_any_chip,
         le_game_mode: s.dev_debug.le_game_mode,
+        le_custom_presets: s.dev_debug.le_custom_presets,
         le_game_flush_timeout: s.dev_debug.le_game_flush_timeout.min(8),
         le_game_presentation_ms: s.dev_debug.le_game_presentation_ms.min(40),
         le_mic_retry_same_link: s.dev_debug.le_mic_retry_same_link,
@@ -3873,6 +3880,8 @@ impl CoreState {
             tray: false,
             tray_menu: None,
             codec_catalogue: bluecaster_core::codec_catalogue::catalogue(),
+            // Filled right after construction by rebuild_custom_presets.
+            custom_codecs: Vec::new(),
             sink: None,
             le_sink: None,
             outputs: Vec::new(),
@@ -3953,6 +3962,9 @@ impl CoreState {
             balloon,
         });
         state.update_tray();
+        // Register the "show in codecs" custom presets so a device whose saved
+        // profile selected one resolves its carrier on the first connection.
+        state.rebuild_custom_presets(&[]);
         // A read of the driver packages that ends later (the first after
         // Windows started takes a while) can name unlisted adapters' chips:
         // the list anew then, through the state's own events
@@ -4155,6 +4167,7 @@ impl CoreState {
                     s.active_profile = active_profile.clone();
                 }
                 Event::Settings(x) => s.settings = (**x).clone(),
+                Event::CustomCodecs(v) => s.custom_codecs = v.clone(),
                 Event::Update(u) => s.update = u.clone(),
                 Event::Capture(c) => s.capture = c.clone(),
                 Event::V1Running(b) => s.v1_running = *b,
@@ -10371,12 +10384,15 @@ impl CoreState {
                 preset.device = bluecaster_core::codec_test::identity_key(&device);
                 bluecaster_core::codec_custom::save(&self.config_dir(), &preset)
                     .map_err(|_| err("codec_test.custom_failed", "error.codec_test_custom"))?;
+                // A saved preset may have gained or lost "show in codecs".
+                self.rebuild_custom_presets(&[]);
                 Ok(Value::Null)
             }
             Method::CodecTestCustomDelete { device, name } => {
                 self.developer_only()?;
                 bluecaster_core::codec_custom::delete(&self.config_dir(), &device, &name)
                     .map_err(|_| err("codec_test.custom_failed", "error.codec_test_custom"))?;
+                self.rebuild_custom_presets(&[]);
                 Ok(Value::Null)
             }
             Method::CodecTestCustomMark { device, name, sink, mic } => {
@@ -10815,6 +10831,44 @@ impl CoreState {
         Ok(())
     }
 
+    /// Register the "show in codecs" custom presets into the stream planner's
+    /// table under their stable carrier names (`ipc::custom_preset_carrier`), so
+    /// a profile whose `le_preset` names one selects it as the device's codec —
+    /// the same name-resolution the tester's transient force uses, made durable.
+    /// `extra` entries (the tester's `lc3_custom` / `lc3_custom_mic` force) ride
+    /// on top, since `bt_api::tuning::set_custom_presets` replaces the one global
+    /// table wholesale. Inert until a profile references a carrier.
+    fn rebuild_custom_presets(&self, extra: &[bt_api::tuning::CustomPreset]) {
+        let spec = |name: String, q: &ipc::CustomLc3Qos| bt_api::tuning::CustomPreset {
+            name,
+            rate_hz: q.rate_hz,
+            frame_us: q.frame_us,
+            octets: q.octets,
+            rtn: q.rtn,
+            max_transport_latency_ms: q.max_transport_latency_ms,
+            presentation_delay_us: q.presentation_delay_us,
+        };
+        let mut all: Vec<bt_api::tuning::CustomPreset> = Vec::new();
+        let mut marked: Vec<ipc::CustomCodecPreset> = Vec::new();
+        for p in bluecaster_core::codec_custom::load_all(&self.config_dir()) {
+            if !p.show_in_codecs {
+                continue;
+            }
+            all.push(spec(ipc::custom_preset_carrier(&p.device, &p.name), &p.sink));
+            if p.duplex {
+                if let Some(m) = &p.mic {
+                    all.push(spec(ipc::custom_preset_mic_carrier(&p.device, &p.name), m));
+                }
+            }
+            marked.push(p);
+        }
+        all.extend_from_slice(extra);
+        bt_api::tuning::set_custom_presets(all);
+        // The UI (Codecs cards, Developer LC3 list) reads the marked set from the
+        // snapshot; keep it current.
+        self.publish(Event::CustomCodecs(marked));
+    }
+
     /// Codec tester, manual panel ("build any variant"): force a fully
     /// hand-built LC3 QoS. The sink and/or microphone direction streams at
     /// exactly the given rate, frame, octets, RTN, transport latency and
@@ -10849,7 +10903,10 @@ impl CoreState {
         if let Some(q) = &test.mic {
             customs.push(spec(MIC_NAME, q));
         }
-        bt_api::tuning::set_custom_presets(customs);
+        // The force entries ride on top of the persistently-registered "show in
+        // codecs" presets (one global table), so a running force and the
+        // device-codec selections coexist.
+        self.rebuild_custom_presets(&customs);
 
         let settings = self.service.settings();
         let dir = self.config_dir();

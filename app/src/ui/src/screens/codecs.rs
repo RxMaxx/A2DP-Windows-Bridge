@@ -620,6 +620,55 @@ fn device_macs(entries: &[&AudioEntry]) -> Vec<String> {
 /// A call codec's dialog: its own microphone adjustments and playback EQ
 /// while the microphone runs with it; switched off (the default), the
 /// device's apply, shown greyed out
+/// A custom preset's QoS as read-only rows (the gear dialog's body): rate,
+/// frame, octets, RTN, max transport latency, presentation delay.
+fn custom_qos_fields(q: &ipc::CustomLc3Qos, cx: &App) -> Vec<Div> {
+    let frame = if q.frame_us == 7_500 { "7.5 ms".to_string() } else { format!("{} ms", q.frame_us / 1000) };
+    let pd = if q.presentation_delay_us.is_multiple_of(1000) {
+        format!("{} ms", q.presentation_delay_us / 1000)
+    } else {
+        format!("{:.1} ms", q.presentation_delay_us as f32 / 1000.0)
+    };
+    vec![
+        ui::field(t("connection.sample_rate"), None, None, value_box(format!("{} Hz", q.rate_hz), cx), cx),
+        ui::field(t("ui.codec_test.m_frame"), None, None, value_box(frame, cx), cx),
+        ui::field(t("ui.codec_test.m_octets"), None, None, value_box(q.octets.to_string(), cx), cx),
+        ui::field(t("ui.codec_test.m_rtn"), None, None, value_box(q.rtn.to_string(), cx), cx),
+        ui::field(
+            t("ui.codec_test.m_mtl"),
+            None,
+            None,
+            value_box(format!("{} ms", q.max_transport_latency_ms), cx),
+            cx,
+        ),
+        ui::field(t("ui.codec_test.m_pd"), None, None, value_box(pd, cx), cx),
+    ]
+}
+
+/// The gear dialog body for a custom codec card: the sink QoS, the microphone
+/// QoS for a duplex, and the Audio Context — all read only.
+fn custom_settings_body(p: &ipc::CustomCodecPreset, cx: &App) -> AnyElement {
+    let heading = |text: String, cx: &App| {
+        div().text_size(theme::FS_SMALL).text_color(cx.palette().text_3).child(SharedString::from(text))
+    };
+    let mut col = div().flex().flex_col().gap(theme::S3);
+    if p.duplex {
+        col = col.child(heading(t("ui.codecs.custom_sink"), cx));
+    }
+    col = col.children(custom_qos_fields(&p.sink, cx));
+    if let Some(m) = p.mic.as_ref().filter(|_| p.duplex) {
+        col = col.child(heading(t("ui.codecs.custom_mic"), cx)).children(custom_qos_fields(m, cx));
+    }
+    col.child(ui::field(
+        t("ui.codecs.custom_context"),
+        None,
+        None,
+        value_box(t(crate::screens::codec_test::context_key(p.context)), cx),
+        cx,
+    ))
+    .into_any_element()
+}
+
 fn call_section(weak: WeakEntity<DeviceCodecs>, card: &'static str, e: &AudioEntry, shown: &Profile, cx: &App) -> Div {
     type Edit = Box<dyn FnOnce(&mut Profile)>;
     type Save = Rc<dyn Fn(Edit, &mut App) -> Task<bool>>;
@@ -901,6 +950,9 @@ pub struct DeviceCodecs {
     /// Codecs decides and keeps what was chosen by hand
     fold: Option<bool>,
     codecs: WeakEntity<Codecs>,
+    /// The device's "show in codecs" custom LC3 presets (from the snapshot,
+    /// filtered to this device), shown as selectable cards after Game Mode.
+    custom: Vec<ipc::CustomCodecPreset>,
 }
 
 impl DeviceCodecs {
@@ -946,6 +998,7 @@ impl DeviceCodecs {
             _twin_changed: None,
             fold: None,
             codecs,
+            custom: Vec::new(),
         };
         this.on_core(cx);
         this
@@ -979,6 +1032,7 @@ impl DeviceCodecs {
             self.drag_order = None;
         }
         let mic = mic_view(snap, &e);
+        let customs = Self::device_customs(snap, &e);
         if self.reopening.is_some() {
             // A classic stream stays while its call link opens again: gone, it stopped
             if !e.le_audio && !mic.ours {
@@ -1000,6 +1054,14 @@ impl DeviceCodecs {
         }
         self.last_auto = Some(auto);
         self.current = Some(e);
+        self.custom = customs;
+    }
+
+    /// The device's "show in codecs" custom presets, from the snapshot
+    /// (`custom_codecs`, kept current by `Event::CustomCodecs`), filtered to
+    /// this device — only while the Developer LC3 "Custom presets" switch is on.
+    fn device_customs(snap: &ipc::Snapshot, e: &AudioEntry) -> Vec<ipc::CustomCodecPreset> {
+        ui_model::view::codecs::device_customs(snap, e)
     }
 
     fn locked(&self, cx: &App) -> bool {
@@ -1955,12 +2017,104 @@ impl DeviceCodecs {
                 .map(|(c, s)| (c, s, false))
                 .collect()
         };
-        let picked = if chosen { picked } else { String::new() };
+        // A marked custom preset chosen as the device's codec: its carrier is
+        // the profile's `le_custom` (its own field, not LC3's `le_preset`). Then
+        // no standard LC3 card is highlighted (the custom card carries it).
+        let custom_picked = e
+            .le_audio
+            .then(|| self.custom.iter().find(|p| shown.le_custom == ipc::custom_preset_carrier(&p.device, &p.name)))
+            .flatten()
+            .map(|p| p.name.clone());
+        let picked = if chosen && custom_picked.is_none() { picked } else { String::new() };
         // LE Audio: LC3 or its low latency configuration, from the device's
         // next connection, under Auto-select too; the call codec only with
         // Auto-select off (issue #86)
         let read_only = !e.le_audio && auto;
-        self.fixed_cells("main", &cards, &picked, read_only, Some(pick), Some(on_locked), drag, cx)
+        let mut cells = self.fixed_cells("main", &cards, &picked, read_only, Some(pick), Some(on_locked), drag, cx);
+        // The device's "show in codecs" custom presets come after Game Mode.
+        if e.le_audio && !hearing_aid && !self.custom.is_empty() {
+            cells.extend(self.custom_cells(chosen, custom_picked.as_deref(), cx));
+        }
+        cells
+    }
+
+    /// The selectable cards for the device's "show in codecs" custom presets:
+    /// the card body selects (applies) the preset as the device's codec, the
+    /// gear shows its parameters and an Edit button. `picked` is the marked
+    /// preset currently chosen (its card shown selected).
+    fn custom_cells(&mut self, chosen: bool, picked: Option<&str>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let locked = self.locked(cx);
+        let weak = cx.entity().downgrade();
+        self.custom
+            .iter()
+            .map(|p| {
+                let name = p.name.clone();
+                let spec = CardSpec { id: "custom", name: name.clone().into(), bars: None };
+                let state = CardState {
+                    selected: chosen && picked == Some(name.as_str()),
+                    disabled: locked,
+                    ..CardState::default()
+                };
+                let (w1, w2) = (weak.clone(), weak.clone());
+                let (n1, n2) = (name.clone(), name.clone());
+                let actions = CardActions {
+                    on_pick: Rc::new(move |_, cx| {
+                        let n = n1.clone();
+                        let _ = w1.update(cx, |this, cx| this.pick_custom(n, cx));
+                    }),
+                    on_read_only: Rc::new(|_, _, _| {}),
+                    on_settings: Rc::new(move |window, cx| {
+                        let n = n2.clone();
+                        let _ = w2.update(cx, |this, cx| this.open_custom_fixed(n, window, cx));
+                    }),
+                    on_move: None,
+                };
+                codec_card(format!("custom-{}-{name}", self.key).into(), &spec, state, actions, None, None, cx)
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// Select (apply) a marked custom preset as the device's LE codec: its
+    /// carriers go in the profile's own `le_custom` / `le_custom_mic` (not LC3's
+    /// `le_preset`, so the standard cards keep their settings), clearing Game
+    /// Mode and the low-latency card. The core resolves the carrier from the
+    /// registered "show in codecs" presets.
+    fn pick_custom(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(p) = self.custom.iter().find(|p| p.name == name).cloned() else { return };
+        let sink = ipc::custom_preset_carrier(&p.device, &p.name);
+        let mic = if p.duplex && p.mic.is_some() {
+            ipc::custom_preset_mic_carrier(&p.device, &p.name)
+        } else {
+            String::new()
+        };
+        self.save_le(
+            move |pr, _| {
+                pr.le_custom = sink.clone();
+                pr.le_custom_mic = mic.clone();
+                pr.le_low_latency = false;
+                pr.le_game = false;
+                pr.mic_rate = 0;
+            },
+            cx,
+        );
+    }
+
+    /// A custom preset card's "...": its QoS (sink, and microphone for a duplex)
+    /// read only, its Audio Context, and an Edit button (the dialog's confirm)
+    /// that opens the Codec tester on this device with the preset loaded.
+    fn open_custom_fixed(&self, name: String, window: &mut Window, cx: &mut App) {
+        let Some(p) = self.custom.iter().find(|p| p.name == name).cloned() else { return };
+        let title = t!("ui.profile.codec_settings", p.name.clone());
+        let device = p.device.clone();
+        let edit_name = p.name.clone();
+        dialog::ask(
+            Question::new(title).confirm(t("ui.codec_test.menu_edit")).cancel(t("modal.close")),
+            move |_, cx| custom_settings_body(&p, cx),
+            move |_, cx| app::open_codec_test(device.clone(), Some(edit_name.clone()), cx),
+            window,
+            cx,
+        );
     }
 
     /// LE Audio without an adapter known to have it: why

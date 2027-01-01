@@ -237,6 +237,15 @@ pub struct Profile {
     /// LE Audio: these headphones' microphone preset; empty: Auto
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub le_mic_preset: String,
+    /// LE Audio: the chosen custom preset's sink carrier (a "show in codecs"
+    /// preset applied as the device's codec); empty: none. Independent of
+    /// `le_preset`/`le_low_latency`/`le_game`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub le_custom: String,
+    /// LE Audio: the chosen custom preset's microphone carrier for a duplex;
+    /// empty: sink-only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub le_custom_mic: String,
     /// LE Audio: left and right swapped (written only when on); a change
     /// takes effect while it streams
     #[serde(default, skip_serializing_if = "is_false")]
@@ -374,6 +383,8 @@ impl Default for Profile {
             le_call_preset: String::new(),
             le_call_game: false,
             le_mic_preset: String::new(),
+            le_custom: String::new(),
+            le_custom_mic: String::new(),
             le_swap_channels: false,
             le_alone_channel: String::new(),
             headset_mic: headset_off(),
@@ -763,6 +774,8 @@ impl Profile {
             le_call_preset: new.le_call_preset.clone(),
             le_call_game: new.le_call_game,
             le_mic_preset: new.le_mic_preset.clone(),
+            le_custom: new.le_custom.clone(),
+            le_custom_mic: new.le_custom_mic.clone(),
             le_mic_side: new.le_mic_side.clone(),
             mic_rate: new.mic_rate,
             ..self.clone()
@@ -1012,6 +1025,17 @@ impl Profile {
                 if self.le_game {
                     return crate::le_request::LeRequest {
                         preferred_preset: Some(le_audio::presets::GAME.into()),
+                        mic_side,
+                        ..crate::le_request::LeRequest::default()
+                    };
+                }
+                // A custom "show in codecs" preset chosen: its own carriers
+                // (registered in the custom-preset table), independent of the
+                // standard LC3 cards' presets and of low latency / Game Mode.
+                if !self.le_custom.is_empty() {
+                    return crate::le_request::LeRequest {
+                        preferred_preset: Some(self.le_custom.clone()),
+                        preferred_mic_preset: (!self.le_custom_mic.is_empty()).then(|| self.le_custom_mic.clone()),
                         mic_side,
                         ..crate::le_request::LeRequest::default()
                     };

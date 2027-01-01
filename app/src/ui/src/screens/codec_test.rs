@@ -138,6 +138,9 @@ struct ManualTest {
     mic_preset: String,
     context: CodecAudioContext,
     suppress_classic: bool,
+    /// Offer this saved preset as a selectable codec card on the device's
+    /// Codecs screen (persisted on the `CustomCodecPreset`).
+    show_in_codecs: bool,
 }
 
 impl Default for ManualTest {
@@ -159,6 +162,7 @@ impl Default for ManualTest {
             mic_preset: String::new(),
             context: CodecAudioContext::Auto,
             suppress_classic: false,
+            show_in_codecs: false,
         }
     }
 }
@@ -700,6 +704,17 @@ impl CodecTest {
         if le.preset.is_empty() {
             return None;
         }
+        // A "show in codecs" custom preset streams under its own carrier id
+        // (`lc3_user_…`); show the preset's own name instead of the raw carrier.
+        let label_of = |id: &str| -> String {
+            snap.custom_codecs
+                .iter()
+                .find(|p| {
+                    ipc::custom_preset_carrier(&p.device, &p.name) == id
+                        || ipc::custom_preset_mic_carrier(&p.device, &p.name) == id
+                })
+                .map_or_else(|| id.to_string(), |p| p.name.clone())
+        };
         // FMA120 (FlooCast) notation: the Codec-in-Use string, then the applied
         // preset names for our own reference.
         if self.fma_notation {
@@ -726,10 +741,10 @@ impl CodecTest {
             let mut line = format!(
                 "LC3 @ {rate}kHz {kbps} kbps   ·   FMA120 {path} ms   ·   real ≤ {bound} ms   ·   {}: {}",
                 t("ui.codec_test.m_sink"),
-                le.preset,
+                label_of(&le.preset),
             );
             if !le.mic_preset.is_empty() {
-                line.push_str(&format!(", {}: {}", t("ui.codec_test.m_mic"), le.mic_preset));
+                line.push_str(&format!(", {}: {}", t("ui.codec_test.m_mic"), label_of(&le.mic_preset)));
             }
             return Some(line);
         }
@@ -744,7 +759,7 @@ impl CodecTest {
         let mut line = format!(
             "{}: {}{} · {} · {} B / {} kbps · pd {} ms",
             t("ui.codec_test.m_sink"),
-            le.preset,
+            label_of(&le.preset),
             std(le.frame_us, le.octets, &le.preset),
             frame_ms_label(le.frame_us as u16),
             le.octets,
@@ -755,7 +770,7 @@ impl CodecTest {
             line.push_str(&format!(
                 "    +    {}: {}{} · {} · {} B / {} kbps",
                 t("ui.codec_test.m_mic"),
-                le.mic_preset,
+                label_of(&le.mic_preset),
                 std(le.mic_frame_us, le.mic_octets, &le.mic_preset),
                 frame_ms_label(le.mic_frame_us as u16),
                 le.mic_octets,
@@ -860,7 +875,9 @@ impl CodecTest {
         // negotiated stream, or its catalogue match by rate/frame/octets (a
         // "lc3_custom…" label or empty is not a name).
         let custom = t("ui.codec_test.req_custom");
-        let named = |s: &str| (!s.is_empty() && !s.starts_with("lc3_custom")).then(|| s.to_string());
+        let named = |s: &str| {
+            (!s.is_empty() && !s.starts_with("lc3_custom") && !s.starts_with("lc3_user_")).then(|| s.to_string())
+        };
         // One direction: "label name" when requested and actual agree, else
         // "label requested→actual" — the arrow is within a single direction.
         let fmt_side = |label: &str, req: Option<String>, act: Option<String>| -> String {
@@ -1294,6 +1311,19 @@ impl CodecTest {
                         .on_click(cx.listener(|this, _, window, cx| this.import_preset(window, cx))),
                 )
         };
+        // Offer this preset as a selectable codec card on the device's Codecs
+        // screen; persisted on the preset, so it applies on the next Save.
+        let save_row = save_row.child(div().flex().items_center().child(ui::check(
+            "manual-show-in-codecs",
+            t("ui.codec_test.m_show_in_codecs"),
+            m.show_in_codecs,
+            self.device.is_empty() || busy,
+            cx.listener(|this, v: &bool, _, cx| {
+                this.manual.show_in_codecs = *v;
+                this.persist();
+                cx.notify();
+            }),
+        )));
         // The Audio Context and the save / import row share one line: the name
         // box and its buttons sit right after the context dropdown, wrapping
         // below it only when the panel is too narrow to hold both.
@@ -1398,6 +1428,51 @@ impl CodecTest {
                     cx.notify();
                 });
             }
+        })
+        .detach();
+    }
+
+    /// Another screen (the Codecs card's Edit, or the Developer "Custom presets"
+    /// New) asked the tester to open for a device: select it, reload its custom
+    /// presets, then — once they are in — load `edit` for editing or start a
+    /// fresh preset (clear edit mode and the name box). Loading after the list
+    /// arrives avoids racing the async fetch.
+    pub fn open_for(&mut self, device: String, edit: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let device = device.trim().to_uppercase();
+        if !device.is_empty() && !self.device.eq_ignore_ascii_case(&device) {
+            self.device = device;
+            self.selected = None;
+            // Fill the tree for a device not seen yet; otherwise it just redraws.
+            if !self.busy && self.scans().is_none() {
+                self.scan(CodecScanMode::Declared, cx);
+            }
+        }
+        if self.device.is_empty() {
+            self.customs.clear();
+            if edit.is_none() {
+                self.cancel_edit(window, cx);
+                self.manual.show_in_codecs = false;
+            }
+            self.persist();
+            cx.notify();
+            return;
+        }
+        let dev = self.device.clone();
+        let task = app::request::<Vec<ipc::CustomCodecPreset>>(Method::CodecTestCustomList { device: dev }, cx);
+        cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
+            let list = task.await.unwrap_or_default();
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.customs = list;
+                match &edit {
+                    Some(name) => this.load_custom_for_edit(name.clone(), window, cx),
+                    None => {
+                        this.cancel_edit(window, cx);
+                        this.manual.show_in_codecs = false;
+                    }
+                }
+                this.persist();
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -1539,6 +1614,7 @@ impl CodecTest {
             sink,
             mic,
             context: m.context,
+            show_in_codecs: m.show_in_codecs,
             verdicts: BTreeMap::new(),
         };
         let device = self.device.clone();
@@ -1681,6 +1757,7 @@ impl CodecTest {
             self.manual.mic_preset.clear();
         }
         self.manual.context = p.context;
+        self.manual.show_in_codecs = p.show_in_codecs;
         self.sink_filled = FieldMask::default();
         self.mic_filled = FieldMask::default();
         self.editing = Some(name.clone());
@@ -1849,6 +1926,7 @@ impl CodecTest {
             sink,
             mic: mic_qos,
             context,
+            show_in_codecs: false,
             verdicts: BTreeMap::new(),
         };
         let device = self.device.clone();
@@ -2214,7 +2292,7 @@ fn verdict_key(v: CodecVerdict) -> &'static str {
 }
 
 /// The i18n key of an Audio Context's name (the branch selector and label).
-fn context_key(ctx: CodecAudioContext) -> &'static str {
+pub(crate) fn context_key(ctx: CodecAudioContext) -> &'static str {
     match ctx {
         CodecAudioContext::Auto => "ui.codec_test.context_auto",
         CodecAudioContext::Unspecified => "ui.codec_test.context_unspecified",

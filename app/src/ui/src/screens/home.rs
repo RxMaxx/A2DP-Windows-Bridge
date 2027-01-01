@@ -836,27 +836,47 @@ pub fn codec_picker(entry: &AudioEntry, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// LE Audio: LC3 or LC3 LL; saved on the device's profile (a stream running starts again with it)
+/// LE Audio: LC3 or LC3 LL, then the "show in codecs" custom presets (the same
+/// ones the Codecs screen lists); saved on the device's profile (a stream
+/// running starts again with it). A custom preset carries its own
+/// `le_custom` / `le_custom_mic` — the mic side (a duplex preset) applies with
+/// it, so a live microphone follows the chosen preset too.
 fn le_codec_picker(entry: &AudioEntry, cx: &App) -> AnyElement {
     let Some(snap) = app::core(cx).read(cx).snap() else { return div().into_any_element() };
     let shown = ui_model::view::codecs::shown_profile(snap, entry);
-    let value = ui_model::le_presets::card_of(&shown);
+    let customs = ui_model::view::codecs::device_customs(snap, entry);
+    let card = ui_model::le_presets::card_of(&shown);
+    // The chosen value is a custom carrier when the profile names one (its own
+    // `le_custom`, independent of the standard cards), else the standard card.
+    let custom_value = (!shown.le_custom.is_empty())
+        .then(|| {
+            customs
+                .iter()
+                .find(|p| shown.le_custom == ipc::custom_preset_carrier(&p.device, &p.name))
+                .map(|p| ipc::custom_preset_carrier(&p.device, &p.name))
+        })
+        .flatten();
+    let value: String = custom_value.unwrap_or_else(|| card.to_string());
     let label = |id: &str| match id {
         "lc3_ll" => t("codec.lc3_ll"),
         "game" => t("codec.le_game"),
         _ => t("ui.codec.lc3"),
     };
     let off = ui_model::profile::device_modes(&snap.settings, &entry.address).codecs_off;
-    let choices = model::LE_CHOICES
-        .iter()
-        .filter(|id| {
-            *id == &value
-                || (!off.iter().any(|o| o == *id) && ui_model::le_presets::card_offered(&snap.settings, id, value))
-        })
-        .map(|id| ui::Choice::new(*id, label(id)))
-        .collect();
+    let mut choices: Vec<ui::Choice<String>> = Vec::new();
+    for id in model::LE_CHOICES {
+        let offered = id == card
+            || (!off.iter().any(|o| o.as_str() == id) && ui_model::le_presets::card_offered(&snap.settings, id, card));
+        if offered {
+            choices.push(ui::Choice::new(id.to_string(), label(id)));
+        }
+    }
+    for p in &customs {
+        choices.push(ui::Choice::new(ipc::custom_preset_carrier(&p.device, &p.name), p.name.clone()));
+    }
     let busy = codec_saving(&entry.key, None) || settling(cx);
     let entry = entry.clone();
+    let customs = Rc::new(customs);
     div()
         .flex()
         .flex_col()
@@ -868,14 +888,22 @@ fn le_codec_picker(entry: &AudioEntry, cx: &App) -> AnyElement {
             &value,
             choices,
             busy,
-            move |id: &&'static str, _, cx| choose_le(&entry, id, cx),
+            move |id: &String, _, cx| {
+                if let Some(p) = customs.iter().find(|p| ipc::custom_preset_carrier(&p.device, &p.name) == *id) {
+                    choose_le_custom(&entry, p, cx);
+                } else if let Some(card) = model::LE_CHOICES.iter().copied().find(|c| *c == id.as_str()) {
+                    choose_le(&entry, card, cx);
+                }
+            },
         ))
         .into_any_element()
 }
 
 fn choose_le(entry: &AudioEntry, id: &'static str, cx: &mut App) {
     let Some(snap) = app::core(cx).read(cx).snap().cloned() else { return };
-    if ui_model::le_presets::card_of(&ui_model::view::codecs::shown_profile(&snap, entry)) == id {
+    let shown = ui_model::view::codecs::shown_profile(&snap, entry);
+    // Already on this card, with no custom preset to clear: nothing to do.
+    if ui_model::le_presets::card_of(&shown) == id && shown.le_custom.is_empty() {
         return;
     }
     let running = model::codec_restarts(&snap, entry);
@@ -886,6 +914,49 @@ fn choose_le(entry: &AudioEntry, id: &'static str, cx: &mut App) {
         let ok = cx
             .update(|cx| {
                 crate::screens::codecs::save_entry(&entry, move |p| ui_model::le_presets::choose_card(p, id), cx)
+            })
+            .await
+            .is_some();
+        codec_saving(&entry.key, Some(false));
+        cx.update(|cx| {
+            if ok && running {
+                settle(cx);
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+/// Apply a "show in codecs" custom preset from the tray/flyout codec list: its
+/// own `le_custom` / `le_custom_mic` carriers (a duplex preset's mic applies
+/// too), clearing Game Mode and the low-latency card, like the Codecs screen.
+fn choose_le_custom(entry: &AudioEntry, p: &ipc::CustomCodecPreset, cx: &mut App) {
+    let Some(snap) = app::core(cx).read(cx).snap().cloned() else { return };
+    let sink = ipc::custom_preset_carrier(&p.device, &p.name);
+    if ui_model::view::codecs::shown_profile(&snap, entry).le_custom == sink {
+        return;
+    }
+    let mic =
+        if p.duplex && p.mic.is_some() { ipc::custom_preset_mic_carrier(&p.device, &p.name) } else { String::new() };
+    let running = model::codec_restarts(&snap, entry);
+    codec_saving(&entry.key, Some(true));
+    cx.refresh_windows();
+    let entry = entry.clone();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let ok = cx
+            .update(|cx| {
+                crate::screens::codecs::save_entry(
+                    &entry,
+                    move |pr| {
+                        pr.le_custom = sink;
+                        pr.le_custom_mic = mic;
+                        pr.le_low_latency = false;
+                        pr.le_game = false;
+                        pr.mic_rate = 0;
+                    },
+                    cx,
+                )
             })
             .await
             .is_some();
@@ -919,11 +990,34 @@ fn dual_codec_picker(entry: &AudioEntry, dual: model::DualPicker, cx: &App) -> A
         };
         ui::Choice::new(Some(id.clone()), t(label)).group(le_group.clone())
     }));
-    if dual.value.is_none() {
+    // The "show in codecs" custom presets, below LE Audio's standard codecs, and
+    // the chosen value when the LE side's profile names one (its own `le_custom`).
+    let custom_value = {
+        let snap = app::core(cx).read(cx).snap();
+        let customs = snap.map(|s| ui_model::view::codecs::device_customs(s, &dual.le)).unwrap_or_default();
+        let custom_value = snap
+            .map(|s| ui_model::view::codecs::shown_profile(s, &dual.le))
+            .filter(|p| !p.le_custom.is_empty())
+            .and_then(|p| {
+                customs
+                    .iter()
+                    .find(|c| p.le_custom == ipc::custom_preset_carrier(&c.device, &c.name))
+                    .map(|c| ipc::custom_preset_carrier(&c.device, &c.name))
+            });
+        for p in &customs {
+            choices.push(
+                ui::Choice::new(Some(ipc::custom_preset_carrier(&p.device, &p.name)), p.name.clone())
+                    .group(le_group.clone()),
+            );
+        }
+        custom_value
+    };
+    if dual.value.is_none() && custom_value.is_none() {
         choices.insert(0, ui::Choice::new(None, t("ui.codec.none")).disabled(true));
     }
     let busy = codec_saving(&entry.key, None) || settling(cx);
-    let (entry, value) = (entry.clone(), dual.value.clone());
+    let value: Option<String> = custom_value.or_else(|| dual.value.clone());
+    let entry = entry.clone();
     let dual = Rc::new(dual);
     div()
         .flex()
@@ -949,7 +1043,7 @@ fn dual_codec_picker(entry: &AudioEntry, dual: model::DualPicker, cx: &App) -> A
 /// The other side: its codec saved there, the device's default mode
 /// switched, and the stream (if this device streams) started that way.
 pub(crate) fn choose_dual(entry: &AudioEntry, dual: &model::DualPicker, id: &str, cx: &mut App) {
-    let le = model::LE_CHOICES.contains(&id);
+    let le = model::LE_CHOICES.contains(&id) || id.starts_with("lc3_user_");
     if le == entry.le_audio && !le {
         return choose(entry, id, cx);
     }
@@ -961,7 +1055,31 @@ pub(crate) fn choose_dual(entry: &AudioEntry, dual: &model::DualPicker, id: &str
     cx.refresh_windows();
     let (entry, id) = (entry.clone(), id.to_owned());
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let saved = if le {
+        // A custom preset carries its own `le_custom` / `le_custom_mic` (a duplex
+        // preset applies the mic side too); a standard LE card uses `choose_card`.
+        let custom = snap.custom_codecs.iter().find(|p| ipc::custom_preset_carrier(&p.device, &p.name) == id).cloned();
+        let saved = if let Some(p) = custom {
+            let sink = ipc::custom_preset_carrier(&p.device, &p.name);
+            let mic = if p.duplex && p.mic.is_some() {
+                ipc::custom_preset_mic_carrier(&p.device, &p.name)
+            } else {
+                String::new()
+            };
+            cx.update(|cx| {
+                crate::screens::codecs::save_entry(
+                    &side,
+                    move |pr| {
+                        pr.le_custom = sink;
+                        pr.le_custom_mic = mic;
+                        pr.le_low_latency = false;
+                        pr.le_game = false;
+                        pr.mic_rate = 0;
+                    },
+                    cx,
+                )
+            })
+            .await
+        } else if le {
             let card = model::LE_CHOICES.into_iter().find(|c| *c == id).unwrap_or("lc3");
             cx.update(|cx| {
                 crate::screens::codecs::save_entry(&side, move |p| ui_model::le_presets::choose_card(p, card), cx)

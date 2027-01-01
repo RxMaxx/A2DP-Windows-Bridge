@@ -470,6 +470,14 @@ impl Developer {
             _subs: subs,
         };
         this.sync_packets(window, cx);
+        // Another screen (a Codecs card's Edit, the LC3 "Custom presets" New)
+        // leads here with the Codec tester open for a device: asked for before
+        // this screen was made, or while it shows.
+        cx.observe_in(&app::state(cx), window, |this, _, window, cx| this.open_asked_codec_test(window, cx)).detach();
+        let me = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            let _ = me.update(cx, |this, cx| this.open_asked_codec_test(window, cx));
+        });
         // For looking at one screen: open another tab first
         if let Some(name) = crate::demo::dev_tab() {
             let tool = |t| (Tab::Tools, Some(t));
@@ -570,6 +578,28 @@ impl Developer {
     fn select_tool(&mut self, tool: Option<Tool>, window: &mut Window, cx: &mut Context<Self>) {
         self.tool = tool;
         self.sync_tool(window, cx);
+        cx.notify();
+    }
+
+    /// Consume a one-shot "open the Codec tester for this device" request left
+    /// by another screen: show the tool (turning its dev feature on if it is
+    /// off, so it is offered), create it if needed, and hand it the request. The
+    /// tester entity is kept alive once made, so it shows on the next render even
+    /// if the feature flag only reaches the snapshot a cycle later.
+    fn open_asked_codec_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = app::state(cx).update(cx, |s, _| s.take_codec_test_open()) else { return };
+        let offered = self.settings(cx).map(|s| offered_tools(&s, cx).contains(&Tool::CodecTest)).unwrap_or(false);
+        if !offered {
+            app::save_settings(|s| s.dev_features.codec_test = true, cx);
+        }
+        self.tab = Tab::Tools;
+        self.tool = Some(Tool::CodecTest);
+        if self.codec_test.is_none() {
+            self.codec_test = Some(cx.new(|cx| CodecTest::new(window, cx)));
+        }
+        if let Some(ct) = self.codec_test.clone() {
+            ct.update(cx, |ct, cx| ct.open_for(open.device, open.edit, window, cx));
+        }
         cx.notify();
     }
 

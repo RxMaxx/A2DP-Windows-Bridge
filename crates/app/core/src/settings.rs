@@ -672,6 +672,10 @@ pub struct DevDebug {
     /// list it, as their own preset; only in a build with the le-game-codec
     /// feature (the setting does nothing otherwise)
     pub le_game_mode: bool,
+    /// Custom LC3 presets marked "show in codecs" are offered as selectable
+    /// codec cards on the Codecs screen, and listed in the Developer LC3
+    /// "Custom presets" section
+    pub le_custom_presets: bool,
     /// Game Mode's flush timeout C->P: the ISO intervals an SDU may be sent
     /// in (1..=8); 0: the default (bt_api::tuning::GAME_FLUSH_TIMEOUT_DEFAULT)
     pub le_game_flush_timeout: u8,
@@ -729,6 +733,7 @@ impl Default for DevDebug {
             le_mic_game_any_chip: false,
             le_mic_retry_same_link: false,
             le_game_mode: false,
+            le_custom_presets: false,
             le_game_flush_timeout: 0,
             le_game_presentation_ms: 0,
         }

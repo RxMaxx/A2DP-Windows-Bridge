@@ -43,6 +43,18 @@ pub fn shown_profile(snap: &Snapshot, entry: &AudioEntry) -> Profile {
     entry.profile.clone().unwrap_or_else(|| crate::profile::device_base(&entry.device, &snap.profiles))
 }
 
+/// The "show in device codecs" custom presets for this LE Audio device: those
+/// the user marked, under developer mode. The same ones that get a card on the
+/// Codecs screen also fill the tray/flyout codec list and the Developer list.
+pub fn device_customs(snap: &Snapshot, entry: &AudioEntry) -> Vec<ipc::CustomCodecPreset> {
+    let want = snap.settings.developer_mode && snap.settings.dev_debug.le_custom_presets;
+    if want && entry.le_audio {
+        snap.custom_codecs.iter().filter(|p| p.device.eq_ignore_ascii_case(&entry.address)).cloned().collect()
+    } else {
+        Vec::new()
+    }
+}
+
 /// `values` differ from the profile's in the bitpools alone
 pub fn only_bitpools(p: &Profile, values: &CodecChoice) -> bool {
     p.quality == values.quality

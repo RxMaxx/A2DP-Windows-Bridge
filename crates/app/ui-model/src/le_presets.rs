@@ -167,6 +167,9 @@ pub fn choose_card(p: &mut Profile, id: &str) {
     p.le_low_latency = id == "lc3_ll";
     p.le_game = id == "game";
     p.mic_rate = 0;
+    // A standard card leaves any custom codec behind.
+    p.le_custom.clear();
+    p.le_custom_mic.clear();
     // Game Mode chosen by its preset (the LC3 cards' Developer tab, before
     // its card): an LC3 card is LC3 again
     if !p.le_game && p.le_preset == GAME {

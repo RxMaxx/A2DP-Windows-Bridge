@@ -872,6 +872,8 @@ crossing! {
         le_call_preset => Crosses::Yes,
         le_call_game => Crosses::Yes,
         le_mic_preset => Crosses::Yes,
+        le_custom => Crosses::Yes,
+        le_custom_mic => Crosses::Yes,
         le_swap_channels => Crosses::Yes,
         le_alone_channel => Crosses::Yes,
         headset_mic => Crosses::Yes,

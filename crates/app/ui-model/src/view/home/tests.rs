@@ -89,6 +89,7 @@ fn snapshot() -> Snapshot {
         tray_menu: None,
         tray: false,
         codec_catalogue: Vec::new(),
+        custom_codecs: Vec::new(),
     }
 }
 

@@ -96,6 +96,15 @@ pub fn parse_route(text: &str) -> Route {
     Route { name, arg }
 }
 
+/// Another screen asked the Codec tester (under Developer) to open for a
+/// device: `edit = Some(name)` loads that custom preset for editing, `None`
+/// starts a fresh preset. Developer takes it once when it next renders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodecTestOpen {
+    pub device: String,
+    pub edit: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeKind {
     /// Done ("Copied")
@@ -121,6 +130,9 @@ pub struct AppState {
     /// Another screen asked for Settings' Updates tab: Settings opens it
     /// and takes this back
     settings_updates: bool,
+    /// Another screen asked the Codec tester to open for a device (edit a
+    /// custom preset, or start a new one): Developer opens it and takes this back
+    codec_test_open: Option<CodecTestOpen>,
     notice_timer: Option<Task<()>>,
     /// How the last set-up of the service failed
     /// (screens::service_addon::error_notice)
@@ -135,6 +147,7 @@ impl AppState {
             setup_active: false,
             add_device: false,
             settings_updates: false,
+            codec_test_open: None,
             notice_timer: None,
             service_error: None,
         }
@@ -148,6 +161,11 @@ impl AppState {
     /// Whether Settings' Updates tab was asked for, once
     pub fn take_settings_updates(&mut self) -> bool {
         std::mem::take(&mut self.settings_updates)
+    }
+
+    /// The Codec tester open request another screen left, once
+    pub fn take_codec_test_open(&mut self) -> Option<CodecTestOpen> {
+        self.codec_test_open.take()
     }
 
     pub fn navigate(&mut self, route: impl Into<Route>, cx: &mut Context<Self>) {
@@ -254,6 +272,17 @@ pub fn update_settings(cx: &mut App) {
     state(cx).update(cx, |s, cx| {
         s.settings_updates = true;
         s.route = RouteName::Settings.into();
+        cx.notify();
+    });
+}
+
+/// Developer's Codec tester, opened for a device: `edit = Some(name)` loads
+/// that custom preset for editing, `None` starts a fresh preset.
+pub fn open_codec_test(device: impl Into<String>, edit: Option<String>, cx: &mut App) {
+    let open = CodecTestOpen { device: device.into(), edit };
+    state(cx).update(cx, |s, cx| {
+        s.codec_test_open = Some(open);
+        s.route = RouteName::Developer.into();
         cx.notify();
     });
 }
