@@ -674,34 +674,66 @@ mod tests {
         s
     }
 
-    fn choose_second(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle) {
+    fn choose(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, entry: usize) {
         h.on(cx, w, |window, cx| window.click("device-switcher", cx));
-        let second = h.on(cx, w, |window, _| window.find_all("choice")[1].bounds().center());
-        h.on(cx, w, |window, cx| click_at(window, second, cx));
+        let at = h.on(cx, w, |window, _| window.find_all("choice")[entry].bounds().center());
+        h.on(cx, w, |window, cx| click_at(window, at, cx));
     }
 
     fn device_shown(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle) -> String {
         h.on(cx, w, |window, _| window.find("device-switcher").label().unwrap_or_default().to_owned())
     }
 
-    /// The device that did not answer is left for another one, which the big
-    /// button then connects (issue #1296)
+    /// The device that did not answer is left for another one, which
+    /// connects at once (issue #1296)
     #[gpui_kit::test]
     fn another_device_is_chosen_after_a_failed_connection(cx: &mut TestAppContext) {
         let mut h = Harness::start(cx, two_devices("error", "error.connect_no_answer"));
-        h.answer("profile.set_active", Answer::Ok(Value::Null));
         h.answer("stream.start", Answer::Ok(Value::Null));
         let (w, _) = h.open(cx, |window, cx| cx.new(|cx| Flyout::new(window, cx)));
         assert!(device_shown(&mut h, cx, w).ends_with("Off"));
-        choose_second(&mut h, cx, w);
-        assert_eq!(h.calls("profile.set_active"), [json!({"name": "On"})]);
-        assert!(h.calls("stream.start").is_empty(), "chosen, not connected yet, as with nothing streaming");
-        // What the core makes of it (CoreState::leave_failed_stream)
+        choose(&mut h, cx, w, 1);
+        assert_eq!(h.calls("stream.start"), [json!({"profile": "On"})]);
+        assert!(h.calls("profile.set_active").is_empty(), "stream.start makes it the active one");
+        // What the core makes of it (CoreState::begin_stream)
         h.edit(cx, |s| {
             s["active_profile"] = "On".into();
-            s["stream"] = json!({"state": "idle", "message": {"key": "status.ready", "args": []}});
+            s["stream"] = json!({"state": "connecting", "message": {"key": "status.initializing", "args": []},
+                "profile": "On"});
         });
         assert!(device_shown(&mut h, cx, w).ends_with("On"));
+    }
+
+    /// The device that did not answer, chosen again, is tried again. One
+    /// that connects or streams is left alone.
+    #[gpui_kit::test]
+    fn the_device_that_failed_is_tried_again_when_chosen_again(cx: &mut TestAppContext) {
+        for (state, message, calls) in [
+            ("error", "error.connect_no_answer", vec![json!({"profile": "Off"})]),
+            ("connecting", "status.connecting", vec![]),
+            ("streaming", "status.connected", vec![]),
+        ] {
+            let mut h = Harness::start(cx, two_devices(state, message));
+            h.answer("stream.start", Answer::Ok(Value::Null));
+            let (w, _) = h.open(cx, |window, cx| cx.new(|cx| Flyout::new(window, cx)));
+            choose(&mut h, cx, w, 0);
+            assert_eq!(h.calls("stream.start"), calls, "{state}");
+            assert!(h.calls("profile.set_active").is_empty(), "{state}");
+        }
+    }
+
+    /// With nothing streaming and nothing failed, a device is only chosen:
+    /// the big button connects it
+    #[gpui_kit::test]
+    fn another_device_is_only_chosen_while_idle(cx: &mut TestAppContext) {
+        let mut h = Harness::start(cx, two_devices("idle", "status.ready"));
+        h.answer("profile.set_active", Answer::Ok(Value::Null));
+        h.answer("stream.start", Answer::Ok(Value::Null));
+        let (w, _) = h.open(cx, |window, cx| cx.new(|cx| Flyout::new(window, cx)));
+        choose(&mut h, cx, w, 1);
+        assert_eq!(h.calls("profile.set_active"), [json!({"name": "On"})]);
+        assert!(h.calls("stream.start").is_empty());
+        h.edit(cx, |s| s["active_profile"] = "On".into());
         h.on(cx, w, |window, cx| window.click("connect", cx));
         assert_eq!(h.calls("stream.start"), [json!({"profile": "On"})]);
     }
@@ -714,7 +746,7 @@ mod tests {
             let mut h = Harness::start(cx, two_devices(state, message));
             h.answer("stream.start", Answer::Ok(Value::Null));
             let (w, _) = h.open(cx, |window, cx| cx.new(|cx| Flyout::new(window, cx)));
-            choose_second(&mut h, cx, w);
+            choose(&mut h, cx, w, 1);
             assert_eq!(h.calls("stream.start"), [json!({"profile": "On"})], "{state}");
             assert!(h.calls("profile.set_active").is_empty(), "{state}");
         }
