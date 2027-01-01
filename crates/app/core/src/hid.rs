@@ -840,7 +840,7 @@ impl Inner {
                 Verdict::Confirmed => {
                     let saw = c.addrs().iter().filter_map(&delivered).find_map(|d| d.windows_saw);
                     tracing::info!(
-                        "keyboards and mice: the new device is confirmed, its input reached Windows (Windows registered input: {})",
+                        "keyboards and mice: the new device is confirmed (Windows registered input: {})",
                         match saw {
                             Some(true) => "yes",
                             Some(false) => "not yet",
@@ -1444,7 +1444,7 @@ mod tests {
             let addr = [0, 0x11, 0x22, 0x33, 0x44, a];
             let mut c =
                 Check::new(addr, format!("00:11:22:33:44:{a:02X}"), "K".into(), None, Duration::from_secs(1), t0);
-            c.on_ready(hid_input::InputKind { keyboard: true, pointer: false }, t0);
+            c.on_ready(hid_input::InputKind { keyboard: true, pointer: false, ..Default::default() }, t0);
             c
         };
         service.inner.hid.checks.lock().unwrap().extend([check(0x55), check(0x66)]);

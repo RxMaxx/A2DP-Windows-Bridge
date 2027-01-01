@@ -203,15 +203,7 @@ impl HidEngine {
 
     /// A device is ready for input (see [`HidEvent::Ready`])
     pub fn on_ready(&self, addr: [u8; 6], kind: InputKind) {
-        tracing::info!(
-            "hid: ready for input ({})",
-            match (kind.keyboard, kind.pointer) {
-                (true, true) => "keys and pointer",
-                (true, false) => "keys",
-                (false, true) => "pointer",
-                (false, false) => "no usable report",
-            }
-        );
+        tracing::info!("hid: ready for input ({kind})");
         let _ = self.events.send(HostEvent::Hid(HidEvent::Ready(addr, kind)));
     }
 

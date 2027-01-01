@@ -82,10 +82,8 @@ struct Device {
 impl Device {
     /// What its HID services' descriptors carry
     fn kind(&self) -> hid_input::InputKind {
-        self.instances.iter().filter_map(|i| i.decoder.decoder.as_ref()).map(|d| d.kind()).fold(
-            hid_input::InputKind::default(),
-            |a, b| hid_input::InputKind { keyboard: a.keyboard || b.keyboard, pointer: a.pointer || b.pointer },
-        )
+        let kinds = self.instances.iter().filter_map(|i| i.decoder.decoder.as_ref()).map(|d| d.kind());
+        kinds.fold(hid_input::InputKind::default(), std::ops::BitOr::bitor)
     }
 }
 
