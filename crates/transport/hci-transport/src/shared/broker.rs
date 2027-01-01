@@ -19,7 +19,7 @@ use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use super::{HostDevices, SharedPeerLink};
-use classic::{Classic, Owner};
+use classic::{ADDRESS_COMMANDS, Classic, Owner, address_answer};
 use credits::Credits;
 use identities::{Identities, LeAddress};
 use le::{Attempt, Create};
@@ -78,10 +78,10 @@ const OP_LE_EXT_CREATE: u16 = 0x2043;
 
 /// Commands whose first argument is a connection handle: this host's are
 /// refused on Windows' links, Windows' are let through only on them
-pub(crate) const LINK_COMMANDS: [u16; 30] = [
+pub(crate) const LINK_COMMANDS: [u16; 32] = [
     0x0406, 0x040F, 0x0411, 0x0413, 0x041B, 0x041C, 0x041D, 0x041F, 0x0803, 0x0804, 0x0807, 0x0809, 0x080C, 0x080D,
-    0x0C2D, 0x0C36, 0x0C37, 0x1403, 0x1405, 0x1408, 0x2013, 0x2016, 0x2019, 0x201A, 0x201B, 0x2020, 0x2021, 0x2022,
-    0x2030, 0x2032,
+    0x0C27, 0x0C28, 0x0C2D, 0x0C36, 0x0C37, 0x1403, 0x1405, 0x1408, 0x2013, 0x2016, 0x2019, 0x201A, 0x201B, 0x2020,
+    0x2021, 0x2022, 0x2030, 0x2032,
 ];
 /// Of those, the ones answered with Command Status
 const ASYNC_COMMANDS: [u16; 15] = [
@@ -98,6 +98,15 @@ const ANSWERED_BY_STATUS: [u16; 9] = [0x0401, 0x0405, 0x0409, 0x040A, 0x0419, 0x
 /// The LE events of Windows' links this host's stack may leave off: Read
 /// Remote Features Complete, Data Length Change, PHY Update Complete
 const WINDOWS_LE_EVENTS: u64 = 1 << 3 | 1 << 6 | 1 << 11;
+
+/// What a command is about: its first arguments, a handle or an address
+fn about(packet: &[u8]) -> [u8; 6] {
+    let mut about = [0; 6];
+    for (a, p) in about.iter_mut().zip(packet.iter().skip(4)) {
+        *a = *p;
+    }
+    about
+}
 
 fn is_create(op: u16) -> bool {
     op == OP_LE_CREATE || op == OP_LE_EXT_CREATE
@@ -136,6 +145,32 @@ pub(crate) fn complete_with(op: u16, ret: &[u8]) -> Vec<u8> {
     let mut p = vec![EVENT, 0x0E, (3 + ret.len()) as u8, 1, lo, hi];
     p.extend_from_slice(ret);
     p
+}
+
+/// The answer to a command that failed with `status`, in the format of its
+/// success: with the handle or address it is about (the command's first
+/// arguments, `about`), the rest zero. Windows drops a shorter answer and
+/// logs "expected an HCI event with a certain size" (BTHUSB event 5, #983)
+fn failure(op: u16, status: u8, about: &[u8]) -> Vec<u8> {
+    if ADDRESS_COMMANDS.contains(&op) {
+        return address_answer(op, status, about.try_into().unwrap_or_default());
+    }
+    if is_create(op) || ANSWERED_BY_STATUS.contains(&op) || ASYNC_COMMANDS.contains(&op) {
+        return status_event(op, status);
+    }
+    if !LINK_COMMANDS.contains(&op) {
+        return complete(op, status);
+    }
+    // What follows the handle
+    let more = match op {
+        // Role, transmit power, link quality, RSSI, encryption key size
+        0x0809 | 0x0C2D | 0x1403 | 0x1405 | 0x1408 => 1,
+        // Link policy, both timeouts, the PHYs
+        0x080C | 0x0C27 | 0x0C36 | 0x2030 => 2,
+        _ => 0,
+    };
+    let [lo, hi] = u16_at(about, 0).to_le_bytes();
+    complete_with(op, &[status, lo, hi, 0, 0][..3 + more])
 }
 
 pub(crate) fn status_event(op: u16, status: u8) -> Vec<u8> {
@@ -303,6 +338,8 @@ pub(crate) struct Broker {
     clock: Clock,
     cmdq: VecDeque<(Origin, Vec<u8>)>,
     inflight: Option<(Origin, u16)>,
+    /// The handle or address it is about ([`failure`])
+    inflight_about: [u8; 6],
     /// When the last command went to the controller
     sent: Instant,
     /// Windows' LE connection command was given up
@@ -350,6 +387,7 @@ impl Broker {
             clock,
             cmdq: VecDeque::new(),
             inflight: None,
+            inflight_about: [0; 6],
             slots: 1,
             create: None,
             attempt: None,
@@ -439,6 +477,7 @@ impl Broker {
         }
         let Some((origin, packet)) = self.cmdq.pop_front() else { return };
         self.inflight = Some((origin, u16_at(&packet, 1)));
+        self.inflight_about = about(&packet);
         self.sent = (self.clock)();
         self.slots -= 1;
         io.physical(&packet);
@@ -477,8 +516,7 @@ impl Broker {
             self.inflight = None;
             self.pump(io);
         } else {
-            let answered = is_create(op) || ANSWERED_BY_STATUS.contains(&op) || ASYNC_COMMANDS.contains(&op);
-            let answer = if answered { status_event(op, UNSPECIFIED) } else { complete(op, UNSPECIFIED) };
+            let answer = failure(op, UNSPECIFIED, &self.inflight_about);
             let attempt = self.attempt.filter(|_| is_create(op));
             if attempt.is_some() {
                 // It may have started all the same: the cancel tells
@@ -512,7 +550,7 @@ impl Broker {
             let op = u16_at(&packet, 1);
             repeated |= is_reset(origin, op);
             if origin == Origin::Guest {
-                self.refuse_unsent(io, op);
+                self.refuse_unsent(io, op, about(&packet));
             }
         }
         if !repeated {
@@ -522,7 +560,7 @@ impl Broker {
     }
 
     /// Windows' command never goes to the adapter
-    fn refuse_unsent(&mut self, io: &mut dyn Io, op: u16) {
+    fn refuse_unsent(&mut self, io: &mut dyn Io, op: u16, about: [u8; 6]) {
         if is_create(op) {
             // Its Command Status has the opcode Windows sent. No completion
             // follows a refusal
@@ -530,7 +568,7 @@ impl Broker {
             (self.create, self.attempt) = (None, None);
             io.guest(&status_event(alias, UNSPECIFIED));
         } else {
-            self.deny(io, op, UNSPECIFIED);
+            io.guest(&failure(op, UNSPECIFIED, &about));
         }
     }
 
@@ -545,7 +583,7 @@ impl Broker {
         io.decided("reset repeated");
         match self.inflight {
             // The first one waited behind this command, whose answer is lost
-            Some((Origin::Guest, op)) => self.refuse_unsent(io, op),
+            Some((Origin::Guest, op)) => self.refuse_unsent(io, op, self.inflight_about),
             // Its answer, if it still comes, is one too many
             Some((Origin::Primary, OP_RESET)) => self.given_up.push((Origin::Internal, OP_RESET)),
             _ => {}
@@ -564,7 +602,7 @@ impl Broker {
                 self.give_up_unanswered(io, true);
                 let op = u16_at(packet, 1);
                 if LINK_COMMANDS.contains(&op) && self.not_ours(u16_at(packet, 4)) {
-                    io.primary(&if ASYNC_COMMANDS.contains(&op) { status_event(op, 0x02) } else { complete(op, 0x02) });
+                    io.primary(&failure(op, 0x02, &packet[4..]));
                     return false;
                 }
                 let Some(for_voice) = self.voice_primary(io, op, packet) else { return false };
@@ -635,14 +673,6 @@ impl Broker {
             }
             _ => false,
         }
-    }
-
-    fn deny(&self, io: &mut dyn Io, op: u16, code: u8) {
-        io.guest(&if is_create(op) || ASYNC_COMMANDS.contains(&op) {
-            status_event(op, code)
-        } else {
-            complete(op, code)
-        });
     }
 
     /// A packet of Windows'. True: the broker took it; false: the virtual
@@ -727,7 +757,7 @@ impl Broker {
         if LINK_COMMANDS.contains(&op) {
             tracing::debug!(target: "shared_radio", "Windows link command {op:04x}");
             if p.len() < 2 || !self.of_windows(u16_at(p, 0)) {
-                self.deny(io, op, 0x02);
+                io.guest(&failure(op, 0x02, p));
             } else {
                 self.queue(io, Origin::Guest, packet.to_vec());
             }
@@ -989,6 +1019,13 @@ impl Broker {
         }
         if origin == Origin::Guest {
             tracing::debug!(target: "shared_radio", "controller response {op:04x} status={status:02x}");
+            // An adapter may leave out the rest of an answer without success
+            if complete_ev && status != 0 {
+                let whole = failure(op, status, &self.inflight_about);
+                if whole.len() > packet.len() {
+                    out = whole.into();
+                }
+            }
         }
         if origin == Origin::Internal && op == OP_READ_RSSI && packet.len() >= 10 {
             if let Some(i) = self.link(u16_at(packet, 7))
@@ -1422,7 +1459,7 @@ mod tests {
         assert!(r.told().contains(&status_event(0x2016, UNSPECIFIED)));
         assert_eq!(r.io.phy, vec![read(OP_READ_RSSI)]);
         r.primary(&cmd(OP_RESET, &[]));
-        assert!(r.told().contains(&complete(OP_READ_RSSI, UNSPECIFIED)));
+        assert!(r.told().contains(&complete_with(OP_READ_RSSI, &[UNSPECIFIED, 0x40, 0, 0])));
         assert_eq!(r.io.phy[1..], [cmd(OP_RESET, &[])]);
         r.controller(&complete(OP_RESET, 0));
         assert_eq!(r.io.phy.len(), 2);
@@ -1464,7 +1501,7 @@ mod tests {
         assert!(r.told().is_empty());
         r.advance(3000);
         r.b.tick(&mut r.io);
-        assert_eq!(r.told(), vec![complete(OP_READ_RSSI, UNSPECIFIED)]);
+        assert_eq!(r.told(), vec![complete_with(OP_READ_RSSI, &[UNSPECIFIED, 0x40, 0, 0])]);
         assert_eq!(r.io.phy.last(), Some(&cmd(0x0C14, &[])));
         r.advance(3000);
         r.b.tick(&mut r.io);
@@ -1613,7 +1650,7 @@ mod tests {
         r.seen(0, 0, -60);
         let read = |handle: u8| cmd(0x0C2D, &[handle, 0, 0]);
         assert!(r.guest(&read(0x40)));
-        assert_eq!(r.io.guest.pop(), Some(complete(0x0C2D, 0x02)));
+        assert_eq!(r.io.guest.pop(), Some(complete_with(0x0C2D, &[0x02, 0x40, 0, 0])));
         assert!(r.io.phy.is_empty());
         r.guest(&accept_list_create());
         r.controller(&status_event(OP_LE_CREATE, 0));
