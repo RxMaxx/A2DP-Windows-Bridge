@@ -256,6 +256,7 @@ Avertissements sous **Source d'entrée** :
 **Tous les appareils audio**, au-dessus de la liste, regroupe les interrupteurs qui s'appliquent à tous les appareils :
 
 - **Synchro du volume Windows** (voir [Volume](#volume))
+- **Limite de volume** (voir [Volume](#volume))
 - **Contrôler la lecture avec les boutons de l'appareil audio** (voir [Boutons du casque](#headphone-buttons))
 - **Reconnecter automatiquement** (voir [Délais de connexion dépassés](#connection-timeouts))
 - **Se connecter au dernier appareil utilisé au démarrage** (voir [Reconnexion](#reconnecting))
@@ -627,6 +628,7 @@ Pendant la diffusion, le curseur **Volume** de l'Accueil et du volet de la zone 
 - Au volume 0, BlueCaster envoie du silence, car de nombreux casques jouent encore faiblement à leur volume le plus bas.
 - Tournez la molette de la souris sur le curseur pour régler le volume par pas de 2 %.
 - Le volume de chaque appareil est enregistré et rétabli à la connexion de l'appareil.
+- La **Limite de volume** (dans **Périphériques audio**) fixe le volume maximal des casques et des enceintes. À 100 %, la valeur par défaut, il n'y a pas de limite. Si le volume dépasse la limite, BlueCaster le baisse. Augmenter la limite ne change pas le volume.
 
 #### Synchro du volume Windows {#windows-volume-sync}
 

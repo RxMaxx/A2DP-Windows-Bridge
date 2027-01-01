@@ -256,6 +256,7 @@ Advertencias bajo **Origen de entrada**:
 **Todos los dispositivos de audio**, encima de la lista, reúne los interruptores que se aplican a todos los dispositivos:
 
 - **Sincronizar volumen de Windows** (consulte [Volumen](#volume))
+- **Límite de volumen** (consulte [Volumen](#volume))
 - **Controlar la reproducción con los botones del dispositivo de audio** (consulte [Botones de los auriculares](#headphone-buttons))
 - **Reconectar automáticamente** (consulte [Tiempos de espera de conexión](#connection-timeouts))
 - **Conectar al último dispositivo usado al iniciar** (consulte [Reconexión](#reconnecting))
@@ -627,6 +628,7 @@ Durante la transmisión, el control deslizante **Volumen** de Inicio y del panel
 - Con el volumen a 0, BlueCaster envía silencio, porque muchos auriculares siguen sonando débilmente a su volumen más bajo.
 - Gire la rueda del mouse sobre el control deslizante para cambiar el volumen en pasos del 2 %.
 - El volumen de cada dispositivo se guarda y se restaura cuando el dispositivo se conecta.
+- El **Límite de volumen** (en **Dispositivos de audio**) fija el volumen máximo al que pueden sonar los auriculares y altavoces. Con el 100 %, el valor predeterminado, no hay límite. Si el volumen supera el límite, BlueCaster lo baja. Al subir el límite, el volumen no cambia.
 
 #### Sincronizar volumen de Windows {#windows-volume-sync}
 

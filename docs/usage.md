@@ -255,6 +255,7 @@ Warnings under **Input Source**:
 **All audio devices**, above the list, holds the switches that apply to every device:
 
 - **Windows Volume Sync** (see [Volume](#volume))
+- **Volume limit** (see [Volume](#volume))
 - **Control playback with the audio device's buttons** (see [Headphone buttons](#headphone-buttons))
 - **Reconnect automatically** (see [Connection Timeouts](#connection-timeouts))
 - **Connect to the last used device at startup** (see [Reconnecting](#reconnecting))
@@ -626,6 +627,7 @@ While streaming, the **Volume** slider on Home and in the tray flyout sets the v
 - At volume 0, BlueCaster sends silence, because many headphones still play faintly at their lowest volume.
 - Turn the mouse wheel over the slider to change the volume in 2% steps.
 - Each device's volume is saved and restored when the device connects.
+- **Volume limit** (on **Audio Devices**) sets the highest volume that headphones and speakers can play at. At 100%, the default, there is no limit. If a device plays louder than the limit, BlueCaster turns it down. Raising the limit does not change the volume.
 
 #### Windows Volume Sync {#windows-volume-sync}
 

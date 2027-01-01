@@ -24,7 +24,7 @@ static GAIN: LazyLock<GainHandle> = LazyLock::new(GainHandle::default);
 static LIMIT_LEVEL: AtomicU8 = AtomicU8::new(MAX_LEVEL);
 
 /// A percentage (0..=100) as a level (0..=127); None: no ceiling
-fn limit_as_level(percent: Option<u8>) -> u8 {
+pub fn limit_as_level(percent: Option<u8>) -> u8 {
     match percent {
         Some(p) => ((u16::from(p.min(100)) * u16::from(MAX_LEVEL) + 50) / 100) as u8,
         None => MAX_LEVEL,

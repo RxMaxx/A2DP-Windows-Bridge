@@ -437,6 +437,18 @@ pub const ROWS: &[Row] = &[
         client: Some(Buttons),
         ..PLAIN
     },
+    // The volume from before (127) and the slider's (127), both above it
+    Row {
+        name: "volume-limit",
+        sink: &["--avrcp-key", "PLAY"],
+        core: &["--duration", "5", "--volume-at", "2:127"],
+        checks: &[
+            log(r"AVRCP: restoring volume 25 .*Volume 127 asked for.*AVRCP absolute volume confirmed: 25 "),
+            not_in_log(r"absolute volume (confirmed: )?127"),
+        ],
+        settings: Some(r#"{"volume_limit": 20, "saved_volumes": {"00:A2:D0:00:00:02": 127}}"#),
+        ..PLAIN
+    },
     Row {
         name: "avrcp-keys-agent",
         sink: &["--avrcp-keys", "2", "--avrcp-key", "PLAY"],

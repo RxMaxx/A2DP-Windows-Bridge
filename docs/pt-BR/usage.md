@@ -256,6 +256,7 @@ O **Equalizador dos fones**, na parte de baixo da caixa de diálogo, controla o 
 **Todos os dispositivos de áudio**, acima da lista, reúne as opções que valem para todos os dispositivos:
 
 - **Sincronização de volume do Windows** (consulte [Volume](#volume))
+- **Limite de volume** (consulte [Volume](#volume))
 - **Controlar a reprodução pelos botões do dispositivo de áudio** (consulte [Botões dos fones de ouvido](#headphone-buttons))
 - **Reconectar automaticamente** (consulte [Tempo limite de conexão](#connection-timeouts))
 - **Conectar ao último dispositivo usado ao iniciar** (consulte [Reconexão](#reconnecting))
@@ -627,6 +628,7 @@ Durante a transmissão, o controle deslizante **Volume** na tela Início e na ja
 - No volume 0, o BlueCaster envia silêncio, porque muitos fones ainda tocam baixinho no volume mínimo.
 - Gire a roda do mouse sobre o controle deslizante para mudar o volume de 2% em 2%.
 - O volume de cada dispositivo é salvo e restaurado quando o dispositivo se conecta.
+- O **Limite de volume** (em **Dispositivos de áudio**) define o volume máximo dos fones e alto-falantes. Em 100%, o padrão, não há limite. Se o volume passar do limite, o BlueCaster o reduz. Aumentar o limite não altera o volume.
 
 #### Sincronização de volume do Windows {#windows-volume-sync}
 

@@ -349,6 +349,11 @@ pub struct Settings {
     /// indicator (issue #900; off by default): Volume Sync sends Windows a
     /// volume key, see os_api::input
     pub volume_indicator: bool,
+    /// The volume of headphones and speakers never stays above this, a
+    /// percentage (0..=100), whatever moves it; None (the default): no limit.
+    /// A broadcast has its own, [`DevDebug::auracast_volume_limit`], which
+    /// starts at 20 %: a default here would turn down everyone's headphones.
+    pub volume_limit: Option<u8>,
     /// The default output device is muted while streaming, while debug_mode
     /// is on too (issues #86, #223). A key of its own: the `mute_output` of
     /// earlier versions was on by default.
@@ -833,6 +838,7 @@ impl Default for Settings {
             device_options: None,
             volume_sync: true,
             volume_indicator: false,
+            volume_limit: None,
             mute_output: false,
             volume_mixer: false,
             all_audio_devices: false,
@@ -1321,6 +1327,19 @@ mod tests {
         assert_eq!(DevDebug::default().auracast_volume_limit, default_auracast_volume_limit());
         assert_eq!(DevDebug::default().auracast_volume_limit, Some(20));
         assert_eq!(Settings::default().dev_debug.auracast_volume_limit, Some(20));
+    }
+
+    #[test]
+    fn headphones_have_no_volume_limit_unless_one_is_set() {
+        // New settings, and those of an update: nobody's headphones get
+        // quieter. A broadcast's limit, lowered or removed, is not theirs.
+        assert_eq!(Settings::default().volume_limit, None);
+        for file in ["{}", r#"{"dev_debug":{"auracast_volume_limit":50}}"#, r#"{"dev_debug":{}}"#] {
+            assert_eq!(serde_json::from_str::<Settings>(file).unwrap().volume_limit, None, "{file}");
+        }
+        let set = Settings { volume_limit: Some(40), ..Settings::default() };
+        let again: Settings = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+        assert_eq!((again.volume_limit, again.dev_debug.auracast_volume_limit), (Some(40), Some(20)));
     }
 
     #[test]

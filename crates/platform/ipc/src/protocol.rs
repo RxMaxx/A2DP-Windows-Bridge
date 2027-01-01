@@ -3415,6 +3415,11 @@ pub struct Settings {
     /// indicator (off by default; with Volume Sync only). Applied at once.
     #[serde(default)]
     pub volume_indicator: bool,
+    /// The volume of headphones and speakers never stays above this, a
+    /// percentage (0..=100); None (the default): no limit. Applied at once. A
+    /// broadcast has its own, dev_debug.auracast_volume_limit.
+    #[serde(default)]
+    pub volume_limit: Option<u8>,
     /// The default output device is muted while streaming, so only the
     /// audio device plays (developer mode; off by default). A change
     /// starts the profile in use again.

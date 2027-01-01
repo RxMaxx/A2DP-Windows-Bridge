@@ -520,11 +520,12 @@ impl Render for Flyout {
                     flyout_parts(snap),
                     app::mixer_shown(Some(&snap.settings), &crate::host::offers(cx)),
                     flyout_error(self.req_error.as_ref(), snap),
+                    crate::ui::stream::slider_max(snap),
                 )
             })
         };
         // The connection screen while the core is not ready (Gate compact)
-        let Some((parts, mixer_shown, error)) = seen else {
+        let Some((parts, mixer_shown, error, slider_max)) = seen else {
             self.mixer = None;
             let core = self.core.read(cx);
             return page.min_h(px(200.)).child(shell::connection_screen(&core.conn, true, cx)).into_any_element();
@@ -543,6 +544,7 @@ impl Render for Flyout {
             if parts.profile {
                 // As on Home: the volume while a device is in use
                 if parts.volume {
+                    self.volume.update(cx, |v, cx| v.set_max_percent(slider_max, cx));
                     body.push(self.volume.clone().into_any_element());
                     // A broadcast: the controlling speaker's buttons move this volume
                     if broadcasting(self.core.read(cx)) {
