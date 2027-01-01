@@ -68,6 +68,29 @@ pub struct InputKind {
     pub keyboard: bool,
     /// Pointer motion or mouse buttons
     pub pointer: bool,
+    /// A gamepad's or joystick's buttons and sticks
+    pub game_controller: bool,
+}
+
+impl std::ops::BitOr for InputKind {
+    type Output = InputKind;
+
+    /// What two reports of one device carry together
+    fn bitor(self, other: InputKind) -> InputKind {
+        InputKind {
+            keyboard: self.keyboard || other.keyboard,
+            pointer: self.pointer || other.pointer,
+            game_controller: self.game_controller || other.game_controller,
+        }
+    }
+}
+
+impl std::fmt::Display for InputKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let parts = [(self.keyboard, "keys"), (self.pointer, "pointer"), (self.game_controller, "game controller")];
+        let parts: Vec<&str> = parts.into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
+        if parts.is_empty() { f.write_str("no usable report") } else { f.write_str(&parts.join(", ")) }
+    }
 }
 
 /// What the HID host did, for diagnostics (counts only)

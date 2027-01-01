@@ -100,10 +100,7 @@ impl LeLink {
     /// What its HID services' descriptors carry
     fn kind(&self) -> InputKind {
         let kinds = self.instances.iter().filter_map(|i| i.decoder.decoder.as_ref()).map(Decoder::kind);
-        kinds.fold(InputKind::default(), |a, b| InputKind {
-            keyboard: a.keyboard || b.keyboard,
-            pointer: a.pointer || b.pointer,
-        })
+        kinds.fold(InputKind::default(), std::ops::BitOr::bitor)
     }
 }
 

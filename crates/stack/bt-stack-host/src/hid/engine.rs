@@ -153,15 +153,7 @@ impl Engine {
     }
 
     pub fn on_ready(&self, addr: Addr, kind: InputKind) {
-        tracing::info!(
-            "hid: ready for input ({})",
-            match (kind.keyboard, kind.pointer) {
-                (true, true) => "keys and pointer",
-                (true, false) => "keys",
-                (false, true) => "pointer",
-                (false, false) => "no usable report",
-            }
-        );
+        tracing::info!("hid: ready for input ({kind})");
         self.tell(HidEvent::Ready(addr, kind));
     }
 

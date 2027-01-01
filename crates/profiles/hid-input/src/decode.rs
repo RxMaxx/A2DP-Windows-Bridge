@@ -261,6 +261,10 @@ impl Decoder {
                     crate::descriptor::UsageSpec::Single(u) => (u, u),
                     crate::descriptor::UsageSpec::Range { min, max } => (min, max),
                 };
+                if field.game_controller {
+                    kind.game_controller = true;
+                    continue;
+                }
                 match page_of(lo) {
                     PAGE_KEYBOARD => kind.keyboard = true,
                     PAGE_BUTTON => kind.pointer = true,
@@ -290,9 +294,10 @@ fn release(held: &mut BTreeMap<Press, u32>, p: Press) -> bool {
 
 /// The presses one field reports, adding its motion to `motion`. None
 /// leaves the field's previous presses as they were: the field is not all
-/// in the report, carries no keys or buttons, or reports a rollover error.
+/// in the report, carries no keys or buttons, or reports a rollover error. A
+/// game controller's buttons are numbered as a mouse's are, but click nothing.
 fn decode_field(field: &Field, data: &[u8], motion: &mut Motion) -> Option<BTreeSet<Press>> {
-    if field.flags.constant || field.bit_size == 0 || field.bit_size > MAX_VALUE_BITS {
+    if field.flags.constant || field.game_controller || field.bit_size == 0 || field.bit_size > MAX_VALUE_BITS {
         return None;
     }
     let end = u64::from(field.bit_offset) + u64::from(field.bit_size) * u64::from(field.count);
@@ -376,7 +381,7 @@ fn decode_field(field: &Field, data: &[u8], motion: &mut Motion) -> Option<BTree
 mod tests {
     use super::*;
     use crate::descriptor::MAX_LOCAL_USAGES;
-    use crate::descriptor::tests::{COMBO, KEYBOARD, MOUSE};
+    use crate::descriptor::tests::{COMBO, GAMEPAD_AND_MOUSE, KEYBOARD, MOUSE};
 
     use InputEvent::*;
 
@@ -396,12 +401,15 @@ mod tests {
 
     #[test]
     fn kind_comes_from_the_descriptor() {
+        const KEYS: InputKind = InputKind { keyboard: true, pointer: false, game_controller: false };
+        const POINTER: InputKind = InputKind { keyboard: false, pointer: true, game_controller: false };
         let kind = |d: &[u8]| Decoder::from_descriptor(d).unwrap().kind();
-        assert_eq!(kind(KEYBOARD), InputKind { keyboard: true, pointer: false });
-        assert_eq!(kind(MOUSE), InputKind { keyboard: false, pointer: true });
-        assert_eq!(kind(COMBO), InputKind { keyboard: true, pointer: true });
-        assert_eq!(Decoder::boot_mouse().kind(), InputKind { keyboard: false, pointer: true });
-        assert_eq!(Decoder::boot_keyboard().kind(), InputKind { keyboard: true, pointer: false });
+        assert_eq!(kind(KEYBOARD), KEYS);
+        assert_eq!(kind(MOUSE), POINTER);
+        assert_eq!(kind(COMBO), InputKind { keyboard: true, pointer: true, game_controller: false });
+        assert_eq!(kind(GAMEPAD_AND_MOUSE), InputKind { keyboard: false, pointer: true, game_controller: true });
+        assert_eq!(Decoder::boot_mouse().kind(), POINTER);
+        assert_eq!(Decoder::boot_keyboard().kind(), KEYS);
         // Consumer keys alone are neither
         let consumer = [0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x75, 0x10, 0x95, 0x01, 0x09, 0xE9, 0x81, 0x02, 0xC0];
         assert_eq!(kind(&consumer), InputKind::default());
@@ -510,6 +518,16 @@ mod tests {
         assert_eq!(d.decode(&[0x04, 0, 0, 0x01]), vec![Wheel { delta: 1 }]);
         // The ID is ignored without report IDs
         assert_eq!(d.decode_with_id(7, &[0, 0, 0]), vec![Button { index: 3, down: false }]);
+    }
+
+    /// Issue #1293: a gamepad's buttons clicked the mouse
+    #[test]
+    fn gamepad_buttons_are_not_clicks() {
+        let mut d = Decoder::from_descriptor(GAMEPAD_AND_MOUSE).unwrap();
+        assert!(d.decode(&[4, 0xFF, 0x1F, 3, 0, 255, 128, 128, 1]).is_empty());
+        assert!(!d.any_held());
+        // The same device's touchpad still works as a mouse
+        assert_eq!(d.decode(&[5, 1, 0, 0]).first(), Some(&Button { index: 1, down: true }));
     }
 
     #[test]

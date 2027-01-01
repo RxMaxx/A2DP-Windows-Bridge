@@ -106,6 +106,8 @@ pub struct Field {
     pub logical_min: i64,
     pub logical_max: i64,
     pub flags: FieldFlags,
+    /// Part of a game controller: its buttons are not mouse buttons
+    pub game_controller: bool,
 }
 
 impl Field {
@@ -143,6 +145,12 @@ impl Field {
         self.logical_min < 0
     }
 }
+
+/// Generic Desktop usages of an application collection that is a game
+/// controller: Joystick, Gamepad, Multi-axis Controller
+const GAME_CONTROLLERS: [u32; 3] = [0x1_0004, 0x1_0005, 0x1_0008];
+/// Collection type of a Collection item
+const COLLECTION_APPLICATION: u32 = 1;
 
 /// The input reports of a device
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -280,7 +288,8 @@ impl ReportDescriptor {
         let mut globals = Globals::default();
         let mut stack: Vec<Globals> = Vec::new();
         let mut locals = Locals::default();
-        let mut depth = 0usize;
+        // For each open collection, whether it is (in) a game controller
+        let mut collections: Vec<bool> = Vec::new();
         let mut field_count = 0usize;
         let mut outputs = Outputs::default();
         let mut pos = 0usize;
@@ -313,17 +322,25 @@ impl ReportDescriptor {
                 TYPE_MAIN => {
                     match tag {
                         MAIN_INPUT => {
-                            out.add_input(&globals, &locals, data, &mut field_count)?;
+                            let game_controller = collections.last().copied().unwrap_or(false);
+                            out.add_input(&globals, &locals, data, game_controller, &mut field_count)?;
                         }
                         MAIN_OUTPUT => outputs.add(&globals, &locals, data),
                         MAIN_COLLECTION => {
-                            depth += 1;
-                            if depth > MAX_COLLECTION_DEPTH {
+                            if collections.len() >= MAX_COLLECTION_DEPTH {
                                 return Err(DescriptorError::CollectionsTooDeep);
                             }
+                            let inside = collections.last().copied().unwrap_or(false);
+                            collections.push(if data == COLLECTION_APPLICATION {
+                                locals.usages.first().is_some_and(|u| GAME_CONTROLLERS.contains(&u.nth(0)))
+                            } else {
+                                inside
+                            });
                         }
                         // Unbalanced End Collections are harmless here
-                        MAIN_END_COLLECTION => depth = depth.saturating_sub(1),
+                        MAIN_END_COLLECTION => {
+                            collections.pop();
+                        }
                         // Feature and reserved tags carry no input
                         _ => {}
                     }
@@ -385,6 +402,7 @@ impl ReportDescriptor {
         globals: &Globals,
         locals: &Locals,
         data: u32,
+        game_controller: bool,
         field_count: &mut usize,
     ) -> Result<(), DescriptorError> {
         let id = globals.report_id;
@@ -424,6 +442,7 @@ impl ReportDescriptor {
             logical_min: globals.logical_min,
             logical_max,
             flags,
+            game_controller,
         });
         Ok(())
     }
@@ -483,6 +502,35 @@ pub(crate) mod tests {
         0x81, 0x02, //
         0xC0,
     ];
+
+    /// A gamepad (ID 4: 13 buttons, a hat switch, two sticks, triggers),
+    /// then the touchpad of the same device as a mouse (ID 5)
+    pub const GAMEPAD_AND_MOUSE: &[u8] = &[
+        0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x04, // Gamepad, ID 4
+        0x05, 0x09, 0x19, 0x01, 0x29, 0x0D, 0x15, 0x00, 0x25, 0x01, 0x95, 0x0D, 0x75, 0x01, 0x81, 0x02, // buttons
+        0x95, 0x03, 0x81, 0x03, // padding
+        0x05, 0x01, 0x09, 0x39, 0x25, 0x07, 0x75, 0x08, 0x95, 0x01, 0x81, 0x42, // hat switch
+        0x09, 0x01, 0xA1, 0x00, // Pointer, Physical: still the gamepad
+        0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x35, 0x26, 0xFF, 0x00, 0x95, 0x04, 0x81, 0x02, // sticks
+        0x05, 0x09, 0x09, 0x0E, 0x25, 0x01, 0x95, 0x01, 0x81, 0x02, // one more button
+        0xC0, 0xC0, //
+        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x05, 0x09, 0x01, 0xA1, 0x00, // Mouse, ID 5
+        0x05, 0x09, 0x09, 0x01, 0x95, 0x01, 0x81, 0x02, //
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7F, 0x95, 0x02, 0x81, 0x06, //
+        0xC0, 0xC0,
+    ];
+
+    /// Only what is in a gamepad's collection belongs to the gamepad
+    #[test]
+    fn game_controller_collections() {
+        let d = ReportDescriptor::parse(GAMEPAD_AND_MOUSE).unwrap();
+        assert!(d.reports[&4].iter().all(|f| f.game_controller));
+        assert!(d.reports[&5].iter().all(|f| !f.game_controller));
+        for other in [KEYBOARD, MOUSE, COMBO] {
+            let d = ReportDescriptor::parse(other).unwrap();
+            assert!(d.reports.values().flatten().all(|f| !f.game_controller));
+        }
+    }
 
     #[test]
     fn boot_keyboard_layout() {
