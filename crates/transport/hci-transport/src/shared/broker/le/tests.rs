@@ -321,7 +321,7 @@ fn a_link_from_before_a_reset_stays_hidden() {
     assert!(r.told().is_empty() && r.io.primary.is_empty());
     // Neither host may use it
     r.guest(&cmd(OP_READ_RSSI, &[0x40, 0]));
-    assert_eq!(r.told(), [complete(OP_READ_RSSI, 0x02)]);
+    assert_eq!(r.told(), [complete_with(OP_READ_RSSI, &[0x02, 0x40, 0, 0])]);
     r.primary(&cmd(OP_DISCONNECT, &[0x40, 0, 0x13]));
     assert_eq!(r.io.primary.pop(), Some(status_event(OP_DISCONNECT, 0x02)));
     // Windows connects again: once the old link is down
