@@ -1802,6 +1802,7 @@
   "ui.adapter.assigned_restart": "%s이(가) 이제 WinUSB 드라이버를 사용합니다. 연결하기 전에 어댑터를 뽑았다가 다시 꽂으세요(내장 어댑터: Windows 다시 시작).",
   "ui.adapter.restart_needed": "다시 꽂거나 Windows 다시 시작",
   "ui.adapter.restart_needed_hint": "Windows가 아직 드라이버를 로드하지 않았습니다. 어댑터를 뽑았다가 다시 꽂으세요. 내장 어댑터라면 Windows를 다시 시작하세요.",
+  "ui.adapter.not_responding": "Bluetooth 어댑터가 응답하지 않습니다.",
   "ui.adapter.hung_title": "Windows가 Bluetooth 어댑터를 읽을 수 없습니다",
   "ui.adapter.hung_text": "어댑터를 뽑았다가 다시 꽂으세요. 내장 어댑터라면 Shift 키를 누른 채 시스템 종료를 선택한 뒤 PC를 다시 켜세요. 다시 시작만으로는 해결되지 않습니다.",
   "ui.adapter.rom_firmware": "펌웨어 로드 안 됨",

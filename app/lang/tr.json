@@ -1802,6 +1802,7 @@
   "ui.adapter.assigned_restart": "%s artık WinUSB sürücüsünü kullanıyor. Bağlanmadan önce bağdaştırıcıyı çıkarıp yeniden takın (yerleşik bağdaştırıcıysa Windows'u yeniden başlatın).",
   "ui.adapter.restart_needed": "Yeniden takın veya Windows'u yeniden başlatın",
   "ui.adapter.restart_needed_hint": "Windows sürücüyü henüz yüklemedi. Bağdaştırıcıyı çıkarıp yeniden takın; yerleşikse Windows'u yeniden başlatın.",
+  "ui.adapter.not_responding": "Bluetooth bağdaştırıcısı yanıt vermiyor.",
   "ui.adapter.hung_title": "Windows Bluetooth bağdaştırıcısını okuyamıyor",
   "ui.adapter.hung_text": "Bağdaştırıcıyı çıkarıp yeniden takın. Yerleşik bağdaştırıcıda Shift tuşunu basılı tutarak Kapat'ı seçin, ardından bilgisayarı yeniden açın. Yeniden başlatmak yeterli değildir.",
   "ui.adapter.rom_firmware": "Üretici yazılımı yüklenmedi",
