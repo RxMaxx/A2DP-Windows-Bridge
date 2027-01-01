@@ -1317,9 +1317,9 @@ What the logs and counters of these tests show:
     frame with a long run of zeros was counted twice.
   - So the gaps contained no frame headers. The decoder had not lost its
     place: it decoded every frame again once headers came back.
-  - This controller therefore fills the gaps itself and reports them with
-    packet status 0. The filler is probably all zeros, but the logs of that
-    build do not show it.
+  - This means that the controller fills the gaps itself and marks the filler
+    as good (packet status 0). The filler is probably all zeros, but the logs
+    of that build do not show it.
   - The "downlink" log lines now count the all-zero packets and the frame
     headers. A concealed frame without a header never arrived. One with a
     header arrived damaged.
@@ -1329,9 +1329,9 @@ What the logs and counters of these tests show:
     returns.
 - **The packet refused with 0x57**: this is BTstack's
   `BTSTACK_ACL_BUFFERS_FULL`, not a Windows error, and the packet never reached
-  USB. BTstack's "can send now" event can wait in btstack-sys's queue, and its
-  only packet buffer can be in use again by then. BlueCaster asks again, so the
-  next event sends. Only silence is sent at that point.
+  USB. BTstack's "can send now" event can wait in btstack-sys's queue, and
+  BTstack's only packet buffer can be in use again by then. BlueCaster sends
+  again at the next event. At that point, it sends only silence anyway.
 - **Short peaks**: most are a multiple of 50 ms apart, and this grid slowly
   drifts against the recording. It often shifts when the phone starts its file
   again. BlueCaster has no 50 ms step in this path (3 ms packets, 7.5 ms
