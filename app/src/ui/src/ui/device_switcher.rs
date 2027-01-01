@@ -1,13 +1,15 @@
 //! Choosing the device for the big button (the flyout), one entry per audio
 //! device (its saved settings, internally a Profile, since the Codecs screen,
-//! issue #86). While a stream runs, choosing another device streams to that
-//! one (stream.start stops the running one); otherwise it becomes the active one.
+//! issue #86). While a stream runs, connects or reconnects, choosing another
+//! device streams to that one (stream.start stops the running one); otherwise,
+//! also after a connection failed, it becomes the active one (the core ends
+//! the other one's error, issue #1296).
 
 use gpui_kit::{App, Div, ParentElement as _, Styled as _, div};
-use ipc::{Method, StreamState};
+use ipc::Method;
 use ui_model::i18n::t;
 use ui_model::view::devices::switcher_choices;
-use ui_model::view::stream::current_profile;
+use ui_model::view::stream::{current_profile, stream_active};
 
 use super::{Choice, select_labelled};
 use crate::app;
@@ -26,8 +28,7 @@ pub fn device_switcher(cx: &App) -> Div {
         false,
         |name: &String, _, cx| {
             let Some(snap) = app::core(cx).read(cx).snap() else { return };
-            let running = matches!(snap.stream.state, StreamState::Streaming | StreamState::Connecting);
-            let method = if running {
+            let method = if stream_active(snap.stream.state) {
                 Method::StreamStart { profile: name.clone() }
             } else {
                 Method::ProfileSetActive { name: name.clone() }

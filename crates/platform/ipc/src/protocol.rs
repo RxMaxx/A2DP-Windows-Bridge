@@ -5018,6 +5018,8 @@ pub enum Method {
     /// no stream.
     #[serde(rename = "mic_processing.preview")]
     MicProcessingPreview { name: String, processing: Option<MicProcessing> },
+    /// The profile for the next Connect. The error of another device's
+    /// connection ends with it; a running stream goes on.
     #[serde(rename = "profile.set_active")]
     ProfileSetActive { name: String },
     /// The auracast.* methods: error developer.off while developer mode is

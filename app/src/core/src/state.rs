@@ -5305,6 +5305,19 @@ impl CoreState {
         self.publish(Event::Profiles { profiles: snap.profiles, active_profile: name });
     }
 
+    /// Another device is chosen after a connection failed: the error was the
+    /// other one's, and a stream in error still names its profile, which the
+    /// flyout's list and Connect would stay on (issue #1296). Nothing
+    /// streams, as before that connection. False: no such error.
+    fn leave_failed_stream(&self, chosen: &str) -> bool {
+        let failed =
+            self.with_snapshot(|s| s.stream.state == StreamState::Error && s.stream.profile.as_deref() != Some(chosen));
+        if failed {
+            self.publish(Event::Stream(StreamStatus { message: Msg::new("status.ready"), ..StreamStatus::default() }));
+        }
+        failed
+    }
+
     /// The USB device of the adapter with this address
     pub(crate) fn adapter_instance(&self, address: &str) -> Option<String> {
         let (_, s) = self.snapshot();
@@ -9490,7 +9503,16 @@ impl CoreState {
             }
             Method::ProfileDelete { name } => blocking(Box::new(move |me| me.delete_profile(&name))).await,
             Method::ProfileSetActive { name } => {
+                let left = self.leave_failed_stream(&name);
                 self.set_active_profile(Some(name));
+                if left {
+                    // Waits for a start or stop under way
+                    return blocking(Box::new(|me| {
+                        me.service.forget_failed_session();
+                        Ok(Value::Null)
+                    }))
+                    .await;
+                }
                 Ok(Value::Null)
             }
             Method::SettingsSet { settings } => blocking(Box::new(move |me| me.settings_set(*settings))).await,
@@ -14326,6 +14348,60 @@ mod tests {
             usb: Default::default(),
         };
         CoreState::new(Arc::new(Service::new(options, tx)), Box::new(|_| {}), Box::new(|| {}), Box::new(|_| {}))
+    }
+
+    /// The connection to one device failed and another one is chosen: that
+    /// one is in use, and the error goes with the device it was about
+    /// (issue #1296)
+    #[test]
+    fn another_device_chosen_after_a_failed_connection_ends_its_error() {
+        crate::os::install();
+        let dir = std::env::temp_dir().join(format!("bluecaster-state-choose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
+        let profile = |name: &str, address: &str| CoreProfile {
+            name: name.into(),
+            device_address: address.into(),
+            device_name: name.into(),
+            ..CoreProfile::default()
+        };
+        let list = [profile("Off", "00:A2:D0:00:00:02"), profile("On", "00:A2:D0:00:00:05")];
+        profiles::save(&dir, &list).unwrap();
+        let state = state_in(&dir);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let choose = |name: &str| {
+            rt.block_on(state.handle(Method::ProfileSetActive { name: name.into() })).unwrap();
+            state.snapshot().1
+        };
+        let tell = |s: CoreStreamState, key: &'static str| {
+            state.service.pretend_stream(list[0].to_request(1000).unwrap(), s);
+            state.on_service_event(ServiceEvent::State(s, bluecaster_core::Msg::new(key)));
+        };
+        *state.starting_profile.lock().unwrap() = Some("Off".into());
+        choose("Off");
+        tell(CoreStreamState::Connecting, "status.initializing");
+        tell(CoreStreamState::Error, "error.connect_no_answer");
+
+        // The one that failed, chosen again: its error stays
+        let s = choose("Off");
+        assert_eq!((s.stream.state, s.stream.profile.as_deref()), (StreamState::Error, Some("Off")));
+        assert_eq!(state.service.state(), CoreStreamState::Error);
+
+        let s = choose("On");
+        assert_eq!((s.stream.state, s.stream.profile.as_deref()), (StreamState::Idle, None));
+        assert_eq!(s.stream.message.key, "status.ready");
+        assert_eq!(s.active_profile.as_deref(), Some("On"));
+        assert_eq!(state.service.settings().last_profile, "On");
+        assert_eq!(state.service.state(), CoreStreamState::Idle);
+
+        // A stream that connects or reconnects goes on: stream.start switches it
+        for running in [CoreStreamState::Connecting, CoreStreamState::Reconnecting] {
+            tell(running, "status.connecting");
+            let s = choose("On");
+            assert!(connecting(&s.stream, "Off"), "{:?}", s.stream.state);
+            assert_eq!(state.service.state(), running);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An LE Audio device added from a scan under its private address told
