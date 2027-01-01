@@ -4733,7 +4733,11 @@ impl CoreState {
             }
             // A paired classic device initiated a connection while idle
             ServiceEvent::DeviceBack(addr) => {
+                // A connection asked for and about to start stays the one:
+                // the device that failed before it may still answer, and
+                // would take its place (issue #1296)
                 if s.settings.auto_reconnect
+                    && stream.state != StreamState::Connecting
                     && !self.service.is_running()
                     && !self.service.is_scanning()
                     && stream.codec_stop.is_none()
@@ -14414,10 +14418,15 @@ mod tests {
     }
 
     fn state_in(dir: &Path) -> Arc<CoreState> {
+        state_with(dir, None)
+    }
+
+    /// `hci_tcp`: where a stack that starts looks for its controller, not on USB
+    fn state_with(dir: &Path, hci_tcp: Option<bluecaster_core::NamedController>) -> Arc<CoreState> {
         let (tx, _rx) = std::sync::mpsc::channel();
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.to_path_buf(),
-            hci_tcp: None,
+            hci_tcp,
             capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
@@ -14476,6 +14485,83 @@ mod tests {
             assert!(connecting(&s.stream, "Off"), "{:?}", s.stream.state);
             assert_eq!(state.service.state(), running);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A device chosen in the flyout after a failed connection connects at
+    /// once (stream.start): the error is gone with the request, and the
+    /// device that failed does not take the new one's place when it answers
+    /// late (issue #1296)
+    #[test]
+    fn a_device_connects_at_once_after_a_failed_connection() {
+        crate::os::install();
+        let dir = std::env::temp_dir().join(format!("bluecaster-state-choose-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
+        let off: [u8; 6] = [0x00, 0xA2, 0xD0, 0x00, 0x00, 0x02];
+        let profile = |name: &str, address: &str| CoreProfile {
+            name: name.into(),
+            device_address: address.into(),
+            device_name: name.into(),
+            // Tells whose session it is
+            capture_mode: "app".into(),
+            app_exe: format!("{name}.exe"),
+            ..CoreProfile::default()
+        };
+        let list = [profile("Off", &bt_api::addr_str(&off)), profile("On", "00:A2:D0:00:00:05")];
+        profiles::save(&dir, &list).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let fail = |state: &CoreState| {
+            state.publish(Event::Stream(StreamStatus {
+                state: StreamState::Error,
+                message: Msg::new("error.connect_no_answer"),
+                profile: Some("Off".into()),
+                ..StreamStatus::default()
+            }));
+        };
+        // A controller that does not answer: a session gets no further
+        let silent = || {
+            let controller = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = controller.local_addr().unwrap().to_string();
+            (state_with(&dir, Some(bluecaster_core::NamedController::Tcp(address))), controller)
+        };
+
+        // The device that failed, and another one
+        for chosen in &list {
+            let (state, controller) = silent();
+            fail(&state);
+            rt.block_on(state.handle(Method::StreamStart { profile: chosen.name.clone() })).unwrap();
+            let s = state.snapshot().1;
+            assert!(connecting(&s.stream, &chosen.name), "{:?}", s.stream);
+            assert_eq!(s.stream.message.key, "status.initializing");
+            assert_eq!(s.active_profile.as_deref(), Some(chosen.name.as_str()));
+            let until = Instant::now() + Duration::from_secs(20);
+            while state.service.held_source() != Some(chosen.source()) {
+                assert!(Instant::now() < until, "no session for {}", chosen.name);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            drop(controller);
+            state.service.stop_streaming();
+        }
+
+        let (state, controller) = silent();
+        // The failed device answers before the new session runs
+        let asked = StreamStatus {
+            state: StreamState::Connecting,
+            message: Msg::new("status.initializing"),
+            profile: Some("On".into()),
+            ..StreamStatus::default()
+        };
+        state.publish(Event::Stream(asked.clone()));
+        assert!(!state.service.is_running());
+        state.on_service_event(ServiceEvent::DeviceBack(off));
+        assert_eq!(state.snapshot().1.stream, asked);
+        // With no other device chosen, it still answers the Connect that failed
+        fail(&state);
+        state.on_service_event(ServiceEvent::DeviceBack(off));
+        assert!(connecting(&state.snapshot().1.stream, "Off"));
+        drop(controller);
+        state.service.stop_streaming();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
