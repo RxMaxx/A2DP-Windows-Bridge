@@ -1801,6 +1801,7 @@
   "ui.adapter.assigned_restart": "%s のドライバーを WinUSB に変更しました。接続する前に、アダプターを抜いて挿し直してください（内蔵アダプターの場合は Windows を再起動）。",
   "ui.adapter.restart_needed": "挿し直すか Windows を再起動",
   "ui.adapter.restart_needed_hint": "Windows がまだドライバーを読み込んでいません。アダプターを抜いて挿し直してください。内蔵アダプターの場合は Windows を再起動してください。",
+  "ui.adapter.not_responding": "Bluetooth アダプターが応答しません。",
   "ui.adapter.hung_title": "Windows が Bluetooth アダプターを読み取れません",
   "ui.adapter.hung_text": "アダプターを抜いて挿し直してください。内蔵アダプターは、Shift キーを押しながら「シャットダウン」を選び、PC の電源を入れ直してください。再起動では直りません。",
   "ui.adapter.rom_firmware": "ファームウェア未読み込み",

@@ -1801,6 +1801,7 @@
   "ui.adapter.assigned_restart": "%s verwendet jetzt den WinUSB-Treiber. Ziehen Sie ihn vor dem Verbinden ab und stecken Sie ihn wieder ein (eingebauter Adapter: Windows neu starten).",
   "ui.adapter.restart_needed": "Neu einstecken oder Windows neu starten",
   "ui.adapter.restart_needed_hint": "Windows hat den Treiber noch nicht geladen. Ziehen Sie den Adapter ab und stecken Sie ihn wieder ein. Bei einem eingebauten Adapter starten Sie Windows neu.",
+  "ui.adapter.not_responding": "Der Bluetooth-Adapter reagiert nicht.",
   "ui.adapter.hung_title": "Windows kann den Bluetooth-Adapter nicht lesen",
   "ui.adapter.hung_text": "Ziehen Sie den Adapter ab und stecken Sie ihn wieder ein. Bei einem eingebauten Adapter halten Sie die Umschalttaste gedrückt, wählen Herunterfahren und schalten den PC wieder ein. Ein Neustart reicht nicht.",
   "ui.adapter.rom_firmware": "Firmware nicht geladen",

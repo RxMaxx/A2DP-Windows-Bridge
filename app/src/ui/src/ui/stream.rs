@@ -1277,6 +1277,14 @@ pub fn fix_for(code: Option<&str>, key: &str, cx: &App) -> Option<FixAction> {
     Some(model::fix_for(snap, code, key))
 }
 
+/// An error's text, as its panel and the flyout show it over the fix
+pub fn error_message(message: &Msg, cx: &App) -> String {
+    match app::core(cx).read(cx).snap() {
+        Some(snap) => model::error_text(snap, message),
+        None => tm(Some(message)),
+    }
+}
+
 /// Runs a fix -> done when its request (if any) ended; a failure shows as
 /// a notice
 pub fn run_fix(fix: &FixAction, window: &mut Window, cx: &mut App) -> Task<()> {
@@ -1605,7 +1613,7 @@ pub fn error_panel(
     ui::banner(
         BannerKind::Error,
         Some(title.map_or_else(|| t("status.error"), str::to_owned).into()),
-        Some(div().child(ui::text(tm(Some(message)))).into_any_element()),
+        Some(div().child(ui::text(error_message(message, cx))).into_any_element()),
         Some(actions.into_any_element()),
         None,
         cx,

@@ -17,7 +17,7 @@ use gpui_kit::{
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use ipc::{ErrorInfo, StreamState};
-use ui_model::i18n::{t, tm};
+use ui_model::i18n::t;
 use ui_model::profile::{audio_entries, entry_of};
 use ui_model::view::flyout::{FixTarget, FlyoutError, FlyoutParts, fix_target, flyout_error, flyout_parts};
 use ui_model::view::stream::{stream_active, stream_status_text};
@@ -32,8 +32,8 @@ use crate::ui::device_switcher::device_switcher;
 use crate::ui::mixer::MixerList;
 use crate::ui::stream::{
     CodecBadge, ConnectButton, QualityIndicator, VolumeControl, adapter_drivers, battery_level, codec_badge,
-    copy_error, current_profile, dot, fix_for, fix_icon, is_app_fault, mic_row, report_error, ring_sized, run_fix,
-    state_colors,
+    copy_error, current_profile, dot, error_message, fix_for, fix_icon, is_app_fault, mic_row, report_error,
+    ring_sized, run_fix, state_colors,
 };
 use crate::ui::{self, ButtonKind, IconName, icon};
 use crate::windows;
@@ -468,7 +468,7 @@ impl Flyout {
                     .items_start()
                     .gap(theme::S2)
                     .child(div().flex_none().mt(px(1.)).text_color(p.bad_text).child(icon(IconName::ErrorCircle)))
-                    .child(div().flex_1().min_w_0().child(tm(Some(&e.message)))),
+                    .child(div().flex_1().min_w_0().child(error_message(&e.message, cx))),
             )
             .child(actions)
     }

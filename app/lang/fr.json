@@ -1801,6 +1801,7 @@
   "ui.adapter.assigned_restart": "%s utilise maintenant le pilote WinUSB. Débranchez-le et rebranchez-le (adaptateur intégré : redémarrez Windows) avant de vous connecter.",
   "ui.adapter.restart_needed": "Rebranchez ou redémarrez Windows",
   "ui.adapter.restart_needed_hint": "Windows n'a pas encore chargé le pilote. Débranchez l'adaptateur et rebranchez-le ; pour un adaptateur intégré, redémarrez Windows.",
+  "ui.adapter.not_responding": "L'adaptateur Bluetooth ne répond pas.",
   "ui.adapter.hung_title": "Windows ne peut pas lire l'adaptateur Bluetooth",
   "ui.adapter.hung_text": "Débranchez l'adaptateur et rebranchez-le. Pour un adaptateur intégré, maintenez Maj en choisissant Arrêter, puis rallumez le PC : un redémarrage ne suffit pas.",
   "ui.adapter.rom_firmware": "Firmware non chargé",

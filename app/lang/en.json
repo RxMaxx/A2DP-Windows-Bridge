@@ -1894,6 +1894,7 @@
   "ui.adapter.assigned_restart": "%s now uses the WinUSB driver. Unplug it and plug it back in (built-in adapter: restart Windows) before connecting.",
   "ui.adapter.restart_needed": "Replug or restart Windows",
   "ui.adapter.restart_needed_hint": "Windows has not loaded the driver yet. Unplug the adapter and plug it back in; for a built-in adapter, restart Windows.",
+  "ui.adapter.not_responding": "The Bluetooth adapter is not responding.",
   "ui.adapter.hung_title": "Windows cannot read the Bluetooth adapter",
   "ui.adapter.hung_text": "Unplug it and plug it back in. For a built-in adapter, hold Shift while choosing Shut down, then turn the PC back on. A restart is not enough.",
   "ui.adapter.rom_firmware": "Firmware not loaded",
