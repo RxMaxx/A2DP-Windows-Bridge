@@ -1158,8 +1158,9 @@ impl VoiceLink {
             let r = Ordering::Relaxed;
             tracing::info!(
                 "voice: {} link down after {} s: sent {} bytes (uplink {} underruns, {} left out (late), speed {:+} ppm), \
-                 received {} packets ({} bad, {} concealed), microphone {}, {}; frames: stream at byte {} of a frame \
-                 when they started, put on a boundary {} time(s), {} packet(s) of zeros while busy",
+                 received {} packets ({} bad, {} all zero), {} frame headers, {} frames concealed, \
+                 microphone {}, {}; frames: stream at byte {} of a frame when they started, \
+                 put on a boundary {} time(s), {} packet(s) of zeros while busy",
                 codec.name(),
                 since.elapsed().as_secs(),
                 e.map_or(0, |e| e.bytes),
@@ -1168,6 +1169,8 @@ impl VoiceLink {
                 u.speed_ppm,
                 d.map_or(0, |d| d.packets),
                 d.map_or(0, |d| d.bad_packets),
+                d.map_or(0, |d| d.zero_packets),
+                d.map_or(0, |d| d.headers),
                 d.map_or(0, |d| d.concealed),
                 level_text(d.as_ref()),
                 first_sound_text(d.as_ref()),
