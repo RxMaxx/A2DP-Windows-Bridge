@@ -176,12 +176,34 @@ pub fn set_default_render_device(id: &str) -> Result<(), CaptureError> {
     tracing::debug!(target: LOG_TARGET, "audio devices: setting default render endpoint to {id}");
     audio_policy::set_default_endpoint(id).map_err(|e| {
         tracing::debug!(target: LOG_TARGET, "audio devices: SetDefaultEndpoint({id}) failed: HRESULT 0x{:08x}", e.code().0 as u32);
-        if not_found(e.code().0) {
-            CaptureError::DeviceNotFound(id.to_owned())
-        } else {
-            CaptureError::windows("SetDefaultEndpoint", e.code().0, e.message())
-        }
+        set_default_error(id, e.code().0, e.message())
     })
+}
+
+/// ID of the render device calls use by default (Communications role), if
+/// there is one
+pub fn default_communications_device() -> Option<String> {
+    let _com = com().ok()?;
+    audio_policy::default_communications_endpoint().ok().flatten()
+}
+
+/// Make `id` the output device calls use by default (Communications role).
+/// Changes the user's system setting: the caller restores the previous
+/// default.
+pub fn set_default_communications_device(id: &str) -> Result<(), CaptureError> {
+    if id.is_empty() {
+        return Err(CaptureError::DeviceNotFound(String::new()));
+    }
+    let _com = com()?;
+    audio_policy::set_default_communications_endpoint(id).map_err(|e| set_default_error(id, e.code().0, e.message()))
+}
+
+fn set_default_error(id: &str, hresult: i32, message: String) -> CaptureError {
+    if not_found(hresult) {
+        CaptureError::DeviceNotFound(id.to_owned())
+    } else {
+        CaptureError::windows("SetDefaultEndpoint", hresult, message)
+    }
 }
 
 /// ID of the default capture device for `role`, if there is one
@@ -210,13 +232,7 @@ pub fn set_default_capture_device(id: &str, role: audio_policy::EndpointRole) ->
         return Err(CaptureError::DeviceNotFound(String::new()));
     }
     let _com = com()?;
-    audio_policy::set_default_capture_endpoint(id, role).map_err(|e| {
-        if not_found(e.code().0) {
-            CaptureError::DeviceNotFound(id.to_owned())
-        } else {
-            CaptureError::windows("SetDefaultEndpoint", e.code().0, e.message())
-        }
-    })
+    audio_policy::set_default_capture_endpoint(id, role).map_err(|e| set_default_error(id, e.code().0, e.message()))
 }
 
 /// Whether an application records from the capture side paired with the
@@ -474,5 +490,6 @@ mod tests {
     fn set_default_rejects_empty_id() {
         // Only the argument check runs: tests never change the default device
         assert!(matches!(set_default_render_device(""), Err(CaptureError::DeviceNotFound(_))));
+        assert!(matches!(set_default_communications_device(""), Err(CaptureError::DeviceNotFound(_))));
     }
 }

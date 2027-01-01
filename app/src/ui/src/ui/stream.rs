@@ -426,7 +426,7 @@ impl VolumeControl {
         self.preset.filter(|_| self.moved)
     }
 
-    /// Bounds the slider's travel to `pct` % (the Auracast volume ceiling),
+    /// Bounds the slider's travel to `pct` % (the volume limit),
     /// so its thumb cannot move past it; 100 is the whole range. The core
     /// holds the level under the ceiling too, so a drag that would pass it is
     /// held back whatever the slider shows.
@@ -450,6 +450,12 @@ impl VolumeControl {
         self.preset = self.preset.map(|p| p.min(ceiling));
         self.held = self.held.map(|h| h.min(pct));
         cx.notify();
+    }
+
+    /// Where the slider's travel ends, in percent
+    #[cfg(test)]
+    pub fn slider_end(&self, cx: &App) -> u32 {
+        self.slider.read(cx).max_value().round() as u32
     }
 
     /// The card's device is (no longer) the one connected
@@ -519,6 +525,29 @@ impl VolumeControl {
             self.send(0, cx);
         }
     }
+}
+
+/// The volume limit of headphones and speakers; 100 %: none. Not under 10 %,
+/// where there would be next to nothing to hear.
+pub fn volume_limit(id: &'static str, s: &ipc::Settings, wide: bool) -> AnyElement {
+    let label = t("ui.dev.auracast_volume_limit");
+    let choices = (1..=10u8).rev().map(|i| ui::Choice::new(i * 10, format!("{}%", i * 10))).collect();
+    let value = s.volume_limit.unwrap_or(100);
+    let save = |v: &u8, _: &mut Window, cx: &mut App| {
+        let v = *v;
+        app::save_settings(move |s| s.volume_limit = (v < 100).then_some(v), cx);
+    };
+    if wide {
+        ui::select_wide(id, label, &value, choices, false, save).into_any_element()
+    } else {
+        ui::select_labelled(id, label, &value, choices, false, save).into_any_element()
+    }
+}
+
+/// How far the slider of the stream goes, in percent: the volume limit, which
+/// is not the broadcast's
+pub fn slider_max(snap: &ipc::Snapshot) -> u32 {
+    if snap.stream.broadcast.is_some() { 100 } else { snap.settings.volume_limit.unwrap_or(100).into() }
 }
 
 impl Render for VolumeControl {
@@ -1248,6 +1277,14 @@ pub fn fix_for(code: Option<&str>, key: &str, cx: &App) -> Option<FixAction> {
     Some(model::fix_for(snap, code, key))
 }
 
+/// An error's text, as its panel and the flyout show it over the fix
+pub fn error_message(message: &Msg, cx: &App) -> String {
+    match app::core(cx).read(cx).snap() {
+        Some(snap) => model::error_text(snap, message),
+        None => tm(Some(message)),
+    }
+}
+
 /// Runs a fix -> done when its request (if any) ended; a failure shows as
 /// a notice
 pub fn run_fix(fix: &FixAction, window: &mut Window, cx: &mut App) -> Task<()> {
@@ -1576,7 +1613,7 @@ pub fn error_panel(
     ui::banner(
         BannerKind::Error,
         Some(title.map_or_else(|| t("status.error"), str::to_owned).into()),
-        Some(div().child(ui::text(tm(Some(message)))).into_any_element()),
+        Some(div().child(ui::text(error_message(message, cx))).into_any_element()),
         Some(actions.into_any_element()),
         None,
         cx,

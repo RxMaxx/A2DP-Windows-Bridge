@@ -18,6 +18,7 @@ use codec::{CodecKind, Encoder, EncoderConfig, PeerParams, Quality};
 use media_queue::MediaSink;
 use pipeline::{BufferPreset, CaptureInput, InputFormat, Pipeline, PipelineConfig, SampleType};
 
+use crate::default_output::DefaultDeviceGuard;
 use crate::health::{CaptureReading, StreamHealth};
 use crate::messages::{CodecStopKind, Msg};
 use crate::mute_output::OutputMute;
@@ -969,126 +970,6 @@ fn restart_pipeline(
     Ok(())
 }
 
-/// Restores the default output device when the session ends (virtual or
-/// output device mode switched it)
-pub(crate) struct DefaultDeviceGuard(pub(crate) Option<String>);
-
-impl DefaultDeviceGuard {
-    /// Follows the session's source: its device becomes the default output
-    /// when it asks for that, keeping the device to restore; any other source
-    /// plays through the device from before, restored now. Before the source
-    /// opens: System Loopback captures whatever is the default.
-    pub(crate) fn follow(&mut self, source: &SourceRequest) {
-        match source.default_switch_device() {
-            Some((id, name)) => {
-                let keep = self.0.take();
-                *self = DefaultDeviceGuard::switch_keeping(id, name, keep);
-            }
-            None => *self = DefaultDeviceGuard(None),
-        }
-    }
-
-    /// Makes `id` the default output device. The device before is restored
-    /// at the end even when the switch failed: Windows may have switched
-    /// one role (Console, Multimedia) before the other failed.
-    pub(crate) fn switch_to(id: &str, name: &str) -> DefaultDeviceGuard {
-        DefaultDeviceGuard::switch_keeping(id, name, None)
-    }
-
-    /// [`DefaultDeviceGuard::switch_to`], restoring `keep` at the end when
-    /// it is a device to restore already. The device to restore is held by
-    /// the session agent too (restored if the core goes away).
-    fn switch_keeping(id: &str, name: &str, keep: Option<String>) -> DefaultDeviceGuard {
-        // The session before kept it switched for this one: its device to
-        // restore is this one's. So is a restore the session agent did not
-        // get (it was lost).
-        let handed = handover().restore.take().or_else(session_host::default_device::take_lost_restore);
-        let before = session_host::devices::default_render_device();
-        let name = crate::diag::quoted(crate::diag::log_name(name));
-        if crate::paths::service_mode() {
-            // The service's log: no device IDs
-            tracing::debug!(
-                "default output: switching (one before: {}, handed over: {})",
-                before.is_some(),
-                handed.is_some()
-            );
-        } else {
-            tracing::debug!("default output: switching to {name} ({id}), was {before:?}, handed over {handed:?}");
-        }
-        let restore = keep.or(handed).or_else(|| restore_target(before, id));
-        if let Err(e) = session_host::default_device::switch_render_default(id, restore.as_deref()) {
-            tracing::warn!("failed to make {name} the default output device: {e}");
-        }
-        DefaultDeviceGuard(restore)
-    }
-}
-
-/// The device to restore: the one before, unless that is the one switched to
-fn restore_target(before: Option<String>, switched_to: &str) -> Option<String> {
-    before.filter(|b| b != switched_to)
-}
-
-/// A session stopped for one that switches the default output to the same
-/// device (its settings changed, issue #203): Windows stays on that device
-/// through the reconnect instead of playing through the speakers for a few
-/// seconds, and the device to restore passes to the new session
-#[derive(Debug, Default, PartialEq)]
-struct DefaultHandover {
-    /// The device the session about to start switches to (set while the
-    /// running one stops)
-    next: Option<String>,
-    /// The device to restore that the stopped session left to the new one
-    restore: Option<String>,
-}
-
-static HANDOVER: Mutex<DefaultHandover> = Mutex::new(DefaultHandover { next: None, restore: None });
-
-fn handover() -> std::sync::MutexGuard<'static, DefaultHandover> {
-    HANDOVER.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-impl DefaultHandover {
-    /// A session ends with `restore` to restore while `current` is the
-    /// default output: kept for the next session when it switches to the
-    /// current one; otherwise the device to restore now
-    fn end(&mut self, current: Option<&str>, restore: String) -> Option<String> {
-        if self.next.is_some() && self.next.as_deref() == current {
-            self.restore = Some(restore);
-            None
-        } else {
-            Some(restore)
-        }
-    }
-
-    /// The device left to restore that no session took over (the new one
-    /// ended before switching)
-    fn unclaimed(&mut self) -> Option<String> {
-        if self.next.is_some() { None } else { self.restore.take() }
-    }
-}
-
-/// The session about to start switches to `next` (None: it does not, or no
-/// session starts): set while the running one stops
-pub(crate) fn expect_default_switch(next: Option<&str>) {
-    handover().next = next.map(str::to_string);
-}
-
-/// After a session ended: restores the device a stopped session left to
-/// one that never switched
-pub(crate) fn restore_unclaimed_default() {
-    let unclaimed = handover().unclaimed();
-    if let Some(id) = unclaimed {
-        restore_default(&id);
-    }
-}
-
-fn restore_default(id: &str) {
-    tracing::debug!("default output: restoring {}", crate::diag::log_name(id));
-    if let Err(e) = session_host::default_device::restore_render_default(id) {
-        tracing::warn!("could not restore the default output device: {e}");
-    }
-}
-
 /// Logs the gaps WASAPI reports in the captured audio as they increase, at
 /// most every 2 s (v1 WasapiCapture: "Data discontinuity (count=N)"; the
 /// capture already skips the ones right after it starts)
@@ -1121,21 +1002,6 @@ impl DiscontinuityLog {
     pub(crate) fn tick(&mut self, count: u64) {
         if let Some((count, new)) = self.check(count, Instant::now()) {
             tracing::warn!("capture: data discontinuity (count={count}, {new} new)");
-        }
-    }
-}
-
-impl Drop for DefaultDeviceGuard {
-    fn drop(&mut self) {
-        if let Some(id) = self.0.take() {
-            let mut h = handover();
-            let current = h.next.is_some().then(session_host::devices::default_render_device).flatten();
-            let now = h.end(current.as_deref(), id);
-            drop(h);
-            match now {
-                Some(id) => restore_default(&id),
-                None => tracing::debug!("default output: kept for the next session"),
-            }
         }
     }
 }
@@ -1323,8 +1189,8 @@ fn play_through_windows(
     switch_default_again: &mut bool,
     output_mute: &mut OutputMute,
 ) {
-    if default_guard.0.is_some() {
-        *default_guard = DefaultDeviceGuard(None);
+    if default_guard.switched() {
+        *default_guard = DefaultDeviceGuard::default();
         *switch_default_again = true;
     }
     output_mute.tick(false);
@@ -3181,7 +3047,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         preferred = picked;
     }
 
-    let mut default_guard = DefaultDeviceGuard(None);
+    let mut default_guard = DefaultDeviceGuard::default();
     // Restored while the headphones are off: switched again when they are back
     let mut switch_default_again = false;
     default_guard.follow(&source);
@@ -3550,6 +3416,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // Headphone volume and a Windows volume act as one (volume_sync.rs)
     let mut volume_choice = crate::volume_sync::EndpointChoice::for_stream(&req.volume_sync, &source);
     let mut volume = volume_choice.clone().map(crate::volume_sync::VolumeSyncer::new);
+    let mut limit = crate::volume_limit::Guard::default();
     let mut output_mute = OutputMute::new();
     output_mute.tick(req.mutes_output(&source));
 
@@ -3589,6 +3456,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let mut health = StreamHealth::start(host.stats().clone(), format.sample_rate, active.health());
     let mut idle = pipeline::idle_suspend::IdleSuspend::new(codec::dev::overrides().idle_suspend_secs);
     let mut resync = pipeline::loss_resync::LossResync::from_env();
+    let mut slow_incoming = pipeline::slow_incoming::SlowIncoming::default();
     let mut link_rate = crate::link_clock_rate::LinkClockRate::default();
     if resync.pct() > 0 {
         tracing::info!(
@@ -3665,7 +3533,12 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             inner.set_assumed(&addr, k, true);
         }
         output_mute.tick(req.mutes_output(&current_source) && active.may_mute(headset.active()));
+        default_guard.tick();
         let level = host.remote_volume();
+        if let Some(to) = limit.check(level) {
+            host.request_volume(to);
+        }
+        let level = level.map(crate::volume_limit::held);
         inner.remember_volume(&addr, level);
         crate::asha::set_beside_level(level);
 
@@ -4015,6 +3888,15 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                     resync_stream(&*host, "asked for by hand");
                 } else if let Some(share) = resync.tick(Instant::now(), lost, made) {
                     resync_stream(&*host, &format!("the link is clean again after losing {share}% of the audio"));
+                } else if inner.reconnects(req.device)
+                    && slow_incoming.tick(Instant::now(), drops, made, stats.link().by_device, stats.radio().rssi)
+                {
+                    tracing::warn!(
+                        "stream: the link the headphones opened carries less than the audio needs although the signal \
+                         is good; dropping it to connect from this PC"
+                    );
+                    // The next round finds the connection lost
+                    host.drop_acl_link(Duration::from_secs(2));
                 }
             }
         } else if headset.link_lost(inner) {
@@ -4261,6 +4143,11 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                     break;
                 }
             }
+            // The stack restores the last volume, from before a limit set
+            // while the headphones were away
+            if !fresh_stack && crate::volume_limit::limited() {
+                host.set_restore_volume(inner.first_connect_volume(&addr, &req));
+            }
             // A new stack knows neither the device nor the stream: connect
             // and configure in full
             let t = Instant::now();
@@ -4420,8 +4307,8 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             pipeline = Some(p);
             inner.stream_info(info.clone());
         }
-        if switch_default_again && let Some((id, name)) = current_source.default_switch_device() {
-            default_guard = DefaultDeviceGuard::switch_to(id, name);
+        if switch_default_again && current_source.default_switch().is_some() {
+            default_guard.follow(&current_source);
             switch_default_again = false;
         }
         headset.reconnected(inner);
@@ -5059,33 +4946,6 @@ mod tests {
     fn going_to_sleep_keeps_a_working_stream() {
         assert_eq!(check_link(false, false, false, true), LinkCheck::Fine);
         assert_eq!(check_link(false, false, true, true), LinkCheck::Fine);
-    }
-
-    #[test]
-    fn the_device_before_is_restored_unless_it_was_the_target() {
-        assert_eq!(restore_target(Some("{a}".into()), "{b}"), Some("{a}".into()));
-        assert_eq!(restore_target(Some("{b}".into()), "{b}"), None);
-        assert_eq!(restore_target(None, "{b}"), None);
-    }
-
-    #[test]
-    fn the_default_output_stays_switched_for_a_session_to_the_same_device() {
-        // Settings changed: the next session switches to the same device
-        let mut h = DefaultHandover { next: Some("{cable}".into()), restore: None };
-        assert_eq!(h.end(Some("{cable}"), "{speakers}".into()), None);
-        assert_eq!(h.restore.as_deref(), Some("{speakers}"));
-        // Not left to restore while the next session starts
-        assert_eq!(h.unclaimed(), None);
-        // It never switched (it failed before): restored when it ends
-        h.next = None;
-        assert_eq!(h.unclaimed().as_deref(), Some("{speakers}"));
-        assert_eq!(h, DefaultHandover::default());
-        // Another device next, or no session next: restored now
-        let mut h = DefaultHandover { next: Some("{other}".into()), restore: None };
-        assert_eq!(h.end(Some("{cable}"), "{speakers}".into()).as_deref(), Some("{speakers}"));
-        let mut h = DefaultHandover::default();
-        assert_eq!(h.end(Some("{cable}"), "{speakers}".into()).as_deref(), Some("{speakers}"));
-        assert_eq!(h, DefaultHandover::default());
     }
 
     #[test]

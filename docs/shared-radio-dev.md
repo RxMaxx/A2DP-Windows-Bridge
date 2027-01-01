@@ -225,7 +225,7 @@ The table below applies to BTstack. All hardware tests so far used BTstack.
 | Adapter family | What runs before sharing | Tested on hardware? |
 |:--|:--|:--|
 | Intel | Intel's firmware loader | Not tested on hardware |
-| MediaTek MT79xx, MT7663 | MediaTek's firmware loader | Only the MT7922, with 3.2.0-beta.1 (2026-12-20 and 2026-12-23, #983). Sharing reached **Ready** and LDAC 990 kbps kept playing, but Windows did not accept the radio, so no peripheral could be paired |
+| MediaTek MT79xx, MT7663 | MediaTek's firmware loader | Only the MT7922 (AMD RZ616, 0E8D:0616), with 3.2.0-beta.1.alpha.2 (2026-12-31, #983). See [Results on hardware](#results-on-hardware) |
 | Qualcomm QCA61x4, QCA9377, WCN6855, WCN785x | Qualcomm's firmware loader | Not tested on hardware |
 | Qualcomm Atheros AR30xx | The AR30xx firmware loader | Not tested on hardware |
 | Realtek chips with firmware only in Realtek's Windows driver (RTL8852BD, RTL8852BT, RTL8922A) | The loader for those driver files | Not tested on hardware |
@@ -234,7 +234,7 @@ The table below applies to BTstack. All hardware tests so far used BTstack.
 | Broadcom with a `.hcd` file in the firmware folder | Nothing. The patch is loaded during HCI initialization, through the broker | Not tested on hardware |
 | CSR, Barrot, Actions, Marvell | Nothing. These chips run the firmware already on them | Not tested on hardware |
 
-"Not tested" means that this repository has no record of a sharing test on that family. Nothing has been tested since the setup described here replaced the earlier one.
+"Not tested" means that this repository has no record of a sharing test on that family.
 
 Workarounds for single chips also apply while sharing:
 
@@ -261,6 +261,40 @@ Workarounds for single chips also apply while sharing:
 **The buffer rule.** The pool that carries LE data is the adapter's LE pool, or the BR/EDR pool if the adapter has no LE pool. The broker cannot split a pool with one buffer (see [Data buffers](#data-buffers)), so Windows would get no LE connection.
 
 The check also looks at the BR/EDR pool by itself, for classic devices. If only that pool is too small, LE peripherals are still shared. In that case, Windows cannot connect to classic devices (status 0x0D), and the log says so. If the adapter cannot share LE peripherals, sharing does not start at all, even if classic devices would work.
+
+### Results on hardware
+
+A user tested a MediaTek MT7922 (AMD RZ616) on 2026-12-31 (#983), with BlueCaster
+3.2.0-beta.1.alpha.2, WinUSB, Windows 11 Pro 26H2 (build 26300) and usbip-win2 0.9.8.1:
+
+| What | Result |
+| --- | --- |
+| Windows accepts the shared adapter | Yes. Bluetooth is on, and **Add a device** searches |
+| LDAC 990 kbps while sharing | Played for more than 10 minutes without dropped packets or send errors |
+| Windows finds devices | Yes. A speaker in pairing mode appeared in **Add a device** |
+| Windows connects to a classic device | The link came up once, but Windows ended it after half a minute. Windows logged one BTHUSB event 50, most likely for this link |
+| Pairing, input from a peripheral, file transfer, voice links | Not tested |
+
+With the earlier 3.2.0-beta.1, Windows did not accept the radio, because the virtual
+controller left Inquiry unanswered.
+
+**BTHUSB events** in Windows' System log:
+
+- **Event 3** (a command timed out): the virtual controller left a command unanswered.
+- **Event 5** (an HCI event of the wrong size): an answer was too short or too long. In the
+  test above, the likely cause was Write Automatic Flush Timeout (0x0C28): the virtual
+  controller answered with an error that lacked the connection handle.
+- **Event 50** (a legacy connection refused): as far as we can tell, Windows refuses a device
+  whose saved pairing does not count as Secure Simple Pairing (Windows policy
+  `AllowLegacyCombinationLinkKeys`). Removing the device from Windows and pairing it again
+  may help. Nobody has tried that yet.
+
+**A device that Windows doesn't list.** In the same test, **Add a device** did not show the
+speaker until it was in pairing mode, although the speaker was on the list. The capture shows
+LE advertisements from the speaker all along, but they mark the speaker as not discoverable
+(AD flags 0x00). The broker passes on every advertisement of a listed device while Windows scans,
+and Windows decides what to show. In pairing mode, Windows probably found the speaker as a
+classic device.
 
 ### Hardware checklist
 
@@ -297,7 +331,7 @@ Also check these:
 
 ## Classic devices
 
-Windows can search for classic devices, connect to them, pair with them and exchange data. The code is in `shared/broker/classic.rs`. So far only the emulator tests it, with a keyboard and mouse and with file transfers, both when Windows connects and when the device does. Nobody has tried it with Windows and a real adapter yet.
+Windows can search for classic devices, connect to them, pair with them and exchange data. The code is in `shared/broker/classic.rs`. The emulator tests it with a keyboard and mouse and with file transfers, both when Windows connects and when the device does. With Windows and a real adapter, only a single connection has been seen (see [Results on hardware](#results-on-hardware)).
 
 **Who owns a device.** The adapter and a classic device have only one link and one link key between them, so each device belongs to either BlueCaster or Windows, with all its profiles. BlueCaster owns every device it is connected or connecting to, and every audio device saved in BlueCaster. Windows can have any other device. If BlueCaster connects to a device that Windows is using, the broker first ends Windows' link to it.
 
@@ -360,6 +394,7 @@ Windows' scans take airtime from audio, so they have limits. BlueCaster's own va
 
 **Other settings that both sides write.**
 
+- The automatic flush timeout (0x0C28) belongs to a single link. Windows can set it for its own classic links only, so BlueCaster's audio keeps its own value.
 - The adapter's event masks (general and LE) also include the events that Windows' links need.
 - The adapter's inquiry mode follows the side that is searching.
 - Windows' event filter never reaches the adapter, where it would apply to BlueCaster's connections too. The virtual controller doesn't support it.

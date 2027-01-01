@@ -17,7 +17,7 @@ use gpui_kit::{
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use ipc::{ErrorInfo, StreamState};
-use ui_model::i18n::{t, tm};
+use ui_model::i18n::t;
 use ui_model::profile::{audio_entries, entry_of};
 use ui_model::view::flyout::{FixTarget, FlyoutError, FlyoutParts, fix_target, flyout_error, flyout_parts};
 use ui_model::view::stream::{stream_active, stream_status_text};
@@ -32,8 +32,8 @@ use crate::ui::device_switcher::device_switcher;
 use crate::ui::mixer::MixerList;
 use crate::ui::stream::{
     CodecBadge, ConnectButton, QualityIndicator, VolumeControl, adapter_drivers, battery_level, codec_badge,
-    copy_error, current_profile, dot, fix_for, fix_icon, is_app_fault, mic_row, report_error, ring_sized, run_fix,
-    state_colors,
+    copy_error, current_profile, dot, error_message, fix_for, fix_icon, is_app_fault, mic_row, report_error,
+    ring_sized, run_fix, state_colors,
 };
 use crate::ui::{self, ButtonKind, IconName, icon};
 use crate::windows;
@@ -468,7 +468,7 @@ impl Flyout {
                     .items_start()
                     .gap(theme::S2)
                     .child(div().flex_none().mt(px(1.)).text_color(p.bad_text).child(icon(IconName::ErrorCircle)))
-                    .child(div().flex_1().min_w_0().child(tm(Some(&e.message)))),
+                    .child(div().flex_1().min_w_0().child(error_message(&e.message, cx))),
             )
             .child(actions)
     }
@@ -520,11 +520,12 @@ impl Render for Flyout {
                     flyout_parts(snap),
                     app::mixer_shown(Some(&snap.settings), &crate::host::offers(cx)),
                     flyout_error(self.req_error.as_ref(), snap),
+                    crate::ui::stream::slider_max(snap),
                 )
             })
         };
         // The connection screen while the core is not ready (Gate compact)
-        let Some((parts, mixer_shown, error)) = seen else {
+        let Some((parts, mixer_shown, error, slider_max)) = seen else {
             self.mixer = None;
             let core = self.core.read(cx);
             return page.min_h(px(200.)).child(shell::connection_screen(&core.conn, true, cx)).into_any_element();
@@ -543,6 +544,7 @@ impl Render for Flyout {
             if parts.profile {
                 // As on Home: the volume while a device is in use
                 if parts.volume {
+                    self.volume.update(cx, |v, cx| v.set_max_percent(slider_max, cx));
                     body.push(self.volume.clone().into_any_element());
                     // A broadcast: the controlling speaker's buttons move this volume
                     if broadcasting(self.core.read(cx)) {
@@ -651,11 +653,104 @@ impl Render for Flyout {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
     use ipc::{ErrorInfo, Msg};
+    use serde_json::{Value, json};
 
     use super::Flyout;
-    use crate::testing::{Harness, snapshot};
+    use crate::testing::{Answer, Harness, click_at, device, profile, snapshot};
+
+    const OFF: &str = "00:A2:D0:00:00:02";
+    const ON: &str = "00:A2:D0:00:00:05";
+
+    /// Two saved devices, the stream of the first one in `state`
+    fn two_devices(state: &str, message: &str) -> Value {
+        let mut s = snapshot();
+        s["devices"] = json!([device(OFF, "Off"), device(ON, "On")]);
+        s["profiles"] = json!([profile("Off", OFF, "Off", json!({})), profile("On", ON, "On", json!({}))]);
+        s["active_profile"] = "Off".into();
+        s["stream"] = json!({"state": state, "message": {"key": message, "args": []}, "profile": "Off"});
+        s
+    }
+
+    fn choose(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, entry: usize) {
+        h.on(cx, w, |window, cx| window.click("device-switcher", cx));
+        let at = h.on(cx, w, |window, _| window.find_all("choice")[entry].bounds().center());
+        h.on(cx, w, |window, cx| click_at(window, at, cx));
+    }
+
+    fn device_shown(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle) -> String {
+        h.on(cx, w, |window, _| window.find("device-switcher").label().unwrap_or_default().to_owned())
+    }
+
+    /// The device that did not answer is left for another one, which
+    /// connects at once (issue #1296)
+    #[gpui_kit::test]
+    fn another_device_is_chosen_after_a_failed_connection(cx: &mut TestAppContext) {
+        let mut h = Harness::start(cx, two_devices("error", "error.connect_no_answer"));
+        h.answer("stream.start", Answer::Ok(Value::Null));
+        let (w, _) = h.open(cx, |window, cx| cx.new(|cx| Flyout::new(window, cx)));
+        assert!(device_shown(&mut h, cx, w).ends_with("Off"));
+        choose(&mut h, cx, w, 1);
+        assert_eq!(h.calls("stream.start"), [json!({"profile": "On"})]);
+        assert!(h.calls("profile.set_active").is_empty(), "stream.start makes it the active one");
+        // What the core makes of it (CoreState::begin_stream)
+        h.edit(cx, |s| {
+            s["active_profile"] = "On".into();
+            s["stream"] = json!({"state": "connecting", "message": {"key": "status.initializing", "args": []},
+                "profile": "On"});
+        });
+        assert!(device_shown(&mut h, cx, w).ends_with("On"));
+    }
+
+    /// The device that did not answer, chosen again, is tried again. One
+    /// that connects or streams is left alone.
+    #[gpui_kit::test]
+    fn the_device_that_failed_is_tried_again_when_chosen_again(cx: &mut TestAppContext) {
+        for (state, message, calls) in [
+            ("error", "error.connect_no_answer", vec![json!({"profile": "Off"})]),
+            ("connecting", "status.connecting", vec![]),
+            ("streaming", "status.connected", vec![]),
+        ] {
+            let mut h = Harness::start(cx, two_devices(state, message));
+            h.answer("stream.start", Answer::Ok(Value::Null));
+            let (w, _) = h.open(cx, |window, cx| cx.new(|cx| Flyout::new(window, cx)));
+            choose(&mut h, cx, w, 0);
+            assert_eq!(h.calls("stream.start"), calls, "{state}");
+            assert!(h.calls("profile.set_active").is_empty(), "{state}");
+        }
+    }
+
+    /// With nothing streaming and nothing failed, a device is only chosen:
+    /// the big button connects it
+    #[gpui_kit::test]
+    fn another_device_is_only_chosen_while_idle(cx: &mut TestAppContext) {
+        let mut h = Harness::start(cx, two_devices("idle", "status.ready"));
+        h.answer("profile.set_active", Answer::Ok(Value::Null));
+        h.answer("stream.start", Answer::Ok(Value::Null));
+        let (w, _) = h.open(cx, |window, cx| cx.new(|cx| Flyout::new(window, cx)));
+        choose(&mut h, cx, w, 1);
+        assert_eq!(h.calls("profile.set_active"), [json!({"name": "On"})]);
+        assert!(h.calls("stream.start").is_empty());
+        h.edit(cx, |s| s["active_profile"] = "On".into());
+        h.on(cx, w, |window, cx| window.click("connect", cx));
+        assert_eq!(h.calls("stream.start"), [json!({"profile": "On"})]);
+    }
+
+    /// While BlueCaster still tries one device, choosing another one
+    /// connects to that one instead
+    #[gpui_kit::test]
+    fn another_device_is_chosen_while_connecting(cx: &mut TestAppContext) {
+        for (state, message) in [("connecting", "status.connecting"), ("reconnecting", "status.connection_lost")] {
+            let mut h = Harness::start(cx, two_devices(state, message));
+            h.answer("stream.start", Answer::Ok(Value::Null));
+            let (w, _) = h.open(cx, |window, cx| cx.new(|cx| Flyout::new(window, cx)));
+            choose(&mut h, cx, w, 1);
+            assert_eq!(h.calls("stream.start"), [json!({"profile": "On"})], "{state}");
+            assert!(h.calls("profile.set_active").is_empty(), "{state}");
+        }
+    }
 
     /// A failed Connect shows until the stream moves on; a new connection to
     /// a core whose stream did not is no such change

@@ -3423,6 +3423,16 @@ pub struct Settings {
     /// indicator (off by default; with Volume Sync only). Applied at once.
     #[serde(default)]
     pub volume_indicator: bool,
+    /// The volume of headphones and speakers never stays above this, a
+    /// percentage (0..=100); None (the default): no limit. Applied at once. A
+    /// broadcast has its own, dev_debug.auracast_volume_limit.
+    #[serde(default)]
+    pub volume_limit: Option<u8>,
+    /// A device made Windows' default output while connected also becomes the
+    /// default communications device, for playback only (off by default).
+    /// Applied at once.
+    #[serde(default)]
+    pub switch_calls_output: bool,
     /// The default output device is muted while streaming, so only the
     /// audio device plays (developer mode; off by default). A change
     /// starts the profile in use again.
@@ -5026,6 +5036,8 @@ pub enum Method {
     /// no stream.
     #[serde(rename = "mic_processing.preview")]
     MicProcessingPreview { name: String, processing: Option<MicProcessing> },
+    /// The profile for the next Connect. The error of another device's
+    /// connection ends with it; a running stream goes on.
     #[serde(rename = "profile.set_active")]
     ProfileSetActive { name: String },
     /// The auracast.* methods: error developer.off while developer mode is

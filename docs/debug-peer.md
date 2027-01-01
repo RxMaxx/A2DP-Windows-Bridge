@@ -185,8 +185,12 @@ Completed Packets (0x0C35), which the Bluetooth specification leaves unanswered.
 - The list of supported commands no longer includes 0x0420, 0x2014, 0x201D,
   0x201E, 0x201F, 0x2033 and 0x2034. They used to be listed, but were never
   answered.
+- An error for a command about a link or a device also names the connection handle or
+  address. Windows discards a shorter answer and logs BTHUSB event 5.
 
-We don't know whether Windows sends any unsupported commands.
+On the one PC tested so far (#983), Windows sent only one unsupported command: Write
+Automatic Flush Timeout (0x0C28), for a classic link. The virtual controller now supports
+it.
 
 ## Testing BlueCaster's own keyboard and mouse support
 

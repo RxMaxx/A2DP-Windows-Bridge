@@ -14,6 +14,8 @@ english_only: true
     microphone on a Qualcomm FastConnect 7800 (2026-12-20, #979)
   - Auto over six days on an ASUS USB-BT600 + OnePlus Bullets Wireless Z3 with
     3.1.9 (#1212)
+  - on the same pair with a develop-v3.x build of 2026-12-29: CVSD, 70 minutes
+    of mSBC in one go, and Auto after a link loss (#1212)
   - LE Audio: the microphone on several adapters (#498, #641, #686), and Auto on
     an MT7922 + WH-1000XM6 with 3.1.6 (2026-12-15, #674)
 - See [Verified](#verified) and the
@@ -1292,8 +1294,8 @@ another program recorded CABLE Output.
 
 - **CVSD**: the audio connection opened 3 of 3 times, about 3 min 11 s in
   total (8 kHz, eSCO, alt 2, 48-byte payloads). The signal is in all three
-  recordings. Each close went back to alt 0, and AAC resumed. One SCO write
-  failed with 0x57 at the first open, none at the other two.
+  recordings. Each close went back to alt 0, and AAC resumed. One SCO
+  packet was refused with 0x57 at the first open, none at the other two.
 - **70 minutes of mSBC**: one link of 70 min 8 s with 420 render reports of
   10 s. The renderer had 0 underruns and 0 overflows. It dropped 87 samples and
   repeated 573, a correction of -7.3 ppm for an estimated clock difference of
@@ -1302,10 +1304,45 @@ another program recorded CABLE Output.
   (Connection Timeout). Auto opened the voice link again 2.2 s after the
   headphones had reconnected, and the signal came back at CABLE Output.
 - **Still open**: nobody listened to the recordings, so "no clicks" is not
-  confirmed. They contain short peaks, often a multiple of 50 ms apart. Their
-  source is unknown. On a walk at the edge of the range, all 4,002 mSBC frames
-  of 30 s were concealed although none of the 10,005 SCO packets was marked
-  bad. The cause is unknown.
+  confirmed.
+
+What the logs and counters of these tests show:
+
+- **Frames concealed without a bad packet**: on a walk at the edge of the
+  range, all 4,002 mSBC frames of 30 s were concealed although none of the
+  10,005 SCO packets was marked bad. Those frames never arrived.
+  - In every report, the samples were exactly 120 for each frame counted as
+    decoded or concealed. In that build, a damaged frame whose header arrived
+    broke this sum: a single frame with a wrong checksum was left out, and a
+    frame with a long run of zeros was counted twice.
+  - So the gaps contained no frame headers. The decoder had not lost its
+    place: it decoded every frame again once headers came back.
+  - This means that the controller fills the gaps itself and marks the filler
+    as good (packet status 0). The filler is probably all zeros, but the logs
+    of that build do not show it.
+  - The "downlink" log lines now count the all-zero packets and the frame
+    headers. A concealed frame without a header never arrived. One with a
+    header arrived damaged.
+  - BTstack's concealment repeats the last piece of sound (up to 32 ms) at full
+    level for as long as the gap lasts. BlueCaster now fades it out between 30
+    and 60 ms (`voice_fade` in `sbc-voice-sys`) and fades the sound in when it
+    returns.
+- **The packet refused with 0x57**: this is BTstack's
+  `BTSTACK_ACL_BUFFERS_FULL`, not a Windows error, and the packet never reached
+  USB. BTstack's "can send now" event can wait in btstack-sys's queue, and
+  BTstack's only packet buffer can be in use again by then. BlueCaster sends
+  again at the next event. At that point, it sends only silence anyway.
+- **Short peaks**: most are a multiple of 50 ms apart, and this grid slowly
+  drifts against the recording. It often shifts when the phone starts its file
+  again. BlueCaster has no 50 ms step in this path (3 ms packets, 7.5 ms
+  frames, 10 ms render periods), and the peaks are not more frequent near drift
+  corrections or concealed frames. They probably come from the phone.
+- **Gaps in the recording** (the longest about 0.8 s): the renderer had no
+  underrun, dropped nothing for lack of room and kept its pace. The sound was
+  lost after it, in the cable or in the recording program.
+- **Drift corrections**: that build dropped or repeated samples, up to 8 at a
+  time, and the recording shows most of these jumps. The renderer now changes
+  its speed slightly instead.
 
 ## Not verified / hardware checklist
 
@@ -1321,8 +1358,8 @@ Checked so far on the UB500 + WH-1000XM4 (mSBC, full speed, one link):
 Also checked on an ASUS USB-BT600 (#1212, see
 [above](#auto-in-everyday-use-user-report-319-issue-1212)):
 
-- 2 and 3 with CVSD (alt 2, 48-byte payloads). For 4, only that one write
-  failed with 0x57 at the first open
+- 2, 3 and 4 with CVSD (alt 2, 48-byte payloads), without a USB error in the
+  log
 - 13 (291 on/off cycles in Auto, and one link loss)
 - 14 (70 minutes of mSBC, with the drift counters and a recording of CABLE
   Output), except that nobody has listened for clicks

@@ -1014,6 +1014,7 @@ impl Engine {
             HciEvent::RemoteVersion { .. }
             | HciEvent::RemoteFeatures { .. }
             | HciEvent::QosSetup { .. }
+            | HciEvent::PacketTypes { .. }
             | HciEvent::ModeChange { .. } => {
                 self.details.on_event(&event);
                 self.iso.on_event(now, &event);
@@ -1346,6 +1347,9 @@ impl Engine {
                 }
                 if let Some(handle) = self.core.links.handle(*addr) {
                     self.details.on_stream(handle, plays);
+                    if plays {
+                        self.details.on_playing(handle);
+                    }
                     if plays && main && self.short_poll && self.core.links.role(handle) != Some(Role::Peripheral) {
                         self.details.short_poll(handle);
                     }
@@ -1431,7 +1435,7 @@ impl Engine {
                     self.events.push_back(Event::LinkUp { addr, handle, by_device: incoming });
                     self.core.tx.link_up(handle, false);
                     self.core.l2cap.on_link_up(handle);
-                    self.details.on_link_up(handle);
+                    self.details.on_link_up(handle, incoming);
                     self.open_rx(handle);
                     if let Some(t) = self.config.media_flush.filter(|_| self.hci.info().non_flushable_packets()) {
                         // 11 bits, in slots

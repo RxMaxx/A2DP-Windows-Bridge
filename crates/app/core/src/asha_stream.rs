@@ -27,13 +27,12 @@ use bt_api::{HearingAidHost, Host};
 use bt_store::asha_pairs;
 
 use crate::asha::{AshaAudioPath, AshaStream, HearingAid, Known, PairSide, Started};
+use crate::default_output::DefaultDeviceGuard;
 use crate::messages::Msg;
 use crate::mute_output::OutputMute;
 use crate::report::SessionReport;
 use crate::service::Inner;
-use crate::stream::{
-    DefaultDeviceGuard, SourceInfo, SourceRequest, StreamInfo, StreamRequest, StreamState, VolumeSync,
-};
+use crate::stream::{SourceInfo, SourceRequest, StreamInfo, StreamRequest, StreamState, VolumeSync};
 
 /// What the stream is shown as
 pub const CODEC_NAME: &str = "G.722 (ASHA)";
@@ -283,14 +282,12 @@ fn set_up(host: &Arc<dyn Host>, req: &StreamRequest, stopped: &dyn Fn() -> bool)
         return Err(Msg::new("status.ready"));
     }
     let volume = crate::asha::saved_volume(req.device).unwrap_or(START_VOLUME);
+    let volume = volume.min(bt_api::asha::volume_of_level(crate::volume_limit::limit_level()));
     tracing::info!("ASHA: starting at volume {volume}");
     let stream =
         AshaStream::start(&**host, aids, volume, false, 0).map_err(|e| Msg::with("error.hearing_aid_stream", &[&e]))?;
     host.asha_volume_targets(stream.volume_targets(), volume);
-    let default = match req.source.default_switch_device() {
-        Some((id, name)) => DefaultDeviceGuard::switch_to(id, name),
-        None => DefaultDeviceGuard(None),
-    };
+    let default = DefaultDeviceGuard::of(&req.source);
     match AshaAudioPath::start(&req.source, &stream, host.stats().clone()) {
         Ok(audio) => Ok(Playing { stream, audio, missing, default }),
         Err(e) => {
@@ -365,6 +362,7 @@ pub(crate) fn run(inner: &Arc<Inner>, mut req: StreamRequest) {
     let mut mutes_output = req.mutes_output(&req.source);
     let mut output_mute = OutputMute::new();
     let mut shown_volume = None;
+    let mut limit = crate::volume_limit::Guard::default();
     // The hearing aids are muted for Windows' mute
     let mut muted = false;
     // For the missing one of a pair
@@ -376,6 +374,9 @@ pub(crate) fn run(inner: &Arc<Inner>, mut req: StreamRequest) {
         inner.wait_tick(Duration::from_millis(200));
         if stopped() {
             break;
+        }
+        if let Some(p) = playing.as_mut() {
+            p.default.tick();
         }
         if let Some(p) = playing.as_mut()
             && let Some(next) = inner.take_source_change()
@@ -405,6 +406,9 @@ pub(crate) fn run(inner: &Arc<Inner>, mut req: StreamRequest) {
         }
         if let Some(v) = volume.as_mut() {
             v.tick(sync_volume, &crate::volume_sync::LeHeadphones(&*host));
+        }
+        if let Some(level) = limit.check(host.le_remote_volume()) {
+            host.le_request_volume(level);
         }
         if let Some(level) = host.le_remote_volume().filter(|&l| Some(l) != shown_volume) {
             shown_volume = Some(level);

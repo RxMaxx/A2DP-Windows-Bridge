@@ -20,6 +20,7 @@ use bluecaster_core::profiles::{self, Profile as CoreProfile};
 use bluecaster_core::receiver::{self, ReceiverClient};
 use bluecaster_core::settings::Settings as CoreSettings;
 use bluecaster_core::vendor;
+use bluecaster_core::volume_limit;
 use bluecaster_core::{
     CodecStopKind, IdleListen, LeStreamDetails, MicTarget, ScannedDevice, Service, ServiceEvent, SettingsTx,
     SourceRequest, StreamRequest, StreamState as CoreStreamState, VolumeSync, devices, le_sets, measure_mic,
@@ -472,6 +473,19 @@ impl ClassicVolumes {
         self.seen[i] = Some(volume);
         self.quiet_until[i] = at + CLASSIC_VOLUME_QUIET;
         self.asked[i] = true;
+    }
+
+    /// The volume limit (a level) as it is now: a speaker above it is on its
+    /// way down to it, as if set here: no move the others follow
+    fn hold(&mut self, now: [Option<u8>; 4], limit: u8, at: Instant) -> [Option<u8>; 4] {
+        let held = |v: Option<u8>| v.map(|v| v.min(limit));
+        for (i, v) in now.iter().enumerate() {
+            if v.max(&self.seen[i]).is_some_and(|v| v > limit) {
+                self.set(i, limit, at);
+            }
+        }
+        self.master = held(self.master);
+        now.map(held)
     }
 
     /// The volumes read: the first of `watched` that moved since, and by how
@@ -1000,6 +1014,8 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         unlisted_options_warned: s.unlisted_options_warned,
         volume_sync: s.volume_sync,
         volume_indicator: s.volume_indicator,
+        volume_limit: s.volume_limit,
+        switch_calls_output: s.switch_calls_output,
         mute_output: s.mute_output,
         volume_mixer: s.volume_mixer,
         all_audio_devices: s.all_audio_devices,
@@ -1332,6 +1348,8 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.unlisted_options_warned = s.unlisted_options_warned;
     c.volume_sync = s.volume_sync;
     c.volume_indicator = s.volume_indicator;
+    c.volume_limit = s.volume_limit.filter(|p| *p < 100);
+    c.switch_calls_output = s.switch_calls_output;
     c.mute_output = s.mute_output;
     c.volume_mixer = s.volume_mixer;
     c.all_audio_devices = s.all_audio_devices;
@@ -4722,7 +4740,11 @@ impl CoreState {
             }
             // A paired classic device initiated a connection while idle
             ServiceEvent::DeviceBack(addr) => {
+                // A connection asked for and about to start stays the one:
+                // the device that failed before it may still answer, and
+                // would take its place (issue #1296)
                 if s.settings.auto_reconnect
+                    && stream.state != StreamState::Connecting
                     && !self.service.is_running()
                     && !self.service.is_scanning()
                     && stream.codec_stop.is_none()
@@ -5310,6 +5332,19 @@ impl CoreState {
         self.publish(Event::Profiles { profiles: snap.profiles, active_profile: name });
     }
 
+    /// Another device is chosen after a connection failed: the error was the
+    /// other one's, and a stream in error still names its profile, which the
+    /// flyout's list and Connect would stay on (issue #1296). Nothing
+    /// streams, as before that connection. False: no such error.
+    fn leave_failed_stream(&self, chosen: &str) -> bool {
+        let failed =
+            self.with_snapshot(|s| s.stream.state == StreamState::Error && s.stream.profile.as_deref() != Some(chosen));
+        if failed {
+            self.publish(Event::Stream(StreamStatus { message: Msg::new("status.ready"), ..StreamStatus::default() }));
+        }
+        failed
+    }
+
     /// The USB device of the adapter with this address
     pub(crate) fn adapter_instance(&self, address: &str) -> Option<String> {
         let (_, s) = self.snapshot();
@@ -5593,6 +5628,7 @@ impl CoreState {
         if !here {
             let adapter = self.classic_adapter()?;
             self.classic.wake(&dir, &adapter).map_err(|e| classic_error(&e))?;
+            self.classic_rear_limit().await;
             self.classic_rear_up(&config, &rl, rr.as_deref(), &rear_codec, &src).await?;
         }
         // The front here: a stream before ends (its speaker may be the
@@ -5665,6 +5701,24 @@ impl CoreState {
         self.classic_watch_volumes();
         self.classic_clear_levels();
         Ok(())
+    }
+
+    /// Classic surround: the volume limit set here holds the second adapter's
+    /// speakers too, whose core has settings of its own
+    async fn classic_rear_limit(&self) {
+        let limit = self.service.settings().volume_limit;
+        let sent = async {
+            let snap = self.classic.call(Method::StateSnapshot).await?;
+            let mut settings: Settings = serde_json::from_value(snap["settings"].clone()).map_err(|e| e.to_string())?;
+            if settings.volume_limit != limit {
+                settings.volume_limit = limit;
+                self.classic.call(Method::SettingsSet { settings: Box::new(settings) }).await?;
+            }
+            Ok::<(), String>(())
+        };
+        if let Err(e) = sent.await {
+            tracing::warn!("classic surround: the volume limit did not reach the second adapter's core: {e}");
+        }
     }
 
     /// Classic surround: the rear on the second adapter's core: the mixer,
@@ -5841,14 +5895,15 @@ impl CoreState {
     }
 
     /// Classic surround: one speaker's volume (0..127), held from the main
-    /// speaker's following for a moment (its own report comes later)
+    /// speaker's following for a moment (its own report comes later); within
+    /// the volume limit
     async fn classic_set_volume(&self, i: usize, volume: u8) {
         let config = crate::classic::load_config(&self.config_dir());
         // The same range the poll keeps (classic_watch_volumes): with a main
         // speaker, or Windows carried while on, each stays 1..99 %. Otherwise
         // the poll would re-send a speaker stuck at 0 or 127 every tick.
         let kept_in_range = config.main_speaker().is_some() || !config.master_windows_off;
-        let volume = classic_in_range(volume, kept_in_range);
+        let volume = volume_limit::held(classic_in_range(volume, kept_in_range));
         {
             let mut w = self.classic_vol.lock().unwrap_or_else(|e| e.into_inner());
             if i < 4 {
@@ -5920,6 +5975,7 @@ impl CoreState {
     /// Classic surround: the four together to `volume`: each moves by as
     /// much as they do (their differences kept)
     async fn classic_volume_all(&self, volume: u8) {
+        let volume = volume_limit::held(volume);
         let now = self.classic_volumes().await;
         let was = {
             let mut w = self.classic_vol.lock().unwrap_or_else(|e| e.into_inner());
@@ -5963,12 +6019,13 @@ impl CoreState {
                 let now = me.classic_volumes().await;
                 // The four together: from FL's until set, shown again after
                 // a stream (re)start cleared it
-                let master = {
+                let (now, master) = {
                     let mut w = me.classic_vol.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = w.hold(now, volume_limit::limit_level(), Instant::now());
                     if w.master.is_none() {
                         w.master = now[0];
                     }
-                    w.master
+                    (now, w.master)
                 };
                 if let Some(v) = master {
                     me.classic_publish_master(v);
@@ -6010,6 +6067,7 @@ impl CoreState {
                 let master = {
                     let mut w = me.classic_vol.lock().unwrap_or_else(|e| e.into_inner());
                     let master = w.master.or(seen[0]).map(|v| (i16::from(v) + by).clamp(0, 127) as u8);
+                    let master = master.map(volume_limit::held);
                     w.master = master;
                     master
                 };
@@ -7478,6 +7536,7 @@ impl CoreState {
         }
         let chip = chip_changed(&base, &merged);
         let hotkey_changed = base.hotkeys != merged.hotkeys;
+        let limit_changed = base.volume_limit != merged.volume_limit;
         let le_toggled = base.le_audio() != merged.le_audio();
         let auto_toggled = base.auto_codec != merged.auto_codec;
         let filter_toggled = base.adapter_filter_on() != merged.adapter_filter_on();
@@ -7510,6 +7569,10 @@ impl CoreState {
         }
         if chip {
             me.reload_adapter();
+        }
+        if limit_changed && me.classic.is_running() {
+            let me = me.clone();
+            tokio::spawn(async move { me.classic_rear_limit().await });
         }
         // The adapter list is the one of the old rules
         if filter_toggled {
@@ -8530,6 +8593,9 @@ impl CoreState {
             Method::StreamVolumeStep { delta } => {
                 let stream = self.with_snapshot(|s| s.stream.clone());
                 let volume = volume_step(&stream, delta)?;
+                // A broadcast holds its own level under its own limit
+                let broadcast = bluecaster_core::broadcast_volume::live() || self.service.broadcast_is_current();
+                let volume = if broadcast { volume } else { volume_limit::held(volume) };
                 if stream.volume != Some(volume) {
                     tracing::debug!("IPC: stream.volume_step {delta}: volume {volume}");
                     self.request_volume(volume);
@@ -9495,7 +9561,16 @@ impl CoreState {
             }
             Method::ProfileDelete { name } => blocking(Box::new(move |me| me.delete_profile(&name))).await,
             Method::ProfileSetActive { name } => {
+                let left = self.leave_failed_stream(&name);
                 self.set_active_profile(Some(name));
+                if left {
+                    // Waits for a start or stop under way
+                    return blocking(Box::new(|me| {
+                        me.service.forget_failed_session();
+                        Ok(Value::Null)
+                    }))
+                    .await;
+                }
                 Ok(Value::Null)
             }
             Method::SettingsSet { settings } => blocking(Box::new(move |me| me.settings_set(*settings))).await,
@@ -11066,6 +11141,22 @@ mod tests {
         ] {
             assert!(!custom_qos_fits(&bad), "{bad:?}");
         }
+    }
+
+    /// The output for calls (issue #1308): the window's switch is saved and
+    /// shown again, off until then, also for a window that does not know it
+    #[test]
+    fn the_output_for_calls_follows_the_window() {
+        crate::os::install();
+        let base = CoreSettings::default();
+        let mut ui = to_ipc_settings(&base);
+        assert!(!ui.switch_calls_output);
+        ui.switch_calls_output = true;
+        let saved = merge_settings(&base, &ui);
+        assert!(saved.switch_calls_output && to_ipc_settings(&saved).switch_calls_output);
+        let mut older = serde_json::to_value(to_ipc_settings(&base)).unwrap();
+        older.as_object_mut().unwrap().remove("switch_calls_output");
+        assert!(!serde_json::from_value::<Settings>(older).unwrap().switch_calls_output);
     }
 
     #[cfg(windows)]
@@ -13764,6 +13855,34 @@ mod tests {
     }
 
     #[test]
+    fn speakers_taken_down_to_the_limit_do_not_move_the_others() {
+        let t0 = Instant::now();
+        let later = t0 + CLASSIC_VOLUME_QUIET;
+        let watched = [Some(1), Some(0)];
+        let mut w = ClassicVolumes { master: Some(100), ..Default::default() };
+        let loud = [Some(100), Some(40), Some(20), None];
+        assert_eq!(w.hold(loud, 127, t0), loud);
+        assert_eq!(w.read(loud, watched, t0), None);
+        // The limit drops: the loud ones are on their way down, and so are
+        // the four together; one under it stays
+        let now = w.hold(loud, 25, t0);
+        assert_eq!((now, w.master), ([Some(25), Some(25), Some(20), None], Some(25)));
+        assert_eq!(w.read(now, watched, t0), None);
+        // Each there, one rounding it
+        let now = w.hold([Some(24), Some(25), Some(20), None], 25, later);
+        assert_eq!(w.read(now, watched, later), None);
+        // Turned down on the main speaker: the others follow as ever
+        let now = w.hold([Some(24), Some(15), Some(20), None], 25, later);
+        assert_eq!(w.read(now, watched, later), Some((1, -10)));
+        // Turned up past the limit there: held, not followed
+        let now = w.hold([Some(24), Some(60), Some(20), None], 25, later);
+        assert_eq!(w.read(now, watched, later), None);
+        // No limit again: nothing goes up
+        let now = w.hold([Some(24), Some(25), Some(20), None], 127, later + CLASSIC_VOLUME_QUIET);
+        assert_eq!((w.read(now, watched, later + CLASSIC_VOLUME_QUIET), w.master), (None, Some(25)));
+    }
+
+    #[test]
     fn a_large_change_just_after_a_set_volume_is_still_followed() {
         let t0 = Instant::now();
         let mut w = ClassicVolumes::default();
@@ -14333,15 +14452,151 @@ mod tests {
     }
 
     fn state_in(dir: &Path) -> Arc<CoreState> {
+        state_with(dir, None)
+    }
+
+    /// `hci_tcp`: where a stack that starts looks for its controller, not on USB
+    fn state_with(dir: &Path, hci_tcp: Option<bluecaster_core::NamedController>) -> Arc<CoreState> {
         let (tx, _rx) = std::sync::mpsc::channel();
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.to_path_buf(),
-            hci_tcp: None,
+            hci_tcp,
             capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
         CoreState::new(Arc::new(Service::new(options, tx)), Box::new(|_| {}), Box::new(|| {}), Box::new(|_| {}))
+    }
+
+    /// The connection to one device failed and another one is chosen: that
+    /// one is in use, and the error goes with the device it was about
+    /// (issue #1296)
+    #[test]
+    fn another_device_chosen_after_a_failed_connection_ends_its_error() {
+        crate::os::install();
+        let dir = std::env::temp_dir().join(format!("bluecaster-state-choose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
+        let profile = |name: &str, address: &str| CoreProfile {
+            name: name.into(),
+            device_address: address.into(),
+            device_name: name.into(),
+            ..CoreProfile::default()
+        };
+        let list = [profile("Off", "00:A2:D0:00:00:02"), profile("On", "00:A2:D0:00:00:05")];
+        profiles::save(&dir, &list).unwrap();
+        let state = state_in(&dir);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let choose = |name: &str| {
+            rt.block_on(state.handle(Method::ProfileSetActive { name: name.into() })).unwrap();
+            state.snapshot().1
+        };
+        let tell = |s: CoreStreamState, key: &'static str| {
+            state.service.pretend_stream(list[0].to_request(1000).unwrap(), s);
+            state.on_service_event(ServiceEvent::State(s, bluecaster_core::Msg::new(key)));
+        };
+        *state.starting_profile.lock().unwrap() = Some("Off".into());
+        choose("Off");
+        tell(CoreStreamState::Connecting, "status.initializing");
+        tell(CoreStreamState::Error, "error.connect_no_answer");
+
+        // The one that failed, chosen again: its error stays
+        let s = choose("Off");
+        assert_eq!((s.stream.state, s.stream.profile.as_deref()), (StreamState::Error, Some("Off")));
+        assert_eq!(state.service.state(), CoreStreamState::Error);
+
+        let s = choose("On");
+        assert_eq!((s.stream.state, s.stream.profile.as_deref()), (StreamState::Idle, None));
+        assert_eq!(s.stream.message.key, "status.ready");
+        assert_eq!(s.active_profile.as_deref(), Some("On"));
+        assert_eq!(state.service.settings().last_profile, "On");
+        assert_eq!(state.service.state(), CoreStreamState::Idle);
+
+        // A stream that connects or reconnects goes on: stream.start switches it
+        for running in [CoreStreamState::Connecting, CoreStreamState::Reconnecting] {
+            tell(running, "status.connecting");
+            let s = choose("On");
+            assert!(connecting(&s.stream, "Off"), "{:?}", s.stream.state);
+            assert_eq!(state.service.state(), running);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A device chosen in the flyout after a failed connection connects at
+    /// once (stream.start): the error is gone with the request, and the
+    /// device that failed does not take the new one's place when it answers
+    /// late (issue #1296)
+    #[test]
+    fn a_device_connects_at_once_after_a_failed_connection() {
+        crate::os::install();
+        let dir = std::env::temp_dir().join(format!("bluecaster-state-choose-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
+        let off: [u8; 6] = [0x00, 0xA2, 0xD0, 0x00, 0x00, 0x02];
+        let profile = |name: &str, address: &str| CoreProfile {
+            name: name.into(),
+            device_address: address.into(),
+            device_name: name.into(),
+            // Tells whose session it is
+            capture_mode: "app".into(),
+            app_exe: format!("{name}.exe"),
+            ..CoreProfile::default()
+        };
+        let list = [profile("Off", &bt_api::addr_str(&off)), profile("On", "00:A2:D0:00:00:05")];
+        profiles::save(&dir, &list).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let fail = |state: &CoreState| {
+            state.publish(Event::Stream(StreamStatus {
+                state: StreamState::Error,
+                message: Msg::new("error.connect_no_answer"),
+                profile: Some("Off".into()),
+                ..StreamStatus::default()
+            }));
+        };
+        // A controller that does not answer: a session gets no further
+        let silent = || {
+            let controller = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = controller.local_addr().unwrap().to_string();
+            (state_with(&dir, Some(bluecaster_core::NamedController::Tcp(address))), controller)
+        };
+
+        // The device that failed, and another one
+        for chosen in &list {
+            let (state, controller) = silent();
+            fail(&state);
+            rt.block_on(state.handle(Method::StreamStart { profile: chosen.name.clone() })).unwrap();
+            let s = state.snapshot().1;
+            assert!(connecting(&s.stream, &chosen.name), "{:?}", s.stream);
+            assert_eq!(s.stream.message.key, "status.initializing");
+            assert_eq!(s.active_profile.as_deref(), Some(chosen.name.as_str()));
+            let until = Instant::now() + Duration::from_secs(20);
+            while state.service.held_source() != Some(chosen.source()) {
+                assert!(Instant::now() < until, "no session for {}", chosen.name);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            drop(controller);
+            state.service.stop_streaming();
+        }
+
+        let (state, controller) = silent();
+        // The failed device answers before the new session runs
+        let asked = StreamStatus {
+            state: StreamState::Connecting,
+            message: Msg::new("status.initializing"),
+            profile: Some("On".into()),
+            ..StreamStatus::default()
+        };
+        state.publish(Event::Stream(asked.clone()));
+        assert!(!state.service.is_running());
+        state.on_service_event(ServiceEvent::DeviceBack(off));
+        assert_eq!(state.snapshot().1.stream, asked);
+        // With no other device chosen, it still answers the Connect that failed
+        fail(&state);
+        state.on_service_event(ServiceEvent::DeviceBack(off));
+        assert!(connecting(&state.snapshot().1.stream, "Off"));
+        drop(controller);
+        state.service.stop_streaming();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An LE Audio device added from a scan under its private address told

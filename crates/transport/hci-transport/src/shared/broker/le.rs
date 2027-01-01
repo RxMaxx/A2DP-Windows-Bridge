@@ -183,11 +183,11 @@ impl Broker {
             || self.taken() >= MAX_LINKS
             || !self.audio_ready
         {
-            self.deny(io, op, DISALLOWED);
+            io.guest(&status_event(op, DISALLOWED));
             return;
         }
         if !self.credits.room(true) {
-            self.deny(io, op, LIMITED_RESOURCES);
+            io.guest(&status_event(op, LIMITED_RESOURCES));
             return;
         }
         let layout = if op == OP_LE_CREATE && p.len() == 25 {
@@ -195,18 +195,18 @@ impl Broker {
         } else if op == OP_LE_EXT_CREATE && p.len() >= 26 {
             // Without the 1M PHY's parameters, the first are another PHY's
             if p[9] & 1 == 0 {
-                self.deny(io, op, UNSUPPORTED);
+                io.guest(&status_event(op, UNSUPPORTED));
                 return;
             }
             &EXTENDED
         } else {
-            self.deny(io, op, INVALID_PARAMETERS);
+            io.guest(&status_event(op, INVALID_PARAMETERS));
             return;
         };
         // Windows' private address cannot be shared with this host: only
         // the random address it set
         if p[layout.own] & 1 != 0 && self.random_address.is_none() {
-            self.deny(io, op, DISALLOWED);
+            io.guest(&status_event(op, DISALLOWED));
             return;
         }
         let peer = if p[layout.filter] != 0 {
@@ -216,13 +216,13 @@ impl Broker {
             let mut found = self.peer_at(asked, self.identities.resolve(asked));
             if self.nearby.all && found.is_none_or(|i| !self.peers[i].listed) {
                 if self.hidden(asked.addr) {
-                    self.deny(io, op, UNACCEPTABLE_ADDRESS);
+                    io.guest(&status_event(op, UNACCEPTABLE_ADDRESS));
                     return;
                 }
                 found = found.or_else(|| self.adopt(asked));
             }
             let Some(i) = found.filter(|&i| self.peers[i].address_type.is_some()) else {
-                self.deny(io, op, UNKNOWN_CONNECTION);
+                io.guest(&status_event(op, UNKNOWN_CONNECTION));
                 return;
             };
             Some(i)
@@ -237,7 +237,7 @@ impl Broker {
         }
         let Some(best) = best else {
             self.create = None;
-            self.deny(io, op, UNKNOWN_CONNECTION);
+            io.guest(&status_event(op, UNKNOWN_CONNECTION));
             return;
         };
         let now = (self.clock)();
@@ -250,13 +250,13 @@ impl Broker {
             io.guest(&status_event(op, 0));
         } else if busy {
             self.create = None;
-            self.deny(io, op, DISALLOWED);
+            io.guest(&status_event(op, DISALLOWED));
         } else if known {
             self.connect(io, best, Origin::Guest);
         } else {
             // Nothing would hear it
             self.create = None;
-            self.deny(io, op, UNKNOWN_CONNECTION);
+            io.guest(&status_event(op, UNKNOWN_CONNECTION));
         }
     }
 

@@ -256,6 +256,7 @@ O **Equalizador dos fones**, na parte de baixo da caixa de diálogo, controla o 
 **Todos os dispositivos de áudio**, acima da lista, reúne as opções que valem para todos os dispositivos:
 
 - **Sincronização de volume do Windows** (consulte [Volume](#volume))
+- **Limite de volume** (consulte [Volume](#volume))
 - **Controlar a reprodução pelos botões do dispositivo de áudio** (consulte [Botões dos fones de ouvido](#headphone-buttons))
 - **Reconectar automaticamente** (consulte [Tempo limite de conexão](#connection-timeouts))
 - **Conectar ao último dispositivo usado ao iniciar** (consulte [Reconexão](#reconnecting))
@@ -565,7 +566,7 @@ Com um dispositivo virtual ou um dispositivo de som, o BlueCaster torna o dispos
 
 - Quando a transmissão para, o BlueCaster volta para o dispositivo padrão anterior.
 - Para manter sua própria saída padrão (com o Voicemeeter, por exemplo), desmarque **Padrão** ao lado da lista **Fonte de saída**.
-- O BlueCaster não muda o dispositivo de comunicação padrão (usado por aplicativos de chamada).
+- O dispositivo de comunicação padrão (usado por aplicativos de chamada) não muda. Para mudá-lo junto com a saída padrão, ative **Dispositivos de áudio > Mudar o dispositivo de comunicação padrão junto com a saída padrão**. Depois, o BlueCaster também volta para o dispositivo de comunicação anterior. O microfone padrão continua o mesmo.
 - Alguns aplicativos continuam reproduzindo no dispositivo anterior até serem reiniciados.
 - Se o BlueCaster fechar inesperadamente, volte o dispositivo padrão nas configurações de Som do Windows.
 
@@ -627,6 +628,7 @@ Durante a transmissão, o controle deslizante **Volume** na tela Início e na ja
 - No volume 0, o BlueCaster envia silêncio, porque muitos fones ainda tocam baixinho no volume mínimo.
 - Gire a roda do mouse sobre o controle deslizante para mudar o volume de 2% em 2%.
 - O volume de cada dispositivo é salvo e restaurado quando o dispositivo se conecta.
+- O **Limite de volume** (em **Dispositivos de áudio**) define o volume máximo dos fones e alto-falantes. Em 100%, o padrão, não há limite. Se o volume passar do limite, o BlueCaster o reduz. Aumentar o limite não altera o volume.
 
 #### Sincronização de volume do Windows {#windows-volume-sync}
 

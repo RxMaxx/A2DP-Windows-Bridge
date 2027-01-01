@@ -832,12 +832,10 @@ impl Render for Auracast {
         let sync = snap.settings.dev_debug.auracast_sync_master_volume;
         let wait = snap.settings.dev_debug.auracast_wait_channels.clone();
         let waiting = self.waiting.clone();
-        // Hold the master slider within the Auracast ceiling, so its thumb
-        // cannot move past the limit (not in classic mode, where the slider
-        // is the classic speakers' volume, not the broadcast's)
-        let limit_pct =
-            if classic_on { 100 } else { u32::from(snap.settings.dev_debug.auracast_volume_limit.unwrap_or(100)) };
-        self.volume.update(cx, |v, cx| v.set_max_percent(limit_pct, cx));
+        // Hold the master slider within the limit of what it sets, so its
+        // thumb cannot move past it: the classic speakers' or the broadcast's
+        let limit = if classic_on { snap.settings.volume_limit } else { snap.settings.dev_debug.auracast_volume_limit };
+        self.volume.update(cx, |v, cx| v.set_max_percent(limit.unwrap_or(100).into(), cx));
         self.rx_list.update(cx, |l, cx| {
             l.set_apart(apart, cx);
             l.set_sync(sync, cx);
@@ -1212,6 +1210,12 @@ impl Render for Auracast {
                         // by the master slider, like the Auracast toggles below
                         let cls = self.classic.clone().unwrap_or_default();
                         d.child(ui::cell(
+                            t("ui.dev.auracast_volume_limit"),
+                            None,
+                            div().child(crate::ui::stream::volume_limit("classic-volume-limit", &snap.settings, true)),
+                            cx,
+                        ))
+                        .child(ui::cell(
                             t("ui.dev.classic_master_sync_windows"),
                             None,
                             self.master_sync_row(&cls, cx),

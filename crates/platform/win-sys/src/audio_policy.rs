@@ -30,7 +30,7 @@ use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, ERole, IAudioSessionControl2,
+    AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IAudioSessionControl2,
     IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, WAVEFORMATEX,
     eCapture, eCommunications, eConsole, eMultimedia, eRender,
 };
@@ -166,7 +166,8 @@ impl PolicyConfig {
 
 /// Make `device_id` the default output device for the Console and
 /// Multimedia roles, as v1 does (Communications is left alone, so calls keep
-/// their own device). COM must be initialised on the calling thread.
+/// their own device: [`set_default_communications_endpoint`]). COM must be
+/// initialised on the calling thread.
 ///
 /// This changes a system-wide user setting.
 pub fn set_default_endpoint(device_id: &str) -> windows::core::Result<()> {
@@ -223,30 +224,55 @@ impl EndpointRole {
     }
 }
 
+/// Make the render endpoint `device_id` the output device calls use by
+/// default (the Communications role). COM must be initialised on the calling
+/// thread.
+///
+/// This changes a system-wide user setting.
+pub fn set_default_communications_endpoint(device_id: &str) -> windows::core::Result<()> {
+    set_default_for_role(device_id, eCommunications)
+        .inspect(|()| tracing::debug!("audio_policy: default output for calls set"))
+}
+
+/// The render endpoint calls use by default (the Communications role); None
+/// when Windows has none. COM must be initialised on the calling thread.
+pub fn default_communications_endpoint() -> windows::core::Result<Option<String>> {
+    default_endpoint(eRender, eCommunications)
+}
+
 /// Make the capture endpoint `device_id` the default input device for
 /// `role`. COM must be initialised on the calling thread.
 ///
 /// This changes a system-wide user setting.
 pub fn set_default_capture_endpoint(device_id: &str, role: EndpointRole) -> windows::core::Result<()> {
+    set_default_for_role(device_id, role.erole())
+        .inspect(|()| tracing::debug!("audio_policy: default input ({role:?}) set"))
+}
+
+/// Whether the endpoint renders or captures is the device's own: Windows has
+/// one default for each role and direction
+fn set_default_for_role(device_id: &str, role: ERole) -> windows::core::Result<()> {
     if device_id.is_empty() {
         return Err(windows::Win32::Foundation::E_INVALIDARG.into());
     }
     let policy =
         PolicyConfig::new().inspect_err(|e| tracing::debug!("audio_policy: IPolicyConfig unavailable: {e}"))?;
     let wid: Vec<u16> = device_id.encode_utf16().chain(Some(0)).collect();
-    let hr = policy.set_default_endpoint(&wid, role.erole());
-    tracing::debug!("audio_policy: default input ({role:?}): 0x{:08x}", hr.0 as u32);
-    hr.ok()
+    policy.set_default_endpoint(&wid, role).ok()
 }
 
 /// The default capture endpoint for `role`; None when Windows has none.
 /// COM must be initialised on the calling thread.
 pub fn default_capture_endpoint(role: EndpointRole) -> windows::core::Result<Option<String>> {
+    default_endpoint(eCapture, role.erole())
+}
+
+fn default_endpoint(flow: EDataFlow, role: ERole) -> windows::core::Result<Option<String>> {
     let enumerator = enumerator()?;
     // SAFETY: plain call on a live enumerator.
-    match unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, role.erole()) } {
+    match unsafe { enumerator.GetDefaultAudioEndpoint(flow, role) } {
         Ok(device) => endpoint_id(&device).map(Some),
-        // E_NOTFOUND: no capture endpoint at all
+        // E_NOTFOUND: no endpoint of this direction at all
         Err(e) if e.code().0 as u32 == 0x8007_0490 => Ok(None),
         Err(e) => Err(e),
     }
@@ -944,5 +970,6 @@ mod tests {
         let _com = ComApartment::init_mta().unwrap();
         PolicyConfig::new().expect("CPolicyConfigClient / IPolicyConfig");
         assert!(set_default_endpoint("").is_err());
+        assert!(set_default_communications_endpoint("").is_err());
     }
 }

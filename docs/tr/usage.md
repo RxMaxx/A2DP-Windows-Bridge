@@ -256,6 +256,7 @@ flowchart LR
 Listenin üstündeki **Tüm ses cihazları**, tüm cihazlar için geçerli olan anahtarları içerir:
 
 - **Windows ses düzeyi eşitleme** (bkz. [Ses düzeyi](#volume))
+- **Ses düzeyi sınırı** (bkz. [Ses düzeyi](#volume))
 - **Çalmayı ses cihazının düğmeleriyle denetle** (bkz. [Kulaklık düğmeleri](#headphone-buttons))
 - **Otomatik olarak yeniden bağlan** (bkz. [Bağlantı zaman aşımları](#connection-timeouts))
 - **Başlangıçta son kullanılan cihaza bağlan** (bkz. [Yeniden bağlanma](#reconnecting))
@@ -565,7 +566,7 @@ Sanal cihaz veya ses cihazı seçildiğinde BlueCaster, akış süresince seçil
 
 - Akış durduğunda BlueCaster önceki varsayılan cihaza geri döner.
 - Kendi varsayılan çıkışınızı korumak için (örneğin Voicemeeter ile), **Çıkış kaynağı** listesinin yanındaki **Varsayılan** kutusunun işaretini kaldırın.
-- BlueCaster varsayılan iletişim cihazını (arama uygulamalarının kullandığı cihaz) değiştirmez.
+- Varsayılan iletişim cihazı (arama uygulamalarının kullandığı cihaz) değişmez. Bu cihazın varsayılan çıkışla birlikte değişmesi için **Ses cihazları > Varsayılan iletişim cihazını varsayılan çıkışla birlikte değiştir** ayarını açın. Akış durduğunda önceki iletişim cihazı da geri gelir. Varsayılan mikrofon değişmez.
 - Bazı uygulamalar yeniden başlatılana kadar önceki cihazda çalmaya devam eder.
 - BlueCaster beklenmedik şekilde kapanırsa varsayılan cihazı Windows ses ayarlarından geri değiştirin.
 
@@ -627,6 +628,7 @@ Akış sırasında Giriş ekranındaki ve bildirim alanı penceresindeki **Ses d
 - Ses düzeyi 0'dayken BlueCaster sessizlik gönderir, çünkü birçok kulaklık en düşük ses düzeyinde bile hafifçe ses çıkarır.
 - Kaydırıcının üzerinde fare tekerleğini çevirerek ses düzeyini %2'lik adımlarla değiştirebilirsiniz.
 - Her cihazın ses düzeyi kaydedilir ve cihaz bağlandığında geri yüklenir.
+- **Ses düzeyi sınırı** (**Ses cihazları** ekranında), kulaklık ve hoparlörlerin çıkabileceği en yüksek ses düzeyini belirler. Varsayılan değer olan %100'de sınır yoktur. Ses düzeyi sınırı aşarsa BlueCaster sesi kısar. Sınırı yükseltmek ses düzeyini değiştirmez.
 
 #### Windows ses düzeyi eşitleme {#windows-volume-sync}
 

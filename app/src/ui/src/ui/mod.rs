@@ -154,7 +154,7 @@ pub fn select<T: Clone + PartialEq + 'static>(
     disabled: bool,
     on_change: impl Fn(&T, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    select_named(id.into(), None, value, choices, disabled, false, on_change)
+    select_named(id.into(), None, value, choices, disabled, false, false, on_change)
 }
 
 /// A [`select`] with a name for screen readers,
@@ -168,7 +168,7 @@ pub fn select_labelled<T: Clone + PartialEq + 'static>(
     disabled: bool,
     on_change: impl Fn(&T, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    select_named(id.into(), Some(label.into()), value, choices, disabled, false, on_change)
+    select_named(id.into(), Some(label.into()), value, choices, disabled, false, false, on_change)
 }
 
 /// A [`select_labelled`] as wide as its place (a column of
@@ -181,9 +181,23 @@ pub fn select_wide<T: Clone + PartialEq + 'static>(
     disabled: bool,
     on_change: impl Fn(&T, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    select_named(id.into(), Some(label.into()), value, choices, disabled, true, on_change)
+    select_named(id.into(), Some(label.into()), value, choices, disabled, true, false, on_change)
 }
 
+/// A [`select_labelled`] that, with `again`, also reports the chosen value
+/// when it is chosen again
+pub fn select_again<T: Clone + PartialEq + 'static>(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    value: &T,
+    choices: Vec<Choice<T>>,
+    again: bool,
+    on_change: impl Fn(&T, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    select_named(id.into(), Some(label.into()), value, choices, false, false, again, on_change)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn select_named<T: Clone + PartialEq + 'static>(
     id: ElementId,
     label: Option<SharedString>,
@@ -191,6 +205,7 @@ fn select_named<T: Clone + PartialEq + 'static>(
     choices: Vec<Choice<T>>,
     disabled: bool,
     wide: bool,
+    again: bool,
     on_change: impl Fn(&T, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let chosen = choices.iter().find(|c| c.value == *value);
@@ -237,9 +252,10 @@ fn select_named<T: Clone + PartialEq + 'static>(
                 item = item.icon(icon(i));
             }
             // The value it has chosen again changes nothing (as a list in a
-            // browser): the flyout's device list would start its stream again
+            // browser): the flyout's device list would start its stream again.
+            // `again`: after a failed connection that is what it is for
             menu = menu.item(item.on_click(move |_: &ClickEvent, window, cx| {
-                if !chosen {
+                if again || !chosen {
                     on_change(&v, window, cx);
                 }
             }));

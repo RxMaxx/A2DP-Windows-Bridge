@@ -40,6 +40,8 @@ pub struct Offers {
     pub volume_sync: bool,
     /// The system's own volume display, on request
     pub volume_indicator: bool,
+    /// An output of its own for calls beside the default output
+    pub calls_output: bool,
     /// An adapter needs a driver of its own (WinUSB), which can be changed;
     /// the driver before it left pairings behind
     pub adapter_drivers: bool,
@@ -79,6 +81,7 @@ impl Offers {
         media_keys_feature: false,
         volume_sync: true,
         volume_indicator: true,
+        calls_output: true,
         adapter_drivers: true,
         system_adapters: false,
         cables: true,
@@ -105,6 +108,7 @@ impl Offers {
         media_keys_feature: cfg!(target_os = "macos"),
         volume_sync: cfg!(any(target_os = "macos", target_os = "linux")),
         volume_indicator: false,
+        calls_output: false,
         adapter_drivers: false,
         system_adapters: cfg!(target_os = "linux"),
         cables: false,

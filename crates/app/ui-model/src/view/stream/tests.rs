@@ -553,6 +553,39 @@ fn an_adapter_that_does_not_answer_is_restarted_once() {
     assert_eq!(fix_for(&snap, None, "error.btstack_no_answer"), FixAction::RestartAdapter);
 }
 
+/// The advice to unplug the adapter comes after its restart, not beside it
+/// (issue #1162)
+#[test]
+fn a_silent_adapters_error_is_short_while_its_restart_is_offered() {
+    for key in ["error.btstack_no_answer", "error.firmware_load_failed"] {
+        let mut snap = snapshot();
+        let message = msg(key, &[]);
+        let advice = tm(Some(&message));
+        assert!(advice.contains("Unplug"), "{advice}");
+        let silent = |id: &str, fix: Option<&str>| {
+            let health =
+                serde_json::json!({ "issue": "not_responding", "message": { "key": key, "args": [] }, "fix": fix });
+            adapter_info(id, "winusb", health)
+        };
+        snap.adapter.adapters = vec![silent("A", Some("restart"))];
+        assert_eq!(error_text(&snap, &message), "The Bluetooth adapter is not responding.");
+        // What the user copies or reports keeps the whole message
+        assert_eq!(error_copy_text(&message, None), advice);
+        // Another error at the same time is told as it is
+        let other = msg("error.adapter_in_use", &[]);
+        assert_eq!(error_text(&snap, &other), tm(Some(&other)));
+        // The restart did not help
+        snap.adapter.adapters = vec![silent("A", None)];
+        assert_eq!(error_text(&snap, &message), advice);
+        // No restart to offer: Windows or the own driver tells nothing of it,
+        // or no adapter is listed
+        snap.adapter.adapters = vec![adapter_info("A", "winusb", serde_json::Value::Null)];
+        assert_eq!(error_text(&snap, &message), advice);
+        snap.adapter.adapters.clear();
+        assert_eq!(error_text(&snap, &message), advice);
+    }
+}
+
 #[test]
 fn an_adapters_state_leads_to_its_repair() {
     let mut snap = snapshot();

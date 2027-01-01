@@ -125,6 +125,18 @@ volume_sync: boolean,
  */
 volume_indicator: boolean, 
 /**
+ * The volume of headphones and speakers never stays above this, a
+ * percentage (0..=100); None (the default): no limit. Applied at once. A
+ * broadcast has its own, dev_debug.auracast_volume_limit.
+ */
+volume_limit: number | null, 
+/**
+ * A device made Windows' default output while connected also becomes the
+ * default communications device, for playback only (off by default).
+ * Applied at once.
+ */
+switch_calls_output: boolean, 
+/**
  * The default output device is muted while streaming, so only the
  * audio device plays (developer mode; off by default). A change
  * starts the profile in use again.

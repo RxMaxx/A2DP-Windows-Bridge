@@ -527,6 +527,13 @@ pub fn stream_active(state: StreamState) -> bool {
     matches!(state, StreamState::Streaming | StreamState::Connecting | StreamState::Reconnecting)
 }
 
+/// Choosing a device in the flyout's list connects to it at once: a stream
+/// runs or is on its way, or the last connection failed (issue #1296).
+/// Otherwise it is only the one the big button connects.
+pub fn choosing_connects(state: StreamState) -> bool {
+    stream_active(state) || state == StreamState::Error
+}
+
 /// Disconnect while streaming, Cancel while connecting, else Connect
 pub fn connect_label(state: StreamState) -> String {
     t(match state {
@@ -860,6 +867,17 @@ fn silent_fix(snap: &Snapshot, key: &str) -> Option<FixAction> {
         Some(FixAction::RepairAdapter { instance_id: a.instance_id.clone(), action: h.fix? })
     })
 }
+
+/// An error's text on screen, above its fix. While a restart of the adapter
+/// that does not answer is offered, only that it does not: the advice to
+/// unplug it or shut down is for after that restart (issue #1162). A copy or
+/// a report of the error has the whole message ([`error_copy_text`]).
+pub fn error_text(snap: &Snapshot, message: &Msg) -> String {
+    if silent_fix(snap, &message.key).is_some() { t(NOT_RESPONDING) } else { tm(Some(message)) }
+}
+
+/// What a silent adapter's card and error say while its restart is offered
+pub(crate) const NOT_RESPONDING: &str = "ui.adapter.not_responding";
 
 /// The text "copy the error" puts on the clipboard: the message, and the
 /// code of a failed request (what an issue report needs)

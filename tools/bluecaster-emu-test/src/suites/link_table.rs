@@ -185,6 +185,21 @@ pub const ROWS: &[Row] = &[
         ],
         ..PLAIN
     },
+    // An adapter that is slow on links the headphones opened (issue #1298):
+    // BlueCaster names the packet types. As that does not help here, it
+    // opens the link itself
+    Row {
+        name: "device-back-slow",
+        sink: &["--pages-first", "2"],
+        core: &["-c", "ldac", "--duration", "24", "--listen-idle"],
+        checks: &[
+            log(r"opened by the device.*ACL packet types of .*: 0x\w+ \(status 0x00\).*the link the headphones opened carries less.*dropping the ACL link.*opened by this PC.*reconnected on attempt 1"),
+            not_in_log("(carries less than the audio needs.*){2}"),
+            sink("paged the PC by itself"),
+        ],
+        adapter: "--link-quality 230 --incoming-rate 82",
+        ..PLAIN
+    },
     Row {
         name: "device-back-central",
         sink: &["--pages-first", "2", "--codecs", "sbc", "aac", "aptx", "aptxad"],
@@ -420,6 +435,18 @@ pub const ROWS: &[Row] = &[
             log("Headphone button: FastForward released"),
         ],
         client: Some(Buttons),
+        ..PLAIN
+    },
+    // The volume from before (127) and the slider's (127), both above it
+    Row {
+        name: "volume-limit",
+        sink: &["--avrcp-key", "PLAY"],
+        core: &["--duration", "5", "--volume-at", "2:127"],
+        checks: &[
+            log(r"AVRCP: restoring volume 25 .*Volume 127 asked for.*AVRCP absolute volume confirmed: 25 "),
+            not_in_log(r"absolute volume (confirmed: )?127"),
+        ],
+        settings: Some(r#"{"volume_limit": 20, "saved_volumes": {"00:A2:D0:00:00:02": 127}}"#),
         ..PLAIN
     },
     Row {

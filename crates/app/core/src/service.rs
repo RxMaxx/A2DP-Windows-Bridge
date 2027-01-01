@@ -2007,6 +2007,10 @@ impl Inner {
                         if let Some(inner) = weak.upgrade() {
                             let _ =
                                 inner.events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::Volume(v));
+                            // Turned down now, not at the session's next tick
+                            if v > crate::volume_limit::limit_level() {
+                                inner.wake_tick();
+                            }
                         }
                     }
                     HostEvent::Battery(v) => {
@@ -2356,9 +2360,11 @@ impl Inner {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).away_reconnect()
     }
 
+    /// The volume the device had last, within the volume limit
     pub fn saved_volume(&self, addr: &str) -> Option<u8> {
         let s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        s.saved_volumes.get(&addr.to_uppercase()).and_then(|&v| u8::try_from(v).ok())
+        let saved = s.saved_volumes.get(&addr.to_uppercase()).and_then(|&v| u8::try_from(v).ok());
+        saved.map(crate::volume_limit::held)
     }
 
     /// The current Windows volume (0..127) of the device a stream of `req`
@@ -2387,9 +2393,8 @@ impl Inner {
     /// so that an untouched Windows volume (or a virtual cable) at full does
     /// not blast a device that has nothing remembered on its first connection.
     pub fn first_connect_volume(&self, addr: &str, req: &StreamRequest) -> Option<u8> {
-        /// Never louder than this on a first connection with nothing remembered
-        const FIRST_CONNECT_MAX: u8 = 64;
-        self.saved_volume(addr).or_else(|| self.stream_windows_level(req).map(|v| v.min(FIRST_CONNECT_MAX)))
+        let windows = || self.stream_windows_level(req);
+        crate::volume_limit::start_level(self.saved_volume(addr), windows, crate::volume_limit::limit_level())
     }
 
     /// Keeps the headphones' volume for the next connection (saved with the
@@ -3166,6 +3171,8 @@ const GAME_PRESET: &str = "game_48";
 fn apply_dev_overrides(settings: &Settings) {
     // Not a developer option, but applied with them: at start and each change
     crate::volume_sync::set_show_indicator(settings.volume_sync && settings.volume_indicator);
+    crate::volume_limit::set_limit(settings.volume_limit);
+    crate::default_output::set_calls(settings.switch_calls_output);
     crate::stack::set_ctkd(true);
     crate::voice::set_own_cable(settings.own_cable());
     let dev = if settings.debug_mode { settings.dev_overrides } else { Default::default() };
@@ -3726,10 +3733,11 @@ impl Service {
     }
 
     /// Asks the device that plays for this volume (0 to 127): with AVRCP, or
-    /// over Bluetooth LE for LE Audio headphones (issue #86) and hearing aids
+    /// over Bluetooth LE for LE Audio headphones (issue #86) and hearing aids.
+    /// Within the volume limit.
     pub fn request_volume(&self, level: u8) {
         let Some(host) = self.host() else { return };
-        let level = level.min(127);
+        let level = crate::volume_limit::held(level);
         let over_le = self.le_stream().is_some() || self.plays_to_hearing_aids();
         if !(over_le && host.le_request_volume(level)) {
             host.request_volume(level);
@@ -4545,6 +4553,24 @@ impl Service {
         }
     }
 
+    /// Another device was chosen after a session failed: as after
+    /// [`Service::disconnect`], a Bluetooth restart does not connect the one
+    /// that failed again, nor does it count as the answer to Connect when it
+    /// connects by itself ([`Inner::just_failed`]). Nothing happens unless the
+    /// last session failed.
+    pub fn forget_failed_session(&self) {
+        let _control = self.lock_control();
+        {
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if *state != StreamState::Error {
+                return;
+            }
+            *state = StreamState::Idle;
+        }
+        tracing::info!("another device chosen: the failed connection is over");
+        self.forget_session();
+    }
+
     fn forget_session(&self) {
         *self.last_request.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -4697,10 +4723,10 @@ impl Service {
         self.end_scan();
         // The running session leaves Windows' default output switched when
         // this one switches it to the same device (issue #203)
-        stream::expect_default_switch(req.source.default_switch());
+        crate::default_output::expect_default_switch(req.source.default_switch());
         crate::mute_output::expect_session(req.mutes_output(&req.source));
         self.stop_session();
-        stream::expect_default_switch(None);
+        crate::default_output::expect_default_switch(None);
         crate::mute_output::expect_session(false);
         // Saved in the profile, so in `req` too: left over from a session
         // that ended before it took it
@@ -4745,7 +4771,7 @@ impl Service {
                     tracing::error!("the streaming session panicked");
                     inner.notify(StreamState::Error, Msg::new("error.btstack_crash_stream"));
                 }
-                stream::restore_unclaimed_default();
+                crate::default_output::restore_unclaimed_default();
                 crate::mute_output::unmute_unclaimed();
                 *inner.session_ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                 inner.running.store(false, Ordering::Release);
@@ -6801,6 +6827,20 @@ mod tests {
         while rx.try_recv().is_ok() {}
         s.inner.on_device_connected(addr);
         assert_eq!(rx.try_recv().unwrap(), ServiceEvent::DeviceBack(addr));
+        // Not once another device was chosen (issue #1296), nor does a
+        // Bluetooth restart connect it again then
+        *s.last_request.lock().unwrap() = Some(request());
+        s.forget_failed_session();
+        assert_eq!(s.state(), StreamState::Idle);
+        assert!(s.last_request.lock().unwrap().is_none());
+        s.inner.on_device_connected(addr);
+        assert!(rx.try_recv().is_err());
+        // A session that did not fail stays
+        *s.last_request.lock().unwrap() = Some(request());
+        s.inner.notify(StreamState::Connecting, Msg::new("status.initializing"));
+        s.forget_failed_session();
+        assert_eq!(s.state(), StreamState::Connecting);
+        assert!(s.last_request.lock().unwrap().is_some());
         // Not after a session that ended well
         s.inner.notify(StreamState::Idle, Msg::new("status.ready"));
         while rx.try_recv().is_ok() {}

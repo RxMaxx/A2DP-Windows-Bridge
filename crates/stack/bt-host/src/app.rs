@@ -1883,6 +1883,10 @@ impl HostApp {
                 // BTstack accepts it; the link that comes up is the device's own
                 let Some(addr) = addr_at(p, 2) else { return };
                 tracing::debug!("HCI connection request from {}", addr_str(&addr));
+                if u8_at(p, 11) != Some(1) {
+                    // A voice link on a link that is up already
+                    return;
+                }
                 // Before Connection Complete, where the flush timeout is set
                 self.update_media_flush(stack);
                 self.shared.update(|s| {
@@ -1922,13 +1926,17 @@ impl HostApp {
                         hci_error_string(status)
                     );
                 } else {
-                    tracing::info!("HCI ACL connection established to {}", addr_str(&addr));
-                    self.link.connected(stack, handle & 0x0FFF, addr);
+                    let by_device = self.shared.lock().acl_requests.contains(&addr);
+                    tracing::info!(
+                        "HCI ACL connection established to {} (opened by {})",
+                        addr_str(&addr),
+                        if by_device { "the device" } else { "this PC" }
+                    );
+                    self.link.connected(stack, handle & 0x0FFF, addr, by_device);
                     let target = self.remote_addr == Some(addr);
                     let acl = u8_at(p, 11) == Some(1);
                     let notify_idle = self.shared.update(|s| {
                         s.acl_up_from = Some(addr);
-                        let by_device = s.acl_requests.contains(&addr);
                         s.acl_requests.retain(|&a| a != addr);
                         s.acl_links.retain(|&(_, a, _)| a != addr);
                         s.acl_links.push((handle & 0x0FFF, addr, by_device));

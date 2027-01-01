@@ -502,6 +502,16 @@ fn headphones_that_close_the_stream_are_lost() {
     assert!(!fake.world().has_link() && !host.lost_to_the_device());
 }
 
+/// The core drops a slow link to connect again (#1298)
+#[test]
+fn a_link_dropped_under_a_stream_is_lost() {
+    let (fake, host) = start(paired());
+    play(&*host);
+    host.drop_acl_link(Duration::from_secs(5));
+    until("the loss", || host.check_disconnected());
+    assert!(!fake.world().has_link() && !host.is_connected() && !host.lost_to_the_device());
+}
+
 #[test]
 fn a_device_that_connects_itself_is_told_and_used() {
     let (fake, host) = start(paired());
