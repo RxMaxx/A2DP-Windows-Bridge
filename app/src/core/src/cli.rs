@@ -645,6 +645,9 @@ struct HidArgs {
     /// --hid-helper-record-file: with it, the recorded inputs are written
     /// to this file at the end, one per line (the emulator's input only)
     helper_record_file: Option<String>,
+    /// --hid-usb-record: test switch of debug builds, game controllers are
+    /// shown to a recorder that writes to this file (the emulator's only)
+    usb_record: Option<String>,
     /// --hid-confirm: the countdown for --hid-connect's device
     confirm: Option<u64>,
 }
@@ -1192,6 +1195,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--hid-helper-record-file" => {
                 a.hid.helper_record_file = Some(value(&mut it, "--hid-helper-record-file")?);
             }
+            "--hid-usb-record" => a.hid.usb_record = Some(value(&mut it, "--hid-usb-record")?),
             "--hid-confirm" => {
                 let v = value(&mut it, "--hid-confirm")?;
                 a.hid.confirm = Some(
@@ -1248,6 +1252,12 @@ fn parse(args: &[String]) -> Result<Args, String> {
     // What a real keyboard types is never written anywhere
     if a.hid.helper_record_file.is_some() && (!a.hid.helper_record || a.hci_tcp.is_none()) {
         return Err("--hid-helper-record-file needs --hid-helper-record and --hci-tcp".into());
+    }
+    if a.hid.usb_record.is_some() && !cfg!(debug_assertions) {
+        return Err("--hid-usb-record needs a debug build of bluecaster-core".into());
+    }
+    if a.hid.usb_record.is_some() && (a.hid.test.is_none() || a.hci_tcp.is_none()) {
+        return Err("--hid-usb-record needs --hid-test and --hci-tcp".into());
     }
     if a.shared_radio_emu.is_some() && !cfg!(debug_assertions) {
         return Err("--shared-radio-emu needs a debug build of bluecaster-core".into());
@@ -2706,6 +2716,9 @@ fn hid_test(a: &Args, service: &Service, secs: u64, running: &AtomicBool) -> i32
         if dry_run { "only counted" } else { "goes to Windows" }
     );
     service.set_hid_cli(devices, le_devices, dry_run);
+    if let Some(file) = &a.hid.usb_record {
+        service.set_hid_usb_record(file.into());
+    }
     // The input through a real input helper that only records it (debug
     // builds): what it would inject is read back here and counted
     let recorded = if a.hid.helper_record {
@@ -4149,6 +4162,8 @@ mod tests {
         assert_eq!(a.hid.helper_record_file.as_deref(), Some("r.txt"));
         assert!(parse(&args("--cli --hid-test 5 --hid-helper-record --hid-helper-record-file r.txt")).is_err());
         assert!(parse(&args("--cli --hci-tcp 127.0.0.1:1 --hid-test 5 --hid-helper-record-file r.txt")).is_err());
+        assert!(parse(&args("--cli --hci-tcp 127.0.0.1:1 --hid-test 5 --hid-usb-record r.txt")).is_ok());
+        assert!(parse(&args("--cli --hid-test 5 --hid-usb-record r.txt")).is_err());
         // The shared radio's test route: never without the emulator
         let a =
             parse(&args("--cli --hci-tcp 127.0.0.1:1 --shared-radio-emu 9100 --shared-radio-trace t.jsonl")).unwrap();

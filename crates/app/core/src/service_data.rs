@@ -798,6 +798,8 @@ crossing! {
         gaia => Crosses::No,
         rate_test => Crosses::No,
         virtual_keyboard => Crosses::No,
+        hid_as_usb => Crosses::No,
+        hid_xbox360 => Crosses::No,
         own_cable => Crosses::No,
         media_keys => Crosses::No,
         codec_test => Crosses::No,
@@ -1436,7 +1438,7 @@ mod tests {
             "dev_features": {
                 "crossfeed": true, "peripherals": true, "pairing_keys": true, "receiver_test": true,
                 "a2dp_sink": true, "le_audio_sink": true, "pc_link": true, "multi_output": true,
-                "virtual_keyboard": true, "own_cable": true, "tws": true
+                "virtual_keyboard": true, "hid_as_usb": true, "hid_xbox360": true, "own_cable": true, "tws": true
             },
             "pc_link": {
                 "role": "receive", "port": 5000, "mic_output": "C:\\x.wav",

@@ -1,11 +1,11 @@
 ---
-title: Keyboards and mice (developer note)
+title: Input devices (developer note)
 layout: default
 nav_exclude: true
 english_only: true
 ---
 
-# Keyboards and mice (developer note)
+# Input devices: keyboards, mice, game controllers, touchpads (developer note)
 
 {: .note }
 Status: prototype for issue #413. Developer mode only, off by default.
@@ -86,6 +86,8 @@ Turning the feature off:
 | Guard against held keys | `input-helper/src/windows/guard.rs`, `win-sys/src/hid_guard.rs`, `crates/app/core/src/hid.rs` |
 | Where input goes (this process, the input helper, or counted only) | `hid-types/src/lib.rs`, `crates/profiles/input-helper`, `win-sys/src/input_desktop.rs` |
 | Magic Keyboard shown in Windows as a USB keyboard (separate switch, one model only, needs usbip-win2) | `hci-transport/src/usb_hid.rs`, `crates/app/core/src/hid.rs` |
+| Game controllers and touchpads shown in Windows as USB devices: which ones, and how | `crates/profiles/hid-bridge`, `crates/app/core/src/hid.rs` |
+| The virtual USB devices | `hci-transport/src/usb_device.rs` |
 | Install button for usbip-win2 | `app/src/core/src/usbip.rs`, `app/src/ui/src/ui/usbip_row.rs` |
 | Setting, device list, confirmation, keeping the stack up | `crates/app/core/src/hid.rs` |
 | IPC (`hid.*`), settings rules | `crates/platform/ipc/src/protocol.rs`, `core/src/state.rs` |
@@ -117,6 +119,41 @@ The code follows these rules:
 
 With the feature on and LE Audio off, the stack starts LE for keyboards and
 mice only. No LE Audio service, scan entry or UI state appears.
+
+## Game controllers and touchpads
+
+`SendInput` can only press keys and move the mouse. Game controllers and
+touchpads therefore appear in Windows as virtual USB devices, which need
+usbip-win2. Two switches turn this on, and both are off by default:
+
+| Switch | Setting | What Windows sees |
+| --- | --- | --- |
+| **Show game controllers in Windows as Xbox 360 controllers** | `hid_xbox360` | A wired Xbox 360 controller, for PlayStation 4, PlayStation 5, Switch Pro and Xbox controllers. Rumble works too: BlueCaster translates the rumble commands from Windows for the controller. |
+| **Show game controllers and touchpads in Windows as USB devices** | `hid_as_usb` | The device with its own report descriptor, vendor and product number. Output and feature reports are passed on. |
+
+- With both switches on, a controller that BlueCaster knows becomes an Xbox
+  360 controller. Every other game controller or touchpad is passed on
+  unchanged.
+- BlueCaster recognizes a controller by its Device ID, never by its name. A
+  device without a Device ID gets the vendor number `FFFF`.
+- Keyboards and mice continue to use `SendInput`.
+- With both switches off, game controllers and touchpads stay connected, but
+  their input does not reach Windows.
+- A PlayStation controller that is passed on unchanged still sends its
+  Bluetooth reports. An app that expects the USB reports of that model may not
+  understand them, so use the Xbox 360 switch for these controllers.
+
+To look at the virtual devices without a Bluetooth device, install usbip-win2
+and run this example. It shows an Xbox 360 controller and a gamepad whose
+button and stick change every half second:
+
+```
+cargo run -p hci-transport --example virtual_input -- 30
+```
+
+The emulator cases `peer-gamepad-usb` and `peer-gamepad-usb-le` test the path
+from the Bluetooth device to the virtual USB device, with a recorder in place
+of Windows.
 
 ## Checks that undo a change
 
@@ -354,8 +391,14 @@ Other tests:
   screen, UAC prompts or administrator windows. The input helper in the
   service (stage 4) has not been tested on these screens yet.
 - Games with anti-cheat may ignore injected input.
-- BlueCaster does not pass input from gamepads or absolute pointing devices
-  to Windows.
+- Absolute pointing devices other than touchpads do not work.
+- Game controllers and touchpads:
+  - The virtual devices have been tested with Windows in a virtual machine
+    (2027-01-01), but no real controller or touchpad has been tested.
+  - The headset jack, motion sensors, touchpad and lights of a controller do
+    not work when it appears as an Xbox 360 controller.
+  - The sticks of a Switch Pro Controller use typical values instead of the
+    controller's own calibration.
 - If an LE device has changed its report handles since the last connection,
   BlueCaster may drop input that arrives before the device's services are
   read again.
@@ -376,6 +419,12 @@ Other tests:
 - [ ] Several streams in a row with a mouse connected: does the stutter of
       issue #84 return?
 - [ ] An adapter without Bluetooth LE.
+- [ ] PlayStation 4, PlayStation 5, Switch Pro and Xbox controllers (classic
+      and LE) as Xbox 360 controllers: every button, both sticks, both
+      triggers, rumble, reconnect after power off.
+- [ ] The same controllers, and one of another brand, passed on unchanged.
+- [ ] A touchpad: pointer, two-finger scrolling, gestures.
+- [ ] A controller in use while audio plays: dropouts, input delay.
 - [ ] Add a keyboard and do nothing: BlueCaster removes it after 30 s and
       shows **Try again**.
 - [ ] Add a keyboard and type: the keyboard stays.

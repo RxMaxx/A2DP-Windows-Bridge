@@ -106,6 +106,7 @@ pub const OWN_TARGETS: &[&str] = &[
     "os_host",
     "ipc",
     "voice_link",
+    "hid_bridge",
     "input_helper",
     "lan_audio",
     "vendor_control",
