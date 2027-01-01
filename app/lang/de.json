@@ -511,6 +511,7 @@
   "capture.volume_sync": "Windows-Lautstärke-Sync",
   "capture.volume_sync_system": "Systemlautstärke-Sync",
   "capture.volume_indicator": "Windows-Lautstärkeanzeige einblenden, wenn die Lautstärke am Audiogerät geändert wird",
+  "capture.switch_calls_output": "Standardkommunikationsgerät zusammen mit der Standardausgabe umstellen",
   "capture.volume_sync_missing": "%s (nicht verbunden)",
   "capture.no_virtual_device": "Kein virtuelles Audiogerät gefunden",
   "capture.no_app_playing": "Keine App gibt Audio wieder",

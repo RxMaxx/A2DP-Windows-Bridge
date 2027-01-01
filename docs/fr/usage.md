@@ -566,7 +566,7 @@ Avec un périphérique virtuel ou un périphérique audio, BlueCaster fait du p�
 
 - Quand la diffusion s'arrête, BlueCaster rétablit le périphérique par défaut précédent.
 - Pour garder votre propre sortie par défaut (avec Voicemeeter, par exemple), décochez **Par défaut** à côté de la liste **Source de sortie**.
-- BlueCaster ne modifie pas le périphérique de communication par défaut (utilisé par les applications d'appel).
+- Le périphérique de communication par défaut (utilisé par les applications d'appel) ne change pas. Pour le changer en même temps que la sortie par défaut, activez **Périphériques audio > Changer le périphérique de communication par défaut en même temps que la sortie par défaut**. BlueCaster le rétablit ensuite de la même façon, et le micro par défaut reste le même.
 - Certaines applications continuent de jouer sur le périphérique précédent jusqu'à leur redémarrage.
 - Si BlueCaster se ferme de manière inattendue, rétablissez le périphérique par défaut dans les paramètres de son de Windows.
 

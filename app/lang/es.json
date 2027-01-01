@@ -511,6 +511,7 @@
   "capture.volume_sync": "Sincronizar volumen de Windows",
   "capture.volume_sync_system": "Sincronizar volumen del sistema",
   "capture.volume_indicator": "Mostrar el indicador de volumen de Windows al cambiar el volumen en el dispositivo de audio",
+  "capture.switch_calls_output": "Cambiar el dispositivo de comunicación predeterminado junto con la salida predeterminada",
   "capture.volume_sync_missing": "%s (no conectado)",
   "capture.no_virtual_device": "No se encontró ningún dispositivo de audio virtual",
   "capture.no_app_playing": "Ninguna aplicación está reproduciendo audio",

@@ -3420,6 +3420,11 @@ pub struct Settings {
     /// broadcast has its own, dev_debug.auracast_volume_limit.
     #[serde(default)]
     pub volume_limit: Option<u8>,
+    /// A device made Windows' default output while connected also becomes the
+    /// default communications device, for playback only (off by default).
+    /// Applied at once.
+    #[serde(default)]
+    pub switch_calls_output: bool,
     /// The default output device is muted while streaming, so only the
     /// audio device plays (developer mode; off by default). A change
     /// starts the profile in use again.

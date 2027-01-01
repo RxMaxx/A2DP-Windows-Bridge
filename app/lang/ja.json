@@ -511,6 +511,7 @@
   "capture.volume_sync": "連動する Windows 音量",
   "capture.volume_sync_system": "連動するシステム音量",
   "capture.volume_indicator": "オーディオデバイスで音量を変更したときに Windows の音量インジケーターを表示",
+  "capture.switch_calls_output": "既定の出力と一緒に既定の通信デバイスも切り替える",
   "capture.volume_sync_missing": "%s（未接続）",
   "capture.no_virtual_device": "仮想オーディオデバイスが見つかりません",
   "capture.no_app_playing": "音声を再生中のアプリはありません",

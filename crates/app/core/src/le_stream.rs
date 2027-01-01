@@ -42,14 +42,13 @@ use pipeline::le_rx::{LeRxPipeline, MicCounters, PcmOut};
 use voice_link::PcmProducer;
 
 use crate::capture_path::{CapturePath, Overrides, encode};
+use crate::default_output::DefaultDeviceGuard;
 use crate::messages::Msg;
 use crate::mute_output::OutputMute;
 use crate::pc_link::RemoteMic;
 use crate::report::SessionReport;
 use crate::service::Inner;
-use crate::stream::{
-    DefaultDeviceGuard, DiscontinuityLog, SourceRequest, StreamInfo, StreamRequest, StreamState, VolumeSync,
-};
+use crate::stream::{DiscontinuityLog, SourceRequest, StreamInfo, StreamRequest, StreamState, VolumeSync};
 use crate::voice::{CallBuffer, MicOutput, MicTarget, mic_conflict, resolve_mic_output};
 
 /// Waits for the LE core after BTstack started (v1: 50 x 100 ms)
@@ -1399,11 +1398,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
     // The source: another one chosen while it streams (measure.play,
     // the profile's source changed) replaces the capture only
     let mut source = req.source.clone();
-    let switch_default = |source: &SourceRequest| match source.default_switch_device() {
-        Some((id, name)) => DefaultDeviceGuard::switch_to(id, name),
-        None => DefaultDeviceGuard(None),
-    };
-    let mut default_guard = switch_default(&source);
+    let mut default_guard = DefaultDeviceGuard::of(&source);
     // Restored while the headphones are off: switched again when they are back
     let mut switch_default_again = false;
     // The TWS matrix mixer (developer mode), when turned on: from the
@@ -1538,6 +1533,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
         if stopped() {
             break;
         }
+        default_guard.tick();
         if let Some(next) = inner.take_source_change() {
             // Only the capture changes: the CIS and the encoder (at the LC3
             // rate) go on. The test tone again: a new test signal chosen.
@@ -2045,8 +2041,8 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
                 // As the A2DP stream: nothing to retry until they advertise again
                 tracing::info!("the headphones were turned off or disconnected themselves");
                 // Windows plays through the device before meanwhile (#132)
-                if default_guard.0.is_some() {
-                    default_guard = DefaultDeviceGuard(None);
+                if default_guard.switched() {
+                    default_guard = DefaultDeviceGuard::default();
                     switch_default_again = true;
                 }
                 output_mute.tick(false);
@@ -2190,7 +2186,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
             }
         };
         if switch_default_again {
-            default_guard = switch_default(&source);
+            default_guard.follow(&source);
             switch_default_again = false;
         }
         report(&started, audio.as_ref(), mic_note.as_ref(), &source);

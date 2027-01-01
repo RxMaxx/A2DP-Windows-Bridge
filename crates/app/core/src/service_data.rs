@@ -676,6 +676,7 @@ crossing! {
         volume_sync => Crosses::Yes,
         volume_indicator => Crosses::Yes,
         volume_limit => Crosses::Yes,
+        switch_calls_output => Crosses::Yes,
         mute_output as "output_mute" => Crosses::Yes,
         volume_mixer => Crosses::Yes,
         all_audio_devices => Crosses::Yes,

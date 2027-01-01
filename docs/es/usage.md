@@ -566,7 +566,7 @@ Con un dispositivo virtual o un dispositivo de sonido, BlueCaster convierte el d
 
 - Al detenerse la transmisión, BlueCaster vuelve al dispositivo predeterminado anterior.
 - Para mantener su propia salida predeterminada (por ejemplo, con Voicemeeter), desactive la casilla **Predeterminado** junto a la lista **Origen de salida**.
-- BlueCaster no cambia el dispositivo de comunicación predeterminado (el que usan las aplicaciones de llamadas).
+- El dispositivo de comunicación predeterminado (el que usan las aplicaciones de llamadas) no cambia. Para cambiarlo junto con la salida predeterminada, active **Dispositivos de audio > Cambiar el dispositivo de comunicación predeterminado junto con la salida predeterminada**. BlueCaster también lo restablece después, y el micrófono predeterminado sigue siendo el mismo.
 - Algunas aplicaciones siguen reproduciendo en el dispositivo anterior hasta que se reinician.
 - Si BlueCaster se cierra de forma inesperada, vuelva a cambiar el dispositivo predeterminado en la configuración de Sonido de Windows.
 

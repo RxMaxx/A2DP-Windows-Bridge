@@ -566,7 +566,7 @@ Sanal cihaz veya ses cihazı seçildiğinde BlueCaster, akış süresince seçil
 
 - Akış durduğunda BlueCaster önceki varsayılan cihaza geri döner.
 - Kendi varsayılan çıkışınızı korumak için (örneğin Voicemeeter ile), **Çıkış kaynağı** listesinin yanındaki **Varsayılan** kutusunun işaretini kaldırın.
-- BlueCaster varsayılan iletişim cihazını (arama uygulamalarının kullandığı cihaz) değiştirmez.
+- Varsayılan iletişim cihazı (arama uygulamalarının kullandığı cihaz) değişmez. Bu cihazın varsayılan çıkışla birlikte değişmesi için **Ses cihazları > Varsayılan iletişim cihazını varsayılan çıkışla birlikte değiştir** ayarını açın. Akış durduğunda önceki iletişim cihazı da geri gelir. Varsayılan mikrofon değişmez.
 - Bazı uygulamalar yeniden başlatılana kadar önceki cihazda çalmaya devam eder.
 - BlueCaster beklenmedik şekilde kapanırsa varsayılan cihazı Windows ses ayarlarından geri değiştirin.
 

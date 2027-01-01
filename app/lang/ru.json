@@ -511,6 +511,7 @@
   "capture.volume_sync": "Синхронизация громкости Windows",
   "capture.volume_sync_system": "Синхронизация громкости системы",
   "capture.volume_indicator": "Показывать индикатор громкости Windows при изменении громкости на аудиоустройстве",
+  "capture.switch_calls_output": "Менять устройство связи по умолчанию вместе с устройством вывода",
   "capture.volume_sync_missing": "%s (не подключено)",
   "capture.no_virtual_device": "Виртуальные аудиоустройства не найдены",
   "capture.no_app_playing": "Ни одно приложение не воспроизводит звук",
