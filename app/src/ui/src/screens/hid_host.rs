@@ -29,6 +29,7 @@ use crate::core::Core;
 use crate::screens::service_addon::{self, ServiceRow};
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::dialog::{self, Question};
+use crate::ui::usbip_row::UsbipRow;
 use crate::ui::{self, BannerKind, ButtonKind, IconName, icon};
 
 /// How often the counts are read while the section is on screen
@@ -156,6 +157,7 @@ pub fn hid_notice(full: bool, cx: &App) -> impl IntoElement + use<> {
 pub struct HidSection {
     core: Entity<Core>,
     service_row: Entity<ServiceRow>,
+    usbip_row: Entity<UsbipRow>,
     devices: Option<Entity<HidDevices>>,
 }
 
@@ -168,7 +170,8 @@ impl HidSection {
         })
         .detach();
         let service_row = cx.new(|cx| ServiceRow::new(window, cx));
-        let mut this = HidSection { core: core.clone(), service_row, devices: None };
+        let usbip_row = cx.new(UsbipRow::new);
+        let mut this = HidSection { core: core.clone(), service_row, usbip_row, devices: None };
         this.sync_devices(&core, cx);
         this
     }
@@ -231,6 +234,7 @@ impl Render for HidSection {
                     },
                     cx,
                 ))
+                .child(self.usbip_row.clone())
             })
             .when_some(self.devices.clone(), |d, devices| d.child(devices))
             .into_any_element()

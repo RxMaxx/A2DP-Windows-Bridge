@@ -48,12 +48,16 @@ mod settings_backup;
 mod start;
 // The parts for the tray, the start with the system and the service are
 // Windows' own
+#[cfg(windows)]
+mod setup_package;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod state;
 mod stream_requests;
 #[cfg_attr(windows, path = "windows/system.rs")]
 #[cfg_attr(not(windows), path = "portable/system.rs")]
 mod system;
+#[cfg_attr(not(windows), path = "portable/usbip.rs")]
+mod usbip;
 #[cfg_attr(not(windows), path = "portable/vb_cable.rs")]
 mod vb_cable;
 mod zip;

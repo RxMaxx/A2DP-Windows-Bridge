@@ -33,6 +33,8 @@ pub struct Links {
     /// VB-CABLE's origin, which VB-Audio asks to be named where it is
     /// installed with another application
     pub vb_cable_home: &'static str,
+    /// usbip-win2's setups
+    pub usbip_releases: &'static str,
     pub vb_audio_home: &'static str,
     /// VB-Audio's terms for its donationware
     pub vb_audio_licensing: &'static str,
@@ -54,6 +56,7 @@ pub const LINKS: Links = Links {
     sponsor: "https://github.com/sponsors/SeiyaFunaokaJP",
     vb_cable: "https://vb-audio.com/Cable/",
     vb_cable_home: "https://vb-cable.com/",
+    usbip_releases: "https://github.com/vadimgrn/usbip-win2/releases",
     vb_audio_home: "https://vb-audio.com/",
     vb_audio_licensing: "https://vb-audio.com/Services/licensing.htm",
     hifi_cable: "https://vb-audio.com/Cable/#DownloadASIOBridge",

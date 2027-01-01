@@ -37,6 +37,12 @@ pub use tcp::TcpH4;
 pub use usb::{UsbCandidate, UsbSelector, UsbTransport, usb_backend};
 pub use usb_link::LinkMethod;
 
+/// usbip-win2's client is where its setup puts it
+#[cfg(windows)]
+pub fn usbip_client_installed() -> bool {
+    shared::usbip_exe().is_ok()
+}
+
 /// The USB threads audio waits for raise their priority (MMCSS "Pro Audio"
 /// on Windows, as the encode thread) through a hook core installs, so this
 /// crate stays free of Win32. The hook gets the thread's name for the log.
