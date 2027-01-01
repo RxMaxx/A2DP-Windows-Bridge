@@ -53,6 +53,15 @@ impl Controller {
             }
             return Some(());
         }
+        if opcode == cmd::CHANGE_CONNECTION_PACKET_TYPE {
+            let types = r.u16()?;
+            if self.peer_or_refuse(opcode, handle).is_some() {
+                self.status(opcode, error::SUCCESS);
+                let granted = Params::new().u8(error::SUCCESS).u16(handle).u16(types);
+                self.event(event::CONNECTION_PACKET_TYPE_CHANGED, granted);
+            }
+            return Some(());
+        }
         // Sniff Mode: the longest interval is taken
         let value = match opcode {
             cmd::WRITE_LINK_POLICY | cmd::WRITE_LINK_SUPERVISION_TIMEOUT | cmd::SNIFF_MODE => r.u16()?,

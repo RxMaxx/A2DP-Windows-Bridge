@@ -185,6 +185,21 @@ pub const ROWS: &[Row] = &[
         ],
         ..PLAIN
     },
+    // An adapter that is slow on links the headphones opened (issue #1298):
+    // BlueCaster names the packet types. As that does not help here, it
+    // opens the link itself
+    Row {
+        name: "device-back-slow",
+        sink: &["--pages-first", "2"],
+        core: &["-c", "ldac", "--duration", "24", "--listen-idle"],
+        checks: &[
+            log(r"opened by the device.*ACL packet types of .*: 0x\w+ \(status 0x00\).*the link the headphones opened carries less.*dropping the ACL link.*opened by this PC.*reconnected on attempt 1"),
+            not_in_log("(carries less than the audio needs.*){2}"),
+            sink("paged the PC by itself"),
+        ],
+        adapter: "--link-quality 230 --incoming-rate 82",
+        ..PLAIN
+    },
     Row {
         name: "device-back-central",
         sink: &["--pages-first", "2", "--codecs", "sbc", "aac", "aptx", "aptxad"],

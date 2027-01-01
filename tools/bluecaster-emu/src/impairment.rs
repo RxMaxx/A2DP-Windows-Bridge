@@ -1,9 +1,10 @@
 //! Bad radio on the way to an adapter's host: media packets that get lost or
 //! come late and all at once, links that carry nothing, and a link that ends
 //! while only the sender hears of it. The host's own packets always arrive,
-//! and signaling is only held up on links that carry nothing.
+//! and signaling is only held up on links that carry nothing. Also a link
+//! that is slow for what the host sends, if the peer opened it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use bt_virtual_controller::BdAddr;
@@ -11,7 +12,9 @@ use bt_virtual_controller::BdAddr;
 const ACL: u8 = 2;
 const EVENT: u8 = 4;
 const CONNECTION_COMPLETE: u8 = 0x03;
+const CONNECTION_REQUESTED: u8 = 0x04;
 const DISCONNECTION_COMPLETE: u8 = 0x05;
+const COMPLETED_PACKETS: u8 = 0x13;
 const LINK_TYPE_ACL: u8 = 1;
 /// L2CAP: the signaling channel, its codes, and AVDTP's service number
 const SIGNALING: u16 = 1;
@@ -32,6 +35,8 @@ pub struct Radio {
     pub silent_links: u32,
     /// The first link with media ends after this much of it
     pub detach_after: Option<Duration>,
+    /// On a link the peer opened, the host's packets leave this far apart
+    pub incoming_pace: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -62,6 +67,12 @@ pub struct Impairment {
     detached: bool,
     dropped: u64,
     delayed: u64,
+    /// Peers that asked for a link, as the events have their addresses
+    asking: BTreeSet<[u8; 6]>,
+    /// Links those opened, and when the next packet of each may leave
+    incoming: BTreeMap<u16, Duration>,
+    /// When the host is told that a packet has left, and its link
+    leaving: VecDeque<(Duration, u16)>,
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
@@ -123,6 +134,9 @@ impl Impairment {
             detached: false,
             dropped: 0,
             delayed: 0,
+            asking: BTreeSet::new(),
+            incoming: BTreeMap::new(),
+            leaving: VecDeque::new(),
         }
     }
 
@@ -147,7 +161,7 @@ impl Impairment {
     pub fn let_through(&mut self, packet: Vec<u8>, now: Duration) -> Vec<Vec<u8>> {
         if packet[0] == EVENT {
             self.on_event(&packet);
-            return vec![packet];
+            return if self.pace(&packet, now) { Vec::new() } else { vec![packet] };
         }
         let Some((handle, first, data)) = acl(&packet) else { return vec![packet] };
         let Some(link) = self.links.get_mut(&handle) else { return vec![packet] };
@@ -187,11 +201,34 @@ impl Impairment {
         Vec::new()
     }
 
+    /// Whether the host is told later that its packets have left
+    fn pace(&mut self, packet: &[u8], now: Duration) -> bool {
+        // The virtual adapter tells of one link at a time
+        let &[EVENT, COMPLETED_PACKETS, _, 1, ref told @ ..] = packet else { return false };
+        let (Some(handle), Some(count), Some(pace)) = (u16_at(told, 0), u16_at(told, 2), self.radio.incoming_pace)
+        else {
+            return false;
+        };
+        let Some(next) = self.incoming.get_mut(&handle) else { return false };
+        for _ in 0..count {
+            *next = now.max(*next + pace);
+            self.leaving.push_back((*next, handle));
+        }
+        true
+    }
+
     fn on_event(&mut self, packet: &[u8]) {
         let (Some(&code), Some(params)) = (packet.get(1), packet.get(3..)) else { return };
+        if code == CONNECTION_REQUESTED && params.get(9) == Some(&LINK_TYPE_ACL) {
+            self.asking.extend(params.first_chunk());
+            return;
+        }
         let Some(handle) = u16_at(params, 1).filter(|_| params[0] == 0) else { return };
         if code == CONNECTION_COMPLETE && params.get(9) == Some(&LINK_TYPE_ACL) {
             self.seen += 1;
+            if params[3..].first_chunk().is_some_and(|peer| self.asking.remove(peer)) {
+                self.incoming.insert(handle, Duration::ZERO);
+            }
             let silent = self.seen <= self.radio.silent_links;
             if silent {
                 println!("connection {}: silent", self.seen);
@@ -200,6 +237,8 @@ impl Impairment {
             self.links.insert(handle, Link { silent, peer: peer.parse().ok(), ..Link::default() });
         } else if code == DISCONNECTION_COMPLETE {
             self.links.remove(&handle);
+            self.incoming.remove(&handle);
+            self.leaving.retain(|l| l.1 != handle);
             if self.radio.drop > 0.0 || self.radio.stall.is_some() {
                 println!("so far {} media packets lost, {} late", self.dropped, self.delayed);
             }
@@ -208,16 +247,25 @@ impl Impairment {
 
     /// When something is due
     pub fn next(&self) -> Option<Duration> {
-        self.release.into_iter().chain(self.detach.map(|d| d.0)).min()
+        let leaves = self.leaving.iter().map(|l| l.0).min();
+        self.release.into_iter().chain(self.detach.map(|d| d.0)).chain(leaves).min()
     }
 
     /// The held packets, once their time has come
     pub fn released(&mut self, now: Duration) -> Vec<Vec<u8>> {
-        if self.release.is_none_or(|at| at > now) {
-            return Vec::new();
+        let mut due = Vec::new();
+        self.leaving.retain(|&(at, handle)| {
+            if at <= now {
+                let [low, high] = handle.to_le_bytes();
+                due.push(vec![EVENT, COMPLETED_PACKETS, 5, 1, low, high, 1, 0]);
+            }
+            at > now
+        });
+        if self.release.is_some_and(|at| at <= now) {
+            self.release = None;
+            due.append(&mut self.held);
         }
-        self.release = None;
-        std::mem::take(&mut self.held)
+        due
     }
 
     /// The peer whose link ends now
@@ -301,6 +349,31 @@ mod tests {
         assert_eq!(bad.released(1101 * MS), [media(2), media(3)]);
         assert_eq!(bad.let_through(media(4), 1102 * MS).len(), 1);
         assert_eq!((bad.next(), bad.delayed), (None, 2));
+    }
+
+    #[test]
+    fn packets_leave_slowly_on_links_the_peer_opened() {
+        let slow = || Impairment::new(Radio { incoming_pace: Some(10 * MS), ..Radio::default() }, 7);
+        let completed = |n| vec![EVENT, COMPLETED_PACKETS, 5, 1, HANDLE as u8, 0, n, 0];
+        // The host opened it
+        let mut bad = slow();
+        bad.let_through(connected(), Duration::ZERO);
+        assert_eq!(bad.let_through(completed(3), 50 * MS), [completed(3)]);
+
+        let mut bad = slow();
+        let request = vec![EVENT, CONNECTION_REQUESTED, 10, 1, 0, 0, 0xD0, 0xA2, 0, 0, 0, 0, LINK_TYPE_ACL];
+        assert_eq!(bad.let_through(request, Duration::ZERO).len(), 1);
+        bad.let_through(connected(), Duration::ZERO);
+        assert!(bad.let_through(completed(3), 50 * MS).is_empty());
+        assert_eq!((bad.next(), bad.released(50 * MS)), (Some(50 * MS), vec![completed(1)]));
+        assert_eq!((bad.next(), bad.released(59 * MS).len()), (Some(60 * MS), 0));
+        assert_eq!(bad.released(70 * MS), [completed(1), completed(1)]);
+        // Nothing of a link that is gone, and the next one is the host's
+        bad.let_through(completed(2), 70 * MS);
+        bad.let_through(vec![EVENT, 5, 4, 0, HANDLE as u8, 0, 0x13], 71 * MS);
+        assert_eq!(bad.next(), None);
+        bad.let_through(connected(), 72 * MS);
+        assert_eq!(bad.let_through(completed(1), 73 * MS).len(), 1);
     }
 
     #[test]

@@ -355,6 +355,9 @@ pub struct LinkDetails {
     pub device_id: Option<DeviceId>,
     /// true: this adapter is central (BTstack's role, then Role Change)
     pub central: Option<bool>,
+    /// true: the device opened the link (headphones turned on that connected
+    /// to the PC), false: this PC did
+    pub by_device: Option<bool>,
     /// Role changes since the stream started
     pub role_changes: u32,
     pub mode: Option<LinkMode>,

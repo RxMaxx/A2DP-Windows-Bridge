@@ -5,7 +5,8 @@
 //!
 //! Also here, as they go with the stream: no sniff mode while it plays, and
 //! the central's role for a stream that follows the link's clock; and with
-//! the voice link, after which the link gets its packet types again.
+//! the voice link, after which the link gets its packet types again. A link
+//! the device opened gets them with its first stream.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -64,6 +65,8 @@ pub enum Detail {
     StaysCentral(Option<u8>),
     /// The end of [`Details::short_poll`] (HCI status)
     ShortPoll(u8),
+    /// The link's packet types were set again (HCI status, the types)
+    PacketTypes(u8, u16),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -121,6 +124,10 @@ struct Link {
     sniff_off: bool,
     /// A voice link is up beside it
     voice: bool,
+    /// The device opened the link
+    by_device: bool,
+    /// Its packet types were named since: by [`Details::on_playing`]
+    typed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -169,7 +176,8 @@ impl Details {
         }
     }
 
-    pub fn on_link_up(&mut self, handle: u16) {
+    /// A link is up, opened by the device or by this side
+    pub fn on_link_up(&mut self, handle: u16, by_device: bool) {
         self.on_link_down(handle);
         self.links.push(Link {
             handle,
@@ -179,6 +187,8 @@ impl Details {
             central_asked: None,
             sniff_off: false,
             voice: false,
+            by_device,
+            typed: false,
         });
     }
 
@@ -209,6 +219,16 @@ impl Details {
         }
         let policy = if plays { self.policy & !POLICY_SNIFF } else { self.policy };
         self.send(opcode::WRITE_LINK_POLICY_SETTINGS, handle, &policy.to_le_bytes());
+    }
+
+    /// The stream to the device plays. Only Create Connection names packet
+    /// types, accepting a connection does not: a Barrot adapter carried 82
+    /// packets/s on each link the headphones had opened and 187 on those the
+    /// PC opened (#1298). So such a link gets them with its first stream.
+    pub fn on_playing(&mut self, handle: u16) {
+        if self.link(handle).is_some_and(|l| l.by_device && !std::mem::replace(&mut l.typed, true)) {
+            self.send(opcode::CHANGE_CONNECTION_PACKET_TYPE, handle, &PACKET_TYPES.to_le_bytes());
+        }
     }
 
     /// Asks for a poll every 7.5 ms. The central polls an idle link every 40
@@ -284,8 +304,13 @@ impl Details {
     pub fn on_role_changed(&mut self, handle: u16) {
         let Some(l) = self.link(handle) else { return };
         l.central_asked = None;
-        if l.clock_wanted {
+        let (clock, typed) = (l.clock_wanted, std::mem::take(&mut l.typed));
+        if clock {
             self.read_clock(handle);
+        }
+        if typed {
+            // Of the roles before
+            self.on_playing(handle);
         }
     }
 
@@ -304,6 +329,7 @@ impl Details {
             Event::ModeChange { status: status::SUCCESS, handle, mode, interval } => {
                 self.told(handle, Detail::Mode { mode, interval });
             }
+            Event::PacketTypes { status, handle, types } => self.told(handle, Detail::PacketTypes(status, types)),
             Event::QosSetup { status, handle } => self.told(handle, Detail::ShortPoll(status)),
             _ => {}
         }
@@ -406,7 +432,7 @@ mod tests {
         let mut d = Details::default();
         // None listed: all are tried
         d.on_ready(Commands::default(), 0x0005);
-        d.on_link_up(H);
+        d.on_link_up(H, false);
         d
     }
 
@@ -453,7 +479,7 @@ mod tests {
         listed[4] = 0xBF;
         let mut d = Details::default();
         d.on_ready(Commands(listed), 0x0005);
-        d.on_link_up(H);
+        d.on_link_up(H, false);
         d.short_poll(H);
         assert_eq!(sent(&mut d), []);
     }
@@ -565,6 +591,26 @@ mod tests {
         d.on_stream(H, false);
         let policy = |p| Command::Raw { opcode: 0x080D, params: vec![H as u8, 0, p, 0] };
         assert_eq!(sent(&mut d), [policy(1), policy(5)]);
+    }
+
+    #[test]
+    fn a_link_the_device_opened_gets_its_packet_types_with_the_stream() {
+        let types = [Command::Raw { opcode: 0x040F, params: vec![H as u8, 0, 0x18, 0xCC] }];
+        let mut d = details();
+        d.on_link_up(H, true);
+        // The headphones hand over the central's role first
+        d.on_role_changed(H);
+        assert_eq!(sent(&mut d), []);
+        d.on_playing(H);
+        d.on_playing(H);
+        assert_eq!(sent(&mut d), types, "once");
+        d.on_role_changed(H);
+        assert_eq!(sent(&mut d), types, "again for the new roles");
+        // This side named them when it opened the link
+        let mut d = details();
+        d.on_playing(H);
+        d.on_role_changed(H);
+        assert_eq!(sent(&mut d), []);
     }
 
     #[test]

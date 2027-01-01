@@ -102,7 +102,11 @@ impl Watcher {
     }
 
     fn on_link_up(&self, addr: Addr, by_device: bool) {
-        tracing::info!("HCI ACL connection established to {}", addr_str(&addr));
+        tracing::info!(
+            "HCI ACL connection established to {} (opened by {})",
+            addr_str(&addr),
+            if by_device { "the device" } else { "this PC" }
+        );
         self.note_media_flush();
         let link = Link {
             addr,

@@ -268,6 +268,9 @@ fn a_link_tells_about_itself_and_its_peer() {
     net.start(A, QOS_SETUP, &[&handle[..], &qos].concat());
     assert_eq!(net.event(A, event::QOS_SETUP_COMPLETE), [&[0][..], &handle, &qos].concat());
 
+    net.start(A, CHANGE_CONNECTION_PACKET_TYPE, &[&handle[..], &[0x18, 0xCC]].concat());
+    assert_eq!(net.event(A, event::CONNECTION_PACKET_TYPE_CHANGED), [&[0][..], &handle, &[0x18, 0xCC]].concat());
+
     // The channels the host leaves to AFH
     let channels = [0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F];
     net.done(A, SET_AFH_HOST_CHANNEL_CLASSIFICATION, &channels);
