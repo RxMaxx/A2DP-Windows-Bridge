@@ -781,6 +781,60 @@ impl CodecTest {
             .map(|p| p.name.clone())
     }
 
+    /// The standard catalogue name for a live (negotiated) direction by its
+    /// rate / frame / octets — so the core's "lc3_custom…" label still resolves
+    /// to the preset it matches (e.g. a custom mic that came up as 16_1_1).
+    fn live_preset_name(&self, rate_hz: u32, frame_us: u32, octets: u32) -> Option<String> {
+        if frame_us == 0 || octets == 0 {
+            return None;
+        }
+        self.catalogue
+            .iter()
+            .find(|p| p.rate_hz == rate_hz && u32::from(p.frame_us) == frame_us && u32::from(p.octets) == octets)
+            .map(|p| p.name.clone())
+    }
+
+    /// A catalogue preset's full QoS by name, as a `CustomLc3Qos` — so a standard
+    /// (tree) force can seed the requested-vs-actual read the same way a custom
+    /// force does. `None` when the name is not a catalogue preset (e.g. a vendor
+    /// codec with no standard QoS).
+    fn catalogue_qos(&self, name: &str) -> Option<ipc::CustomLc3Qos> {
+        self.catalogue.iter().find(|p| p.name == name).map(|p| ipc::CustomLc3Qos {
+            rate_hz: p.rate_hz,
+            frame_us: p.frame_us,
+            octets: p.octets,
+            rtn: p.rtn,
+            max_transport_latency_ms: p.max_transport_latency_ms,
+            presentation_delay_us: p.presentation_delay_us,
+        })
+    }
+
+    /// Record what a force asked for, so "Requested vs actual" shows for standard
+    /// (tree) forces too, not only custom ones. An LC3 target's requested QoS
+    /// comes from the catalogue: sink-only sets the sink, a duplex sets both, and
+    /// a source-only microphone leaf (`mic` with no `mic_preset`) sets the mic.
+    /// A non-LC3 target (classic / voice) clears both.
+    fn set_forced_from_target(&mut self, target: &CodecTestTarget) {
+        match target {
+            CodecTestTarget::Lc3 { preset, mic: true, mic_preset: Some(mp), .. } => {
+                self.forced_sink = self.catalogue_qos(preset);
+                self.forced_mic = self.catalogue_qos(mp);
+            }
+            CodecTestTarget::Lc3 { preset, mic: true, mic_preset: None, .. } => {
+                self.forced_sink = None;
+                self.forced_mic = self.catalogue_qos(preset);
+            }
+            CodecTestTarget::Lc3 { preset, mic: false, .. } => {
+                self.forced_sink = self.catalogue_qos(preset);
+                self.forced_mic = None;
+            }
+            _ => {
+                self.forced_sink = None;
+                self.forced_mic = None;
+            }
+        }
+    }
+
     /// Where the live (negotiated) stream differs from the QoS asked for in the
     /// last custom/manual force: the device may accept a different frame, octet
     /// count, transport latency or presentation delay than requested. `None`
@@ -793,50 +847,68 @@ impl CodecTest {
             return None;
         }
         let le = snap.stream.info.as_ref()?.le.as_ref()?;
-        let sink = self.forced_sink.as_ref()?;
+        // Shown whenever any direction was forced — sink, microphone, or both —
+        // so the request and the result are always explicit.
+        if self.forced_sink.is_none() && self.forced_mic.is_none() {
+            return None;
+        }
         let khz = |hz: u32| format!("{:.1}", hz as f32 / 1000.0);
         let ms = |us: u32| format!("{:.1}", us as f32 / 1000.0);
-        // The standard names of each side, so the diff can read "48_5_1→48_5_2"
-        // rather than only the changed fields. Requested is named only when its
-        // QoS matches a catalogue preset exactly; actual is the core's own label
-        // for the negotiated stream (a "lc3_custom…" label or empty is not a name).
+        // Each direction's name is tagged with its direction so the line is never
+        // read as "sink → mic". Requested is named when its QoS matches a
+        // catalogue preset exactly; actual is the core's own label for the
+        // negotiated stream, or its catalogue match by rate/frame/octets (a
+        // "lc3_custom…" label or empty is not a name).
         let custom = t("ui.codec_test.req_custom");
         let named = |s: &str| (!s.is_empty() && !s.starts_with("lc3_custom")).then(|| s.to_string());
-        let side = |req: Option<String>, act: Option<String>| -> String {
-            match (req, act) {
+        // One direction: "label name" when requested and actual agree, else
+        // "label requested→actual" — the arrow is within a single direction.
+        let fmt_side = |label: &str, req: Option<String>, act: Option<String>| -> String {
+            let body = match (req, act) {
                 (Some(r), Some(a)) if r == a => a,
                 (Some(r), Some(a)) => format!("{r}→{a}"),
                 (Some(r), None) => format!("{r}→{custom}"),
                 (None, Some(a)) => format!("{custom}→{a}"),
                 (None, None) => custom.clone(),
-            }
+            };
+            format!("{label} {body}")
         };
-        let sink_name = side(self.preset_name_of(sink), named(&le.preset));
-        // The head names both directions for a duplex — so the microphone is
-        // visibly part of the check, not only the sink — or the one for a sink.
-        let head = if let Some(mic) = &self.forced_mic {
-            let mic_name = side(self.preset_name_of(mic), named(&le.mic_preset));
-            format!("{} {} · {} {}", t("ui.codec_test.m_sink"), sink_name, t("ui.codec_test.m_mic"), mic_name)
-        } else {
-            sink_name
-        };
+        // The negotiated preset is a different named variant than asked for — e.g.
+        // 48_6_2 vs 48_6_1, which differ in retransmission / latency the field
+        // checks below do not see (retransmission is never reported live). Such a
+        // swap is a real difference, so it must not read "exactly as requested".
+        let changed = |req: &Option<String>, act: &Option<String>| matches!((req, act), (Some(r), Some(a)) if r != a);
+        // One head piece and one field-diff set per direction that was forced.
+        let mut heads: Vec<String> = Vec::new();
+        let mut name_changed = false;
         let mut d: Vec<String> = Vec::new();
-        if le.rate_hz != 0 && sink.rate_hz != le.rate_hz {
-            d.push(format!("rate {}→{} kHz", khz(sink.rate_hz), khz(le.rate_hz)));
+        if let Some(sink) = self.forced_sink.as_ref() {
+            let req = self.preset_name_of(sink);
+            let act = named(&le.preset).or_else(|| self.live_preset_name(le.rate_hz, le.frame_us, le.octets));
+            name_changed |= changed(&req, &act);
+            heads.push(fmt_side(&t("ui.codec_test.m_sink"), req, act));
+            if le.rate_hz != 0 && sink.rate_hz != le.rate_hz {
+                d.push(format!("rate {}→{} kHz", khz(sink.rate_hz), khz(le.rate_hz)));
+            }
+            if u32::from(sink.frame_us) != le.frame_us {
+                d.push(format!("frame {}→{} ms", ms(u32::from(sink.frame_us)), ms(le.frame_us)));
+            }
+            if u32::from(sink.octets) != le.octets {
+                d.push(format!("octets {}→{}", sink.octets, le.octets));
+            }
+            if le.transport_ms != 0 && u32::from(sink.max_transport_latency_ms) != le.transport_ms {
+                d.push(format!("transport {}→{} ms", sink.max_transport_latency_ms, le.transport_ms));
+            }
+            if le.presentation_delay_us != 0 && sink.presentation_delay_us != le.presentation_delay_us {
+                d.push(format!("pd {}→{} ms", ms(sink.presentation_delay_us), ms(le.presentation_delay_us)));
+            }
         }
-        if u32::from(sink.frame_us) != le.frame_us {
-            d.push(format!("frame {}→{} ms", ms(u32::from(sink.frame_us)), ms(le.frame_us)));
-        }
-        if u32::from(sink.octets) != le.octets {
-            d.push(format!("octets {}→{}", sink.octets, le.octets));
-        }
-        if le.transport_ms != 0 && u32::from(sink.max_transport_latency_ms) != le.transport_ms {
-            d.push(format!("transport {}→{} ms", sink.max_transport_latency_ms, le.transport_ms));
-        }
-        if le.presentation_delay_us != 0 && sink.presentation_delay_us != le.presentation_delay_us {
-            d.push(format!("pd {}→{} ms", ms(sink.presentation_delay_us), ms(le.presentation_delay_us)));
-        }
-        if let Some(mic) = &self.forced_mic {
+        if let Some(mic) = self.forced_mic.as_ref() {
+            let req = self.preset_name_of(mic);
+            let act =
+                named(&le.mic_preset).or_else(|| self.live_preset_name(le.mic_rate_hz, le.mic_frame_us, le.mic_octets));
+            name_changed |= changed(&req, &act);
+            heads.push(fmt_side(&t("ui.codec_test.m_mic"), req, act));
             let mut md: Vec<String> = Vec::new();
             if le.mic_rate_hz != 0 && mic.rate_hz != le.mic_rate_hz {
                 md.push(format!("rate {}→{} kHz", khz(mic.rate_hz), khz(le.mic_rate_hz)));
@@ -851,10 +923,15 @@ impl CodecTest {
                 d.push(format!("{} {}", t("ui.codec_test.m_mic"), md.join(", ")));
             }
         }
-        // Both directions named, then either "negotiated exactly as requested"
-        // (nothing differs) or the field-level differences.
-        if d.is_empty() {
+        let head = heads.join(" · ");
+        // Either "negotiated exactly as requested" (no field differs AND the named
+        // preset did not change) or the field differences; a name change with no
+        // field diff shows the head alone.
+        if d.is_empty() && !name_changed {
             return Some(format!("{head} · {}", t("ui.codec_test.req_match")));
+        }
+        if d.is_empty() {
+            return Some(head);
         }
         d.insert(0, head);
         Some(d.join("   ·   "))
@@ -1163,7 +1240,6 @@ impl CodecTest {
                     .child(self.manual_qos_row(true, palette, cx)),
             );
         }
-        body = body.child(context).child(run);
         // Save the panel as a user (custom) preset, or overwrite the one being
         // edited. A custom preset always has a sink; the microphone side is kept
         // when that direction is on (a duplex).
@@ -1173,12 +1249,22 @@ impl CodecTest {
         // of silently saving nothing.
         let can_save =
             sink_qos.is_some() && (!m.mic_on || mic_qos.is_some()) && named && !self.device.is_empty() && !busy;
-        let editing = self.editing.clone();
-        let mut save_row =
-            ui::inline().child(Input::new(&self.name_input).aria_label(t("ui.codec_test.m_name")).w(px(220.)));
-        save_row = if let Some(name) = editing {
+        let editing = self.editing.is_some();
+        // The name box carries a "Preset name" label above it, like the Audio
+        // Context beside it; the buttons bottom-align with the box.
+        let name_field = div()
+            .flex()
+            .flex_col()
+            .gap(theme::S1)
+            .child(
+                div().text_size(theme::FS_SMALL).text_color(palette.text_3).child(ui::text(t("ui.codec_test.m_name"))),
+            )
+            .child(Input::new(&self.name_input).aria_label(t("ui.codec_test.m_name")).w(px(220.)));
+        let mut save_row = div().flex().flex_wrap().items_end().gap(theme::S2).child(name_field);
+        save_row = if editing {
             // Editing an existing preset: Save updates it (a rename when the name
-            // changed), Save As keeps the original and stores the box name anew.
+            // changed), Save As keeps the original and stores the box name anew,
+            // Cancel leaves edit mode. The name is already in the box, so no label.
             save_row
                 .child(
                     ui::button("manual-save-custom", t("ui.codec_test.m_save"), ButtonKind::Default)
@@ -1189,12 +1275,6 @@ impl CodecTest {
                     ui::button("manual-save-as-custom", t("ui.codec_test.m_save_as"), ButtonKind::Default)
                         .disabled(!can_save)
                         .on_click(cx.listener(|this, _, window, cx| this.save_custom(window, cx))),
-                )
-                .child(
-                    div()
-                        .text_size(theme::FS_SMALL)
-                        .text_color(palette.text_3)
-                        .child(ui::text(t("ui.codec_test.m_editing").replace("{name}", &name))),
                 )
                 .child(
                     ui::button("manual-cancel-edit", t("ui.codec_test.m_cancel"), ButtonKind::Default)
@@ -1214,38 +1294,37 @@ impl CodecTest {
                         .on_click(cx.listener(|this, _, window, cx| this.import_preset(window, cx))),
                 )
         };
-        body = body.child(save_row);
-        // The presets that actually took, explicitly, for sink and microphone.
-        if let Some(applied) = self.applied_presets(cx) {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(theme::S1)
-                    .child(
-                        div()
-                            .text_size(theme::FS_SMALL)
-                            .text_color(palette.text_2)
-                            .child(ui::text(t("ui.codec_test.m_applied"))),
-                    )
-                    .child(div().text_size(theme::FS_SMALL).text_color(palette.text_3).child(ui::text(applied))),
-            );
-        }
-        // Where the live stream differs from the QoS we asked for (custom force).
-        if let Some(diff) = self.requested_diff(cx) {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(theme::S1)
-                    .child(
-                        div()
-                            .text_size(theme::FS_SMALL)
-                            .text_color(palette.text_2)
-                            .child(ui::text(t("ui.codec_test.req_title"))),
-                    )
-                    .child(div().text_size(theme::FS_SMALL).text_color(palette.text_3).child(ui::text(diff))),
-            );
+        // The Audio Context and the save / import row share one line: the name
+        // box and its buttons sit right after the context dropdown, wrapping
+        // below it only when the panel is too narrow to hold both.
+        body = body
+            .child(
+                div().flex().flex_wrap().items_end().gap_x(theme::S4).gap_y(theme::S2).child(context).child(save_row),
+            )
+            .child(run);
+        // "Applied presets" and "Requested vs actual" sit side by side on one
+        // row when the panel is wide (two lines total) and wrap to stacked blocks
+        // when it is narrow (four lines). The applied column has a fixed width so
+        // the requested column's position does not jump with the line length.
+        let block = |header: &str, text: String| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(theme::S1)
+                .child(div().text_size(theme::FS_SMALL).text_color(palette.text_2).child(ui::text(header.to_string())))
+                .child(div().text_size(theme::FS_SMALL).text_color(palette.text_3).child(ui::text(text)))
+        };
+        let applied = self.applied_presets(cx);
+        let diff = self.requested_diff(cx);
+        if applied.is_some() || diff.is_some() {
+            let mut results = div().flex().flex_wrap().items_start().gap_x(theme::S8).gap_y(theme::S3);
+            if let Some(applied) = applied {
+                results = results.child(block(&t("ui.codec_test.m_applied"), applied).flex_none().w(px(980.)));
+            }
+            if let Some(diff) = diff {
+                results = results.child(block(&t("ui.codec_test.req_title"), diff).flex_none());
+            }
+            body = body.child(results);
         }
         body
     }
@@ -1811,24 +1890,21 @@ impl CodecTest {
         let busy = self.busy;
         let weak = cx.entity().downgrade();
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            let (wt, we, wr, wx, wdel) = (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone());
-            let (n_t, n_e, n_r, n_x, n_d) = (name.clone(), name.clone(), name.clone(), name.clone(), name.clone());
+            let (wt, we, wx, wdel) = (weak.clone(), weak.clone(), weak.clone(), weak.clone());
+            let (n_t, n_e, n_x, n_d) = (name.clone(), name.clone(), name.clone(), name.clone());
             let (at_del, id_del) = (at, id.clone());
             let mut menu = menu
                 .item(menu_command(t("ui.codec_test.menu_test").into(), busy).on_click(move |_: &ClickEvent, _, cx| {
                     let n = n_t.clone();
                     let _ = wt.update(cx, |this, cx| this.test_custom(n, cx));
                 }))
+                // Edit loads the preset into the manual panel; renaming is part of
+                // it (change the name box, then Save to rename or Save As to copy),
+                // so there is no separate Rename item.
                 .item(menu_command(t("ui.codec_test.menu_edit").into(), false).on_click(
                     move |_: &ClickEvent, window, cx| {
                         let n = n_e.clone();
                         let _ = we.update(cx, |this, cx| this.load_custom_for_edit(n, window, cx));
-                    },
-                ))
-                .item(menu_command(t("ui.codec_test.menu_rename").into(), false).on_click(
-                    move |_: &ClickEvent, window, cx| {
-                        let n = n_r.clone();
-                        let _ = wr.update(cx, |this, cx| this.load_custom_for_edit(n, window, cx));
                     },
                 ))
                 .item(menu_command(t("ui.codec_test.menu_export").into(), false).on_click(
@@ -2082,9 +2158,9 @@ impl CodecTest {
         if self.device.is_empty() || self.busy {
             return;
         }
-        // A catalogue force: the request-vs-actual diff no longer applies.
-        self.forced_sink = None;
-        self.forced_mic = None;
+        // Record the catalogue QoS this force asks for, so the request-vs-actual
+        // read shows for a standard preset too.
+        self.set_forced_from_target(&target);
         self.busy = true;
         // Forcing restarts the stream, which clears any tone; reflect that.
         self.playing = false;
@@ -2556,10 +2632,9 @@ impl CodecTest {
         if self.device.is_empty() || self.busy {
             return;
         }
-        // A catalogue force: the request-vs-actual diff (a custom-force feature)
-        // no longer applies.
-        self.forced_sink = None;
-        self.forced_mic = None;
+        // Record the catalogue QoS this force asks for, so the request-vs-actual
+        // read shows for a standard preset too.
+        self.set_forced_from_target(&target);
         let resume_tone = self.playing;
         self.busy = true;
         // The stream restart clears the tone; reflect that until it is resumed.
