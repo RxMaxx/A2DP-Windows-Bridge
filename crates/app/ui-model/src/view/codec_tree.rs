@@ -958,6 +958,7 @@ mod tests {
                 sink: qos(),
                 mic: duplex.then(qos),
                 context: CodecAudioContext::Media,
+                mic_context: CodecAudioContext::Auto,
                 show_in_codecs: false,
                 verdicts: m,
             }

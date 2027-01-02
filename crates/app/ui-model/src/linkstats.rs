@@ -228,6 +228,8 @@ mod tests {
             rate_hz: 0,
             transport_ms: 0,
             mic_rate_hz: 0,
+            sink_context: 0,
+            mic_context: 0,
         }
     }
 

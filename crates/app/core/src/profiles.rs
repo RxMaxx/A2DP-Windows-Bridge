@@ -1032,10 +1032,24 @@ impl Profile {
                 // A custom "show in codecs" preset chosen: its own carriers
                 // (registered in the custom-preset table), independent of the
                 // standard LC3 cards' presets and of low latency / Game Mode.
+                // The same sink carrier is the conversational (with-microphone)
+                // preset too, so the custom sink leads next to the microphone and
+                // the GMAP module leaves it first (highest priority); its fallback
+                // presets follow, should the custom configuration not come up.
                 if !self.le_custom.is_empty() {
+                    // Carry the Audio Context the preset was saved with: the sink
+                    // carrier in the planner's custom-preset table holds both
+                    // directions', so the card path streams under the context the
+                    // tester validated (e.g. Game) instead of the Media fallback
+                    // `sink_preset_context` derives from the carrier name.
+                    let registered = bt_api::tuning::custom_presets();
+                    let ctx = registered.iter().find(|c| c.name == self.le_custom);
                     return crate::le_request::LeRequest {
                         preferred_preset: Some(self.le_custom.clone()),
+                        preferred_call_preset: Some(self.le_custom.clone()),
                         preferred_mic_preset: (!self.le_custom_mic.is_empty()).then(|| self.le_custom_mic.clone()),
+                        audio_context: ctx.and_then(|c| c.audio_context),
+                        mic_audio_context: ctx.and_then(|c| c.mic_audio_context),
                         mic_side,
                         ..crate::le_request::LeRequest::default()
                     };

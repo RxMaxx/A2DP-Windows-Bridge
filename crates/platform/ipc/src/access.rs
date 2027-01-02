@@ -286,6 +286,7 @@ pub fn access(m: &Method) -> Access {
         | Method::CodecTestCustomSave { .. }
         | Method::CodecTestCustomDelete { .. }
         | Method::CodecTestCustomMark { .. }
+        | Method::CodecTestCustomShow { .. }
         | Method::CodecTestMicLevel => Open,
         // A .wav microphone output makes the core write that file
         Method::CodecTestMicOutput { .. } => Depends,

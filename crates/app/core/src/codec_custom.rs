@@ -170,6 +170,25 @@ pub fn set_verdict(
     std::fs::write(path, text)
 }
 
+/// Sets a preset's "show in device codecs" flag in place (a no-op when the
+/// preset is gone). Everything else on the file is left intact — this is the
+/// Developer list's per-preset switch, which must not need a full save.
+pub fn set_show_in_codecs(dir: &Path, device: &str, name: &str, show: bool) -> std::io::Result<()> {
+    let _g = PRESETS_DIR.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(path) = find_file_raw(dir, device, name) else {
+        return Ok(());
+    };
+    let Some(mut preset) = read_one(&path) else {
+        return Ok(());
+    };
+    if preset.show_in_codecs == show {
+        return Ok(());
+    }
+    preset.show_in_codecs = show;
+    let text = serde_json::to_string_pretty(&preset).map_err(std::io::Error::other)?;
+    std::fs::write(path, text)
+}
+
 /// Writes a preset's *settings* (per-adapter verdicts cleared) to an arbitrary
 /// path the user chose, for sharing. The stored copy is left untouched.
 pub fn export_to(path: &Path, preset: &CustomCodecPreset) -> std::io::Result<()> {
@@ -208,6 +227,7 @@ mod tests {
             sink: qos(),
             mic: None,
             context: CodecAudioContext::Media,
+            mic_context: CodecAudioContext::Auto,
             show_in_codecs: false,
             verdicts: Default::default(),
         }

@@ -264,6 +264,13 @@ pub struct LeStreamDetails {
     pub rate_hz: u32,
     pub transport_ms: u32,
     pub mic_rate_hz: u32,
+    /// The Streaming Audio Context the sink ASEs actually enabled (CONTEXT_*,
+    /// after the device's available contexts narrowed the request), and the
+    /// microphone side's (0 with no microphone): the codec tester shows the
+    /// context that really came up, which a module's duplex fold may differ
+    /// from the one a preset or the selector implied.
+    pub sink_context: u16,
+    pub mic_context: u16,
 }
 
 /// LC3's algorithmic delay: a frame and the look-ahead of its transform (4
@@ -305,6 +312,8 @@ impl LeStreamDetails {
             rate_hz: plan.preset.sampling_hz,
             transport_ms: plan.preset.max_transport_latency_ms.into(),
             mic_rate_hz: plan.source.as_ref().map_or(0, |s| s.preset.sampling_hz),
+            sink_context: plan.contexts,
+            mic_context: plan.source.as_ref().map_or(0, |s| s.contexts),
         }
     }
 }
@@ -768,6 +777,18 @@ pub(crate) fn stream_request(le: &LeRequest) -> (LeStreamRequest, bool) {
     // preset can be tested the way a real application would ask for it.
     if let Some(ctx) = le.audio_context {
         request.contexts = ctx;
+        // A module's duplex fold carries this context to the sink instead of
+        // its own default (the game duplex is otherwise always Game), so the
+        // tester streams under the context that was asked for.
+        request.context_explicit = true;
+    }
+    if let Some(ctx) = le.mic_audio_context {
+        request.source_contexts = ctx;
+        // A module's duplex fold carries this context to the source ASEs instead
+        // of its own default (Conversational, or Game|Conversational on the GMAP
+        // game path), so the microphone streams under the context that was asked
+        // for — independently of the sink's.
+        request.source_context_explicit = true;
     }
     // Exact (the codec tester): keep only the forced sink preset and the
     // forced microphone preset, dropping the usual fallback order, so a codec

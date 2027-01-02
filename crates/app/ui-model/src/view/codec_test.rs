@@ -54,6 +54,9 @@ struct Tally {
     /// apart from `attempted` so an advertised-but-untested scan does not drag a
     /// preset that works down to yellow — being advertised is not a failure.
     declared: u32,
+    /// Manual "works in some cases" marks (the user's yellow). Forces yellow,
+    /// independent of the automated tally: a deliberate "partial" note.
+    partial: u32,
 }
 
 impl Tally {
@@ -74,6 +77,7 @@ impl Tally {
                 self.attempted += 1;
                 self.works += 1;
             }
+            CodecVerdict::Partial => self.partial += 1,
         }
     }
 
@@ -84,6 +88,10 @@ impl Tally {
         if self.unstable > 0 {
             // Any unstable scan surfaces as orange, ahead of green/yellow.
             RollupColor::Orange
+        } else if self.partial > 0 {
+            // A manual "works in some cases" mark forces yellow, ahead of green
+            // (the user saying it works only on part of their hardware).
+            RollupColor::Yellow
         } else if self.attempted == 0 {
             // Never tried anywhere: declared (advertised) reads distinctly from
             // grey "not seen at all".

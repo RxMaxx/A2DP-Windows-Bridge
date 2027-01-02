@@ -582,11 +582,28 @@ fn game_vendor_duplex(host: &BtHost, devices: &[LeDeviceId], request: &LeStreamR
     request.preset_order.first().is_some_and(|p| p.as_str() == GAME) && lists_game_duplex(host, devices, mic_octets)
 }
 
+/// The request's lead sink preset is a user-pinned custom preset (a codec
+/// tester force, or a "show in codecs" custom card, registered in
+/// [`bt_api::tuning::custom_presets`] — both `lc3_user_…` and `lc3_custom`).
+/// Such a preset has the highest priority, so this module leaves the request as
+/// built: the planner streams the custom sink/microphone first, and the game
+/// duplex stays a fallback for a later try (the request's own preset order).
+fn leads_with_custom(request: &LeStreamRequest) -> bool {
+    request.preset_order.first().is_some_and(|lead| bt_api::tuning::custom_presets().iter().any(|c| &c.name == lead))
+}
+
 /// Low latency off: [`stereo_headset_game`] into the request, with the
 /// microphone and the sinks free to follow it (no preset of their own, no
 /// duplex sinks asked already), until a stream with it failed
 fn mic_game(host: &BtHost, devices: &[LeDeviceId], request: &mut LeStreamRequest) {
     if !game_duplex_open(request) || !request.sinks_follow_microphone {
+        return;
+    }
+    // A user-pinned custom preset leads: highest priority, so leave the sink and
+    // microphone it built. The game duplex is only a fallback — it would apply on
+    // a later try, after the custom configuration fails.
+    if leads_with_custom(request) {
+        tracing::info!("LE Audio: a custom preset leads: kept first, the game duplex left as a fallback");
         return;
     }
     // Game Mode asked for, and the headset lists the vendor game codec on the
@@ -615,12 +632,20 @@ fn mic_game(host: &BtHost, devices: &[LeDeviceId], request: &mut LeStreamRequest
         .unwrap_or_default();
     let any_chip = mic_game_any_chip();
     match stereo_headset_game(&facts, any_chip) {
-        Ok(duplex) => {
+        Ok(mut duplex) => {
+            // The codec tester set the sink's Audio Context on purpose: carry it
+            // to the duplex sinks instead of the fold's own Game, so the sink
+            // enables the context that was asked for (Conversational/Media), not
+            // always Game. Without an explicit choice the game duplex stays Game.
+            if request.context_explicit {
+                duplex.contexts = request.contexts;
+            }
             tracing::info!(
-                "LE Audio: one stereo headset with Game available{}: {} first next to the {} Hz microphone",
+                "LE Audio: one stereo headset with Game available{}: {} first next to the {} Hz microphone (sink context 0x{:04X})",
                 if any_chip { " (any controller, developer mode)" } else { ", Qualcomm controller" },
                 GAME_DUPLEX_PRESET_ORDER.join(", "),
-                GAME_DUPLEX_SOURCE_HZ
+                GAME_DUPLEX_SOURCE_HZ,
+                duplex.contexts
             );
             request.duplex_sinks = Some(duplex);
         }
@@ -676,8 +701,8 @@ impl LeGroupHooks for TmapGmapHooks {
             // page has none to choose with LC3 LL). Not after a stream
             // with it failed, and not over duplex sinks asked already
             // (LC3 LL turned a profile's 32 kHz microphone into 16 kHz,
-            // PR #809).
-            if game_duplex_open(request) {
+            // PR #809). A leading custom preset keeps its priority: no fold.
+            if game_duplex_open(request) && !leads_with_custom(request) {
                 // Available Sink Contexts of the devices with a sink ASE
                 let ids = devices.to_vec();
                 let sinks = host
@@ -690,11 +715,18 @@ impl LeGroupHooks for TmapGmapHooks {
                     })
                     .unwrap_or_default();
                 request.duplex_sinks = game_duplex_sinks(&sinks);
-                if request.duplex_sinks.is_some() {
+                // The tester's explicit Audio Context reaches the sink here too.
+                if request.context_explicit
+                    && let Some(d) = request.duplex_sinks.as_mut()
+                {
+                    d.contexts = request.contexts;
+                }
+                if let Some(d) = request.duplex_sinks.as_ref() {
                     tracing::info!(
-                        "LE Audio: Game context available: {} first next to the {} Hz microphone",
+                        "LE Audio: Game context available: {} first next to the {} Hz microphone (sink context 0x{:04X})",
                         GAME_DUPLEX_PRESET_ORDER.join(", "),
-                        GAME_DUPLEX_SOURCE_HZ
+                        GAME_DUPLEX_SOURCE_HZ,
+                        d.contexts
                     );
                 }
             }
@@ -720,7 +752,10 @@ impl LeGroupHooks for TmapGmapHooks {
             let what = if contexts == CONTEXT_MEDIA { "Media context instead" } else { "left to the stream planning" };
             tracing::info!("LE Audio: GMAP: {note}: {what}");
         }
-        request.contexts = contexts;
+        // The tester's explicit Audio Context wins over the GMAP default.
+        if !request.context_explicit {
+            request.contexts = contexts;
+        }
         if request.conversational {
             // Low latency is the user's choice: the sinks keep the GMAP
             // presets next to the microphone (a UGT with the Source feature
@@ -730,7 +765,9 @@ impl LeGroupHooks for TmapGmapHooks {
                 if !request.source_preset_exact {
                     request.source_preset_order = gmap_source_preset_order(&request.source_preset_order);
                 }
-                request.source_contexts = CONTEXT_GAME | CONTEXT_CONVERSATIONAL;
+                if !request.source_context_explicit {
+                    request.source_contexts = CONTEXT_GAME | CONTEXT_CONVERSATIONAL;
+                }
                 tracing::info!("LE Audio: GMAP: microphone: {} first", GMAP_SOURCE_PRESET_ORDER.join(", "));
             } else {
                 tracing::info!("LE Audio: GMAP: microphone: not every device is a UGT with the Source feature");

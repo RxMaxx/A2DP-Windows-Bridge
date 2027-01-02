@@ -1293,6 +1293,7 @@
   "ui.codec_test.menu_not_tested": "Mark: not tested",
   "ui.codec_test.menu_unstable": "Mark: unstable",
   "ui.codec_test.menu_negotiated": "Mark: negotiated",
+  "ui.codec_test.menu_partial": "Mark: works in some cases",
   "ui.codec_test.reset": "Reset",
   "ui.codec_test.reset_hint": "Clear recorded results so the next run measures from scratch (a plain run only raises).",
   "ui.codec_test.stability_watch": "Stability watch",

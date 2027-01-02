@@ -2430,6 +2430,8 @@ fn to_ipc_le_stream(d: &LeStreamDetails) -> LeStreamInfo {
         rate_hz: d.rate_hz,
         transport_ms: d.transport_ms,
         mic_rate_hz: d.mic_rate_hz,
+        sink_context: d.sink_context,
+        mic_context: d.mic_context,
     }
 }
 
@@ -2462,6 +2464,19 @@ fn custom_qos_fits(q: &ipc::CustomLc3Qos) -> bool {
         && q.rtn <= 30
         && (5..=4000).contains(&q.max_transport_latency_ms)
         && q.presentation_delay_us < 1 << 24
+}
+
+/// A codec tester Audio Context as the raw `CONTEXT_*` bitmask the stream plan
+/// forces, or None for `Auto` (the plan keeps the context the preset implies).
+fn context_bits(ctx: ipc::CodecAudioContext) -> Option<u16> {
+    use le_audio::defs::{CONTEXT_CONVERSATIONAL, CONTEXT_GAME, CONTEXT_MEDIA, CONTEXT_UNSPECIFIED};
+    match ctx {
+        ipc::CodecAudioContext::Auto => None,
+        ipc::CodecAudioContext::Unspecified => Some(CONTEXT_UNSPECIFIED),
+        ipc::CodecAudioContext::Conversational => Some(CONTEXT_CONVERSATIONAL),
+        ipc::CodecAudioContext::Media => Some(CONTEXT_MEDIA),
+        ipc::CodecAudioContext::Game => Some(CONTEXT_GAME),
+    }
 }
 
 /// The stream info with what an ABR encoder runs at now (the encode
@@ -10395,6 +10410,14 @@ impl CoreState {
                 self.rebuild_custom_presets(&[]);
                 Ok(Value::Null)
             }
+            Method::CodecTestCustomShow { device, name, show } => {
+                self.developer_only()?;
+                bluecaster_core::codec_custom::set_show_in_codecs(&self.config_dir(), &device, &name, show)
+                    .map_err(|_| err("codec_test.custom_failed", "error.codec_test_custom"))?;
+                // The set of selectable codec cards (and the snapshot) changed.
+                self.rebuild_custom_presets(&[]);
+                Ok(Value::Null)
+            }
             Method::CodecTestCustomMark { device, name, sink, mic } => {
                 self.developer_only()?;
                 let (_, snap) = self.snapshot();
@@ -10839,34 +10862,50 @@ impl CoreState {
     /// on top, since `bt_api::tuning::set_custom_presets` replaces the one global
     /// table wholesale. Inert until a profile references a carrier.
     fn rebuild_custom_presets(&self, extra: &[bt_api::tuning::CustomPreset]) {
-        let spec = |name: String, q: &ipc::CustomLc3Qos| bt_api::tuning::CustomPreset {
-            name,
-            rate_hz: q.rate_hz,
-            frame_us: q.frame_us,
-            octets: q.octets,
-            rtn: q.rtn,
-            max_transport_latency_ms: q.max_transport_latency_ms,
-            presentation_delay_us: q.presentation_delay_us,
+        let spec = |name: String, q: &ipc::CustomLc3Qos, sink_ctx: Option<u16>, mic_ctx: Option<u16>| {
+            bt_api::tuning::CustomPreset {
+                name,
+                rate_hz: q.rate_hz,
+                frame_us: q.frame_us,
+                octets: q.octets,
+                rtn: q.rtn,
+                max_transport_latency_ms: q.max_transport_latency_ms,
+                presentation_delay_us: q.presentation_delay_us,
+                audio_context: sink_ctx,
+                mic_audio_context: mic_ctx,
+            }
         };
         let mut all: Vec<bt_api::tuning::CustomPreset> = Vec::new();
-        let mut marked: Vec<ipc::CustomCodecPreset> = Vec::new();
+        let mut presets: Vec<ipc::CustomCodecPreset> = Vec::new();
         for p in bluecaster_core::codec_custom::load_all(&self.config_dir()) {
-            if !p.show_in_codecs {
-                continue;
-            }
-            all.push(spec(ipc::custom_preset_carrier(&p.device, &p.name), &p.sink));
-            if p.duplex {
-                if let Some(m) = &p.mic {
-                    all.push(spec(ipc::custom_preset_mic_carrier(&p.device, &p.name), m));
+            // The planner only needs a carrier for a preset that can be selected
+            // (one marked "show in codecs"); unmarked presets are not registered.
+            if p.show_in_codecs {
+                // The sink carrier carries both directions' Audio Contexts, so a
+                // device that selects this preset as its codec streams under the
+                // context the tester validated (the card path, via
+                // `Profile::to_request`, reads them back) instead of the Media
+                // fallback `sink_preset_context` derives from the carrier name.
+                all.push(spec(
+                    ipc::custom_preset_carrier(&p.device, &p.name),
+                    &p.sink,
+                    context_bits(p.context),
+                    context_bits(p.mic_context),
+                ));
+                if p.duplex
+                    && let Some(m) = &p.mic
+                {
+                    all.push(spec(ipc::custom_preset_mic_carrier(&p.device, &p.name), m, None, None));
                 }
             }
-            marked.push(p);
+            presets.push(p);
         }
         all.extend_from_slice(extra);
         bt_api::tuning::set_custom_presets(all);
-        // The UI (Codecs cards, Developer LC3 list) reads the marked set from the
-        // snapshot; keep it current.
-        self.publish(Event::CustomCodecs(marked));
+        // The snapshot carries EVERY custom preset (the Developer list shows all of
+        // a device's, with a per-preset switch); the Codecs cards and tray filter
+        // it to the marked ones via `view::codecs::device_customs`.
+        self.publish(Event::CustomCodecs(presets));
     }
 
     /// Codec tester, manual panel ("build any variant"): force a fully
@@ -10887,6 +10926,8 @@ impl CoreState {
         if !test.sink.iter().chain(&test.mic).all(custom_qos_fits) {
             return Err(bad_request("codec_test.bad_qos", "codec_test.force_custom", "QoS out of range".into()));
         }
+        // The force path sets the context on the request directly (below), so the
+        // transient carriers carry none.
         let spec = |name: &str, q: &ipc::CustomLc3Qos| bt_api::tuning::CustomPreset {
             name: name.to_string(),
             rate_hz: q.rate_hz,
@@ -10895,6 +10936,8 @@ impl CoreState {
             rtn: q.rtn,
             max_transport_latency_ms: q.max_transport_latency_ms,
             presentation_delay_us: q.presentation_delay_us,
+            audio_context: None,
+            mic_audio_context: None,
         };
         let mut customs = Vec::new();
         if let Some(q) = &test.sink {
@@ -10957,16 +11000,10 @@ impl CoreState {
         }
         if let Some(le) = req.le.as_mut() {
             le.exact = true;
-            le.audio_context = {
-                use le_audio::defs::{CONTEXT_CONVERSATIONAL, CONTEXT_GAME, CONTEXT_MEDIA, CONTEXT_UNSPECIFIED};
-                match test.audio_context {
-                    ipc::CodecAudioContext::Auto => None,
-                    ipc::CodecAudioContext::Unspecified => Some(CONTEXT_UNSPECIFIED),
-                    ipc::CodecAudioContext::Conversational => Some(CONTEXT_CONVERSATIONAL),
-                    ipc::CodecAudioContext::Media => Some(CONTEXT_MEDIA),
-                    ipc::CodecAudioContext::Game => Some(CONTEXT_GAME),
-                }
-            };
+            le.audio_context = context_bits(test.audio_context);
+            // The microphone (source) context, independent of the sink's: a
+            // duplex can be forced render Game + microphone Conversational.
+            le.mic_audio_context = context_bits(test.mic_audio_context);
         }
         // Optionally drop the device's classic A2DP link first, so a dual-mode
         // headset streams only the LE Audio test (its on-device codec readout
@@ -11041,7 +11078,7 @@ impl CoreState {
                         if *mic {
                             cell.mic_verdict = Some(mv);
                         }
-                    } else if *mic && *game {
+                    } else if *mic {
                         cell.mic_verdict = (resolved != ipc::CodecVerdict::Untested).then_some(resolved);
                     }
                 }
@@ -14861,12 +14898,15 @@ mod tests {
             rate_hz: 48000,
             transport_ms: 10,
             mic_rate_hz: 16000,
+            sink_context: 0x0008,
+            mic_context: 0x0002,
         };
         let le = to_ipc_le_stream(&d);
         assert_eq!((le.presentation_delay_us, le.codec_delay_us), (10000, 11500));
         assert_eq!((le.preset.as_str(), le.frame_us, le.octets, le.cis, le.devices), ("48_3_gr", 7500, 75, 2, 2));
         assert_eq!((le.mic_preset.as_str(), le.mic_frame_us, le.mic_octets), ("16_2_1", 10000, 40));
         assert_eq!((le.rate_hz, le.transport_ms, le.mic_rate_hz), (48000, 10, 16000));
+        assert_eq!((le.sink_context, le.mic_context), (0x0008, 0x0002));
         assert!(le.low_latency);
         assert_eq!(le.summary, d.summary);
         assert_eq!(LE_CODEC, "LC3");

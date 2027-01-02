@@ -8,6 +8,7 @@
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -260,8 +261,9 @@ pub fn panel(
                     ))
                 })
                 // Custom presets (the codec tester's "show in codecs" ones): the
-                // switch, the marked list, and New into the tester.
-                .child(custom_presets_block(d, cx));
+                // feature switch only — each device's marked presets are listed in
+                // its own group below.
+                .child(custom_presets_toggle(d, cx));
             let body = body.child(super::hint(t("ui.codecs.dev_le_hint"), cx));
             match entry.filter(|e| e.le_audio) {
                 // Theirs, then everyone's: each group under its own title
@@ -269,7 +271,10 @@ pub fn panel(
                     .child(
                         super::section(t!("ui.codecs.dev_le_device_title", e.name.clone()), None, cx)
                             .child(super::hint(t("ui.codecs.dev_le_device_hint"), cx))
-                            .child(device_le_rows(e, cx)),
+                            .child(device_le_rows(e, cx))
+                            // This device's "show in codecs" custom presets, here in
+                            // its own group, not the "every device" one below.
+                            .when(d.le_custom_presets, |sec| sec.child(device_custom_presets(e, cx))),
                     )
                     .child(
                         super::section(t("ui.codecs.dev_le_all_title"), None, cx)
@@ -283,14 +288,13 @@ pub fn panel(
     }
 }
 
-/// The LC3 Developer tab's "Custom presets" block, under Game Mode: the on/off
-/// switch, and when on the marked presets (name + device + a one-line QoS) with
-/// a New button into the codec tester. The New button closes the codec card's
-/// settings dialog first (a no-op when the tab is shown inline, not in a modal),
-/// so the tester is not left behind a stale dialog. Mirrors
-/// `dev_debug.le_custom_presets`.
-fn custom_presets_block(d: &ipc::DevDebug, cx: &App) -> Div {
-    let mut el = div().flex().flex_col().gap(theme::S3).child(super::toggle(
+/// The LC3 Developer tab's "Custom presets" on/off switch, under Game Mode, in
+/// the "every device" group: it only turns the feature on (the codec tester's
+/// "show in codecs" presets become selectable codecs). The marked presets
+/// themselves are each a single device's, so they are listed in that device's
+/// own group, by [`device_custom_presets`]. Mirrors `dev_debug.le_custom_presets`.
+fn custom_presets_toggle(d: &ipc::DevDebug, cx: &App) -> Div {
+    div().child(super::toggle(
         "dev-le-custom-presets",
         t("ui.dev.le_custom_presets"),
         Some(t("ui.dev.le_custom_presets_hint").into()),
@@ -301,29 +305,77 @@ fn custom_presets_block(d: &ipc::DevDebug, cx: &App) -> Div {
             app::save_settings(move |s| s.dev_debug.le_custom_presets = v, cx);
         },
         cx,
-    ));
-    if d.le_custom_presets {
-        let customs = app::core(cx).read(cx).snap().map(|s| s.custom_codecs.clone()).unwrap_or_default();
-        if customs.is_empty() {
-            el = el.child(super::hint(t("ui.dev.le_custom_presets_empty"), cx));
-        } else {
-            for p in &customs {
-                let sub = format!("{} · {}", p.device, custom_qos_summary(p));
-                el = el.child(div().flex().flex_col().gap(px(2.)).child(SharedString::from(p.name.clone())).child(
-                    div().text_size(theme::FS_SMALL).text_color(cx.palette().text_3).child(SharedString::from(sub)),
-                ));
-            }
-        }
-        el = el.child(div().child(
-            super::button("dev-le-custom-new", t("ui.dev.le_custom_new"), super::ButtonKind::Default).on_click(
-                |_, window, cx| {
-                    window.close_dialog(cx);
-                    app::open_codec_test(String::new(), None, cx);
-                },
-            ),
-        ));
+    ))
+}
+
+/// Every custom preset of this device, in its own group (not the "every device"
+/// one — a custom preset belongs to one device): one line each (name + QoS) with
+/// an unlabeled switch = "show in device codecs", saved at once; on surfaces the
+/// preset as a codec card here and in the tray, off keeps it listed here only.
+/// A small New button (into the codec tester on this device) sits on the right —
+/// on the note's row when there are none yet, else under the list. New closes the
+/// codec card's settings dialog first (a no-op when the tab is shown inline, not
+/// in a modal). Only rendered when `dev_debug.le_custom_presets` is on.
+fn device_custom_presets(entry: &ui_model::profile::AudioEntry, cx: &App) -> Div {
+    let customs =
+        app::core(cx).read(cx).snap().map(|s| ui_model::view::codecs::device_customs_all(s, entry)).unwrap_or_default();
+    let device = entry.address.clone();
+    // A small New button (not full width, standard fill so it reads as a button)
+    // — into the codec tester on this device. Closes the codec card's settings
+    // dialog first (a no-op inline).
+    let new_button = {
+        let device = device.clone();
+        super::button("dev-le-custom-new", t("ui.dev.le_custom_new"), super::ButtonKind::Default).on_click(
+            move |_, window, cx| {
+                window.close_dialog(cx);
+                app::open_codec_test(device.clone(), None, cx);
+            },
+        )
+    };
+    if customs.is_empty() {
+        // Nothing yet: the note on the left, the small New on the right, one row.
+        return div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(theme::S3)
+            .child(super::hint(t("ui.dev.le_custom_presets_empty"), cx))
+            .child(new_button);
     }
-    el
+    let mut list = div().flex().flex_col().gap(theme::S2);
+    for (i, p) in customs.iter().enumerate() {
+        let (dev, name) = (device.clone(), p.name.clone());
+        // One line per preset: name + QoS on the left, an unlabeled switch on the
+        // right. The switch is the codec tester's "show in device codecs" flag,
+        // saved at once (no separate save) — on shows it as a codec card here and
+        // in the tray, off keeps it listed here only.
+        let row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(theme::S3)
+            .child(
+                div().flex().items_center().gap(theme::S2).child(SharedString::from(p.name.clone())).child(
+                    div()
+                        .text_size(theme::FS_SMALL)
+                        .text_color(cx.palette().text_3)
+                        .child(SharedString::from(custom_qos_summary(p))),
+                ),
+            )
+            .child(Switch::new(("dev-le-custom-show", i)).checked(p.show_in_codecs).on_change(
+                move |v: &bool, _window, cx| {
+                    let (device, name, show) = (dev.clone(), name.clone(), *v);
+                    app::run(
+                        app::request::<serde_json::Value>(ipc::Method::CodecTestCustomShow { device, name, show }, cx),
+                        cx,
+                    )
+                    .detach();
+                },
+            ));
+        list = list.child(row);
+    }
+    // The small New on the right, under the list.
+    div().flex().flex_col().gap(theme::S3).child(list).child(div().flex().justify_end().child(new_button))
 }
 
 /// A custom preset's sink QoS as one line: "48 kHz · 10 ms · 120 B · RTN 2 · 20 ms".

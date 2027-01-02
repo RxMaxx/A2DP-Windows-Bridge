@@ -136,7 +136,11 @@ struct ManualTest {
     mic_on: bool,
     mic: QosFilter,
     mic_preset: String,
+    /// The sink (render) Audio Context.
     context: CodecAudioContext,
+    /// The microphone (source) Audio Context of a duplex, set independently of
+    /// the sink's; `Auto` keeps the duplex fold's own (Conversational).
+    mic_context: CodecAudioContext,
     suppress_classic: bool,
     /// Offer this saved preset as a selectable codec card on the device's
     /// Codecs screen (persisted on the `CustomCodecPreset`).
@@ -161,6 +165,7 @@ impl Default for ManualTest {
             },
             mic_preset: String::new(),
             context: CodecAudioContext::Auto,
+            mic_context: CodecAudioContext::Auto,
             suppress_classic: false,
             show_in_codecs: false,
         }
@@ -617,7 +622,13 @@ impl CodecTest {
         // Remember what we asked for, to show the request-vs-actual difference.
         self.forced_sink = sink;
         self.forced_mic = mic;
-        let test = ipc::CustomLc3Test { sink, mic, audio_context: m.context, suppress_classic: m.suppress_classic };
+        let test = ipc::CustomLc3Test {
+            sink,
+            mic,
+            audio_context: m.context,
+            mic_audio_context: m.mic_context,
+            suppress_classic: m.suppress_classic,
+        };
         let resume_tone = self.playing;
         self.busy = true;
         // The stream restart clears the tone; reflect that until it is resumed.
@@ -715,6 +726,17 @@ impl CodecTest {
                 })
                 .map_or_else(|| id.to_string(), |p| p.name.clone())
         };
+        // The Streaming Audio Context the sink (and the microphone) actually
+        // enabled: a module's duplex fold can differ from what the preset or the
+        // Audio Context selector asked for, so the context that really came up is
+        // shown next to the applied presets.
+        let context = {
+            let mut s = format!("   ·   context {}", context_name(le.sink_context));
+            if le.mic_context != 0 && le.mic_context != le.sink_context {
+                s.push_str(&format!(" / {} {}", t("ui.codec_test.m_mic"), context_name(le.mic_context)));
+            }
+            s
+        };
         // FMA120 (FlooCast) notation: the Codec-in-Use string, then the applied
         // preset names for our own reference.
         if self.fma_notation {
@@ -746,6 +768,7 @@ impl CodecTest {
             if !le.mic_preset.is_empty() {
                 line.push_str(&format!(", {}: {}", t("ui.codec_test.m_mic"), label_of(&le.mic_preset)));
             }
+            line.push_str(&context);
             return Some(line);
         }
         // The standard catalogue name for a custom preset, by frame + octets.
@@ -777,6 +800,7 @@ impl CodecTest {
                 lc3_kbps(le.mic_octets as u16, le.mic_frame_us),
             ));
         }
+        line.push_str(&context);
         Some(line)
     }
 
@@ -977,11 +1001,34 @@ impl CodecTest {
         // With a concrete frame the octet count also yields a bitrate, so the
         // column shows both (e.g. "80/64 kbps") and its header says so.
         let octets_key = if f.frame_us.is_some() { "ui.codec_test.m_octets_bitrate" } else { "ui.codec_test.m_octets" };
+        // The direction's Audio Context leads the row, before Rate: the sink and
+        // the microphone each carry their own, so a duplex can be built under two
+        // contexts (render Game + microphone Conversational, as real game
+        // headsets negotiate).
+        let ctx_val = if is_mic { self.manual.mic_context } else { self.manual.context };
         let row = div()
             .flex()
             .flex_wrap()
             .gap_x(theme::S3)
             .gap_y(theme::S2)
+            .child(div().flex().flex_col().gap(theme::S1).w(px(150.)).child(label("ui.codec_test.m_context")).child(
+                ui::select_labelled(
+                    format!("manual-{dir}-context"),
+                    t("ui.codec_test.m_context"),
+                    &ctx_val,
+                    manual_context_choices(),
+                    busy,
+                    cx.listener(move |this, v: &CodecAudioContext, _, cx| {
+                        if is_mic {
+                            this.manual.mic_context = *v;
+                        } else {
+                            this.manual.context = *v;
+                        }
+                        this.persist();
+                        cx.notify();
+                    }),
+                ),
+            ))
             .child(div().flex().flex_col().gap(theme::S1).w(px(108.)).child(label("ui.codec_test.m_rate")).child(
                 ui::select_labelled(
                     format!("manual-{dir}-rate"),
@@ -1177,29 +1224,6 @@ impl CodecTest {
                     cx.notify();
                 }),
             ));
-        let context = div()
-            .flex()
-            .flex_col()
-            .gap(theme::S1)
-            .w(px(168.))
-            .child(
-                div()
-                    .text_size(theme::FS_SMALL)
-                    .text_color(palette.text_3)
-                    .child(ui::text(t("ui.codec_test.m_context"))),
-            )
-            .child(ui::select_labelled(
-                "manual-context",
-                t("ui.codec_test.m_context"),
-                &m.context,
-                manual_context_choices(),
-                busy,
-                cx.listener(|this, v: &CodecAudioContext, _, cx| {
-                    this.manual.context = *v;
-                    this.persist();
-                    cx.notify();
-                }),
-            ));
         // A compact read of what Run will force (the resolved QoS per direction).
         let mut parts = Vec::new();
         if let Some(q) = &sink_qos {
@@ -1324,14 +1348,10 @@ impl CodecTest {
                 cx.notify();
             }),
         )));
-        // The Audio Context and the save / import row share one line: the name
-        // box and its buttons sit right after the context dropdown, wrapping
-        // below it only when the panel is too narrow to hold both.
-        body = body
-            .child(
-                div().flex().flex_wrap().items_end().gap_x(theme::S4).gap_y(theme::S2).child(context).child(save_row),
-            )
-            .child(run);
+        // The save / import row: the name box, its buttons and the
+        // "Show in device codecs" switch. (The Audio Context now leads each QoS
+        // row, before Rate, one per direction.)
+        body = body.child(save_row).child(run);
         // "Applied presets" and "Requested vs actual" sit side by side on one
         // row when the panel is wide (two lines total) and wrap to stacked blocks
         // when it is narrow (four lines). The applied column has a fixed width so
@@ -1510,6 +1530,7 @@ impl CodecTest {
             sink: Some(preset.sink),
             mic: preset.mic,
             audio_context: preset.context,
+            mic_audio_context: preset.mic_context,
             suppress_classic: false,
         };
         // The forced custom stream reports the sink as `CUSTOM_SINK_NAME`, so a
@@ -1614,6 +1635,7 @@ impl CodecTest {
             sink,
             mic,
             context: m.context,
+            mic_context: m.mic_context,
             show_in_codecs: m.show_in_codecs,
             verdicts: BTreeMap::new(),
         };
@@ -1757,6 +1779,7 @@ impl CodecTest {
             self.manual.mic_preset.clear();
         }
         self.manual.context = p.context;
+        self.manual.mic_context = p.mic_context;
         self.manual.show_in_codecs = p.show_in_codecs;
         self.sink_filled = FieldMask::default();
         self.mic_filled = FieldMask::default();
@@ -1837,7 +1860,11 @@ impl CodecTest {
             .customs
             .iter()
             .find(|p| {
-                p.duplex == preset.duplex && p.sink == preset.sink && p.mic == preset.mic && p.context == preset.context
+                p.duplex == preset.duplex
+                    && p.sink == preset.sink
+                    && p.mic == preset.mic
+                    && p.context == preset.context
+                    && p.mic_context == preset.mic_context
             })
             .map(|p| p.name.clone());
         preset.name = self.unique_custom_name(&preset.name);
@@ -1926,6 +1953,9 @@ impl CodecTest {
             sink,
             mic: mic_qos,
             context,
+            // A copied leaf keeps the single-context behaviour: the microphone
+            // side follows the duplex fold (Conversational).
+            mic_context: ipc::CodecAudioContext::Auto,
             show_in_codecs: false,
             verdicts: BTreeMap::new(),
         };
@@ -2002,6 +2032,7 @@ impl CodecTest {
                 ("ui.codec_test.menu_not_tested", CodecVerdict::Untested),
                 ("ui.codec_test.menu_fails", CodecVerdict::Failed),
                 ("ui.codec_test.menu_unstable", CodecVerdict::Unstable),
+                ("ui.codec_test.menu_partial", CodecVerdict::Partial),
                 ("ui.codec_test.menu_negotiated", CodecVerdict::Negotiated),
                 ("ui.codec_test.menu_works", CodecVerdict::Heard),
             ] {
@@ -2287,6 +2318,7 @@ fn verdict_key(v: CodecVerdict) -> &'static str {
         CodecVerdict::Negotiated => "ui.codec_test.v_negotiated",
         CodecVerdict::Unstable => "ui.codec_test.v_unstable",
         CodecVerdict::Heard => "ui.codec_test.v_heard",
+        CodecVerdict::Partial => "ui.codec_test.v_partial",
         CodecVerdict::Failed => "ui.codec_test.v_failed",
     }
 }
@@ -2299,6 +2331,21 @@ pub(crate) fn context_key(ctx: CodecAudioContext) -> &'static str {
         CodecAudioContext::Conversational => "ui.codec_test.context_conversational",
         CodecAudioContext::Media => "ui.codec_test.context_media",
         CodecAudioContext::Game => "ui.codec_test.context_game",
+    }
+}
+
+/// A Streaming Audio Context bitmask (CONTEXT_*) named for the tester, so the
+/// context that actually came up on the sink/microphone is readable. A single
+/// standard context by name, 0 as a dash, anything else (a combined mask) as
+/// its raw hex.
+fn context_name(ctx: u16) -> String {
+    match ctx {
+        0 => "—".into(),
+        0x0001 => "Unspecified".into(),
+        0x0002 => "Conversational".into(),
+        0x0004 => "Media".into(),
+        0x0008 => "Game".into(),
+        other => format!("0x{other:04X}"),
     }
 }
 
@@ -2466,6 +2513,20 @@ impl CodecTest {
             .any(|c| id.len() > c.len() && id.starts_with(c.as_str()) && id.as_bytes()[c.len()] == b'/')
     }
 
+    /// A codec reported under a custom preset's carrier id (`lc3_user_…`, or the
+    /// tester's reserved `lc3_custom…`) reads as the preset's own name, not the
+    /// raw carrier. An id that is not a custom carrier is returned as it is.
+    fn custom_label(&self, id: &str, cx: &Context<Self>) -> String {
+        let Some(snap) = self.core.read(cx).snap() else { return id.to_string() };
+        snap.custom_codecs
+            .iter()
+            .find(|p| {
+                ipc::custom_preset_carrier(&p.device, &p.name) == id
+                    || ipc::custom_preset_mic_carrier(&p.device, &p.name) == id
+            })
+            .map_or_else(|| id.to_string(), |p| p.name.clone())
+    }
+
     /// One tree row. A dot of the rollup colour, an indent by depth, a +/−
     /// marker on a branch, the label, and the verdict word for a known leaf.
     /// Branch rows toggle collapse; leaf rows select.
@@ -2543,7 +2604,7 @@ impl CodecTest {
                         ui_model::view::codec_test::lc3_played(d, preset, *mic, *game, mic_preset.as_deref())
                     })
                 {
-                    word = format!("{word} → {played}");
+                    word = format!("{word} → {}", self.custom_label(&played, cx));
                 }
                 row = row.child(div().text_size(theme::FS_SMALL).text_color(palette.text_3).child(ui::text(word)));
             }
@@ -2968,6 +3029,7 @@ impl CodecTest {
                     sink: Some(preset.sink),
                     mic: preset.mic,
                     audio_context: preset.context,
+                    mic_audio_context: preset.mic_context,
                     suppress_classic: false,
                 };
                 let probe = CodecTestTarget::Lc3 {
@@ -3342,6 +3404,7 @@ impl CodecTest {
                 ("ui.codec_test.menu_not_tested", CodecVerdict::Untested),
                 ("ui.codec_test.menu_fails", CodecVerdict::Failed),
                 ("ui.codec_test.menu_unstable", CodecVerdict::Unstable),
+                ("ui.codec_test.menu_partial", CodecVerdict::Partial),
                 ("ui.codec_test.menu_negotiated", CodecVerdict::Negotiated),
                 ("ui.codec_test.menu_works", CodecVerdict::Heard),
             ] {

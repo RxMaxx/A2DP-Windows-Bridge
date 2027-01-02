@@ -651,22 +651,29 @@ fn custom_settings_body(p: &ipc::CustomCodecPreset, cx: &App) -> AnyElement {
     let heading = |text: String, cx: &App| {
         div().text_size(theme::FS_SMALL).text_color(cx.palette().text_3).child(SharedString::from(text))
     };
+    // The Audio Context is per direction now (sink render + microphone source),
+    // so each is shown under its own section instead of one shared row.
+    let ctx_row = |ctx: ipc::CodecAudioContext, cx: &App| {
+        ui::field(
+            t("ui.codecs.custom_context"),
+            None,
+            None,
+            value_box(t(crate::screens::codec_test::context_key(ctx)), cx),
+            cx,
+        )
+    };
     let mut col = div().flex().flex_col().gap(theme::S3);
     if p.duplex {
         col = col.child(heading(t("ui.codecs.custom_sink"), cx));
     }
-    col = col.children(custom_qos_fields(&p.sink, cx));
+    col = col.children(custom_qos_fields(&p.sink, cx)).child(ctx_row(p.context, cx));
     if let Some(m) = p.mic.as_ref().filter(|_| p.duplex) {
-        col = col.child(heading(t("ui.codecs.custom_mic"), cx)).children(custom_qos_fields(m, cx));
+        col = col
+            .child(heading(t("ui.codecs.custom_mic"), cx))
+            .children(custom_qos_fields(m, cx))
+            .child(ctx_row(p.mic_context, cx));
     }
-    col.child(ui::field(
-        t("ui.codecs.custom_context"),
-        None,
-        None,
-        value_box(t(crate::screens::codec_test::context_key(p.context)), cx),
-        cx,
-    ))
-    .into_any_element()
+    col.into_any_element()
 }
 
 fn call_section(weak: WeakEntity<DeviceCodecs>, card: &'static str, e: &AudioEntry, shown: &Profile, cx: &App) -> Div {

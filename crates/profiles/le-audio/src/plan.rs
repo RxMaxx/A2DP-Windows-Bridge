@@ -58,6 +58,12 @@ pub struct StreamRequest {
     pub preset_order: Vec<String>,
     /// Streaming Audio Contexts in Enable (CONTEXT_*)
     pub contexts: u16,
+    /// The caller set [`StreamRequest::contexts`] on purpose (the codec
+    /// tester's Audio Context selector), so a module's duplex fold carries
+    /// this context to the sink ASEs instead of its own default (Game): the
+    /// sink enables the context that was asked for. False: a module may pick
+    /// the context (the game duplex stays Game).
+    pub context_explicit: bool,
     /// PHY_*
     pub target_phy: u8,
     /// One ASE carrying both channels (one CIS) when a device can, rather
@@ -74,6 +80,12 @@ pub struct StreamRequest {
     pub source_preset_exact: bool,
     /// Streaming Audio Contexts in the Enable of source ASEs (CONTEXT_*)
     pub source_contexts: u16,
+    /// The caller set [`StreamRequest::source_contexts`] on purpose (the codec
+    /// tester's microphone Audio Context selector), so a module's duplex fold
+    /// carries this context to the source ASEs instead of its own default
+    /// (Conversational / Game|Conversational): the microphone enables the
+    /// context that was asked for. False: a module may pick the source context.
+    pub source_context_explicit: bool,
     /// The microphone's sampling rate chosen (Hz): the first source preset
     /// at that rate; None, or none at that rate: the first one that fits
     pub source_rate: Option<u32>,
@@ -162,12 +174,14 @@ impl Default for StreamRequest {
         StreamRequest {
             preset_order: DEFAULT_PRESET_ORDER.iter().map(|s| s.to_string()).collect(),
             contexts: CONTEXT_MEDIA,
+            context_explicit: false,
             target_phy: PHY_2M,
             prefer_two_channel_ase: true,
             conversational: false,
             source_preset_order: DEFAULT_SOURCE_PRESET_ORDER.iter().map(|s| s.to_string()).collect(),
             source_preset_exact: false,
             source_contexts: CONTEXT_CONVERSATIONAL,
+            source_context_explicit: false,
             source_rate: None,
             source_side: MicSide::Auto,
             sinks_follow_microphone: true,
@@ -566,7 +580,12 @@ fn plan_request(
         // The game codec as the reference dongle enables it: Game; MR268 rejects
         // its game codec ASE with Media or Unspecified ("Rejected Metadata")
         crate::defs::CONTEXT_GAME
-    } else if source.is_some() && mic_contexts_everywhere && !apart {
+    } else if source.is_some() && mic_contexts_everywhere && !apart && !request.context_explicit {
+        // A conversational stream names the microphone's contexts for the sink
+        // too (EarFun #86) — unless the caller set the sink context on purpose
+        // (the codec tester's Audio Context, or a custom preset selected as a
+        // device codec): then the sink keeps it, so a device that wants Game for
+        // its render ASE (MR268) is not forced onto Conversational.
         request.source_contexts
     } else {
         request.contexts

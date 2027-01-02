@@ -1126,6 +1126,13 @@ pub struct LeStreamInfo {
     pub transport_ms: u32,
     #[serde(default)]
     pub mic_rate_hz: u32,
+    /// The Streaming Audio Context the sink ASEs actually enabled (CONTEXT_*
+    /// bitmask), and the microphone side's (0 with no microphone): the codec
+    /// tester shows the context that really came up. 0 from an older core.
+    #[serde(default)]
+    pub sink_context: u16,
+    #[serde(default)]
+    pub mic_context: u16,
 }
 
 /// The audio source of a stream
@@ -2950,6 +2957,12 @@ pub enum CodecVerdict {
     Unstable,
     /// L3: the user confirmed the test signal sounded correct.
     Heard,
+    /// Manual "works in some cases" mark (yellow): set by the user to say a
+    /// preset works on part of their hardware (e.g. one adapter, not another),
+    /// independent of any single scan. Never produced by an automated scan; it
+    /// folds to yellow in the rollup. Kept last so it never wins a scan's raise
+    /// ladder (a scan never sets it).
+    Partial,
 }
 
 /// The Streaming Audio Context a codec test streams a preset under. `Auto`
@@ -3021,9 +3034,13 @@ pub struct CustomLc3Qos {
 
 /// A manual codec test built field by field, outside the preset tree: a sink
 /// (render) direction, a microphone (source) direction, or both (a duplex), each
-/// with its full QoS, under one Audio Context. At least one direction is set; two
-/// make a conversational duplex. `suppress_classic` drops the device's classic
-/// A2DP link first, so a dual-mode headset streams only the LE Audio test.
+/// with its full QoS and its own Audio Context. At least one direction is set;
+/// two make a duplex. `audio_context` is the sink (render) context,
+/// `mic_audio_context` the microphone (source) context — a duplex can stream the
+/// two directions under different contexts (render Game + microphone
+/// Conversational, as real game headsets do). `suppress_classic` drops the
+/// device's classic A2DP link first, so a dual-mode headset streams only the LE
+/// Audio test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct CustomLc3Test {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3034,6 +3051,11 @@ pub struct CustomLc3Test {
     pub mic: Option<CustomLc3Qos>,
     #[serde(default)]
     pub audio_context: CodecAudioContext,
+    /// The microphone (source) Audio Context; `Auto` keeps the duplex fold's own
+    /// (Conversational). Separate from `audio_context` so each direction can be
+    /// set on its own.
+    #[serde(default)]
+    pub mic_audio_context: CodecAudioContext,
     #[serde(default)]
     pub suppress_classic: bool,
 }
@@ -3082,8 +3104,14 @@ pub struct CustomCodecPreset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub mic: Option<CustomLc3Qos>,
+    /// The sink (render) Streaming Audio Context.
     #[serde(default)]
     pub context: CodecAudioContext,
+    /// The microphone (source) Streaming Audio Context of a duplex; `Auto` keeps
+    /// the duplex fold's own (Conversational). Separate from `context` so each
+    /// direction can be set on its own.
+    #[serde(default)]
+    pub mic_context: CodecAudioContext,
     /// Offer this preset as a selectable codec card on the device's Codecs
     /// screen (and list it in the Developer LC3 "Custom presets" section).
     #[serde(default)]
@@ -6174,6 +6202,11 @@ pub enum Method {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mic: Option<CodecVerdict>,
     },
+    /// Codec tester: set a custom preset's "show in device codecs" flag without a
+    /// full save (the Developer list's per-preset switch). Persists the flag on
+    /// the preset file and re-registers the selectable set. -> null
+    #[serde(rename = "codec_test.custom_show")]
+    CodecTestCustomShow { device: String, name: String, show: bool },
     /// Codec tester: the built-in LC3 preset catalogue with full QoS, for the
     /// manual panel's filters and preset picker. -> Vec<CodecPresetQos>
     #[serde(rename = "codec_test.preset_catalogue")]
@@ -8022,6 +8055,8 @@ mod tests {
                 rate_hz: 48000,
                 transport_ms: 20,
                 mic_rate_hz: 16000,
+                sink_context: 0x0008,
+                mic_context: 0x0002,
             }),
             ..info
         };

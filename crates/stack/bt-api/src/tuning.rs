@@ -283,6 +283,14 @@ pub struct CustomPreset {
     pub rtn: u8,
     pub max_transport_latency_ms: u16,
     pub presentation_delay_us: u32,
+    /// The sink (render) Streaming Audio Context the stream forces (raw
+    /// `CONTEXT_*`), or None to let the plan pick it from the preset. A custom
+    /// preset selected as a device codec carries the context the tester
+    /// validated (e.g. Game), so the card path does not fall back to Media.
+    pub audio_context: Option<u16>,
+    /// The microphone (source) Streaming Audio Context, or None to keep the
+    /// duplex fold's own (Conversational).
+    pub mic_audio_context: Option<u16>,
 }
 
 static CUSTOM_PRESETS: Mutex<Vec<CustomPreset>> = Mutex::new(Vec::new());

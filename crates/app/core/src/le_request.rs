@@ -60,4 +60,9 @@ pub struct LeRequest {
     /// keeps the context the chosen preset implies (Game for `_gr`/`_gs`,
     /// Media otherwise).
     pub audio_context: Option<u16>,
+    /// Force the microphone (source) ASEs' Streaming Audio Context to this raw
+    /// `CONTEXT_*` bitmask (the codec tester's microphone Audio Context
+    /// selector); None keeps the context the duplex fold implies (Conversational,
+    /// or Game|Conversational on the GMAP game path).
+    pub mic_audio_context: Option<u16>,
 }

@@ -44,9 +44,17 @@ pub fn shown_profile(snap: &Snapshot, entry: &AudioEntry) -> Profile {
 }
 
 /// The "show in device codecs" custom presets for this LE Audio device: those
-/// the user marked, under developer mode. The same ones that get a card on the
-/// Codecs screen also fill the tray/flyout codec list and the Developer list.
+/// the user marked, under developer mode. These get a card on the Codecs screen
+/// and fill the tray/flyout codec list. (The Developer list shows every custom
+/// preset of the device via [`device_customs_all`], each with its own switch.)
 pub fn device_customs(snap: &Snapshot, entry: &AudioEntry) -> Vec<ipc::CustomCodecPreset> {
+    device_customs_all(snap, entry).into_iter().filter(|p| p.show_in_codecs).collect()
+}
+
+/// Every custom preset of this device (marked or not), for the Developer list —
+/// where each gets its own "show in device codecs" switch. Same gate as
+/// [`device_customs`]; that one narrows this to the marked (selectable) set.
+pub fn device_customs_all(snap: &Snapshot, entry: &AudioEntry) -> Vec<ipc::CustomCodecPreset> {
     let want = snap.settings.developer_mode && snap.settings.dev_debug.le_custom_presets;
     if want && entry.le_audio {
         snap.custom_codecs.iter().filter(|p| p.device.eq_ignore_ascii_case(&entry.address)).cloned().collect()

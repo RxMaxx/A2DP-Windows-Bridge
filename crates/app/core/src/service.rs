@@ -6154,6 +6154,8 @@ mod tests {
             rate_hz: 0,
             transport_ms: 0,
             mic_rate_hz: 0,
+            sink_context: 0,
+            mic_context: 0,
         };
         let le = crate::le_request::LeRequest { preferred_preset: Some("game_48".into()), ..Default::default() };
         *s.last_request.lock().unwrap() = Some(StreamRequest { le: Some(le.clone()), ..request() });
@@ -6209,6 +6211,8 @@ mod tests {
             rate_hz: 0,
             transport_ms: 0,
             mic_rate_hz: 0,
+            sink_context: 0,
+            mic_context: 0,
         };
         // No session
         *s.last_request.lock().unwrap() = Some(StreamRequest { le: Some(mic.clone()), ..request() });
